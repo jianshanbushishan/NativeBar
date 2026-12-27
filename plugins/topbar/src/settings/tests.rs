@@ -29,14 +29,14 @@ fn a_look_stays_on_over_another_base_theme() {
     let mut colors = [u32::MAX; 8];
     colors[0] = 0x112233;
     let look = Theme { name: "Mine".into(), style: Style::Normal, colors, opacity: 100 };
-    let mut other = Theme { style: Style::Mac, ..look.clone() };
+    let mut other = Theme { style: Style::Win11Dark, ..look.clone() };
     assert!(look_is_on(&look, &look));
-    assert!(look_is_on(&look, &other)); // same colors, Oxid base
+    assert!(look_is_on(&look, &other)); // same colors, another base
     other.colors[0] = 0x445566;
     assert!(!look_is_on(&look, &other));
-    let theme_only = Theme { name: "Oxid".into(), style: Style::Mac, colors: [u32::MAX; 8], opacity: 100 };
+    let theme_only = Theme { name: "Win11Dark".into(), style: Style::Win11Dark, colors: [u32::MAX; 8], opacity: 100 };
     assert!(!look_is_on(&theme_only, &look.clone()));
-    assert!(look_is_on(&theme_only, &Theme { style: Style::Mac, ..theme_only.clone() }));
+    assert!(look_is_on(&theme_only, &Theme { style: Style::Win11Dark, ..theme_only.clone() }));
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn a_sections_reset_covers_the_options_its_rows_set() {
     let reset = include_str!("reset.rs");
     // one section's arm of `reset_section`: from its number to the next one's
     let arm = |n: usize| reset.split(&format!("\n        {n} => ")).nth(1).unwrap().split(&format!("\n        {} => ", n + 1)).next().unwrap();
-    let missed: Vec<&str> = [(0, "FlatBar"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartWin7"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (3, "NoDeviceBattery"), (4, "DragCancel"), (4, "NoEmoji"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (5, "IslandRest"), (6, "RecNoSound"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (10, "CalClock"), (10, "CalNoReminders"), (10, "CalNoNotifs"), (5, "IslandOpacity")]
+    let missed: Vec<&str> = [(0, "FlatBar"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (4, "DragCancel"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (8, "CalClock"), (8, "CalNoNotifs")]
         .into_iter()
         .filter(|&(s, o)| !arm(s).contains(&format!("Opt::{o}")))
         .map(|(_, o)| o)
@@ -139,11 +139,6 @@ fn navigation_icons_have_a_separate_size_picker() {
 }
 
 #[test]
-fn oxid_uses_its_official_name_in_the_theme_picker() {
-    assert_eq!(style_name(i18n::style::Style::Mac), "Oxid");
-}
-
-#[test]
 fn idle_dimming_controls_appear_in_theme_section() {
     let page = unsafe { rows(0) };
     let toggle_row = page.iter().find(|r| r.label == "Затемнять панель при простое").expect("idle dim toggle");
@@ -154,37 +149,6 @@ fn idle_dimming_controls_appear_in_theme_section() {
     let delay_row = page.iter().find(|r| r.label == "Затемнять после ухода курсора").expect("dim delay picker");
     let Kind::Choice(delays, _) = &delay_row.kind else { panic!("expected dim delay choices") };
     assert_eq!(delays, &["Сразу", "0.3 с", "0.6 с", "1.5 с", "3 с"]);
-}
-
-#[test]
-fn snip_toggle_label_follows_snip_shortcut() {
-    use i18n::shortcuts::{Action, MOD_CONTROL, MOD_SHIFT, NONE, Shortcut};
-    let shot = Action::BarScreenshot.default();
-    let snip = Action::BarSnip.default();
-    assert!(snip_toggle_label(snip, shot).contains("Win+Shift+S / PrtSc"));
-    assert!(snip_toggle_label(Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'4' as u32), shot).contains("Ctrl+Shift+4 / PrtSc"));
-    assert!(snip_toggle_label(snip, Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'P' as u32)).contains("Win+Shift+S / Ctrl+Shift+P"));
-    let snip_off = snip_toggle_label(NONE, shot);
-    assert!(!snip_off.contains("Win+Shift+S") && !snip_off.contains("none") && snip_off.contains("PrtSc"), "{snip_off}");
-    let shot_off = snip_toggle_label(snip, NONE);
-    assert!(shot_off.contains("Win+Shift+S") && !shot_off.contains("PrtSc") && !shot_off.contains("none"), "{shot_off}");
-    let both_off = snip_toggle_label(NONE, NONE);
-    assert!(!both_off.contains("Win+Shift+S") && !both_off.contains("PrtSc") && !both_off.contains("none"), "{both_off}");
-}
-
-#[test]
-fn screenshot_shortcut_rejects_conflicts() {
-    use i18n::shortcuts::{Action, MOD_CONTROL, MOD_SHIFT, Shortcut};
-    let mut t = i18n::shortcuts::defaults();
-    let f3 = Shortcut::new(0, 0x72);
-    t[Action::BarPinClipboard as usize] = f3;
-    assert_eq!(check_screenshot_shortcut(Action::BarPinsVisible, f3, &t, false), Err(Action::BarPinClipboard));
-    assert_eq!(check_screenshot_shortcut(Action::BarPinClipboard, f3, &t, false), Ok(()));
-    assert_eq!(check_screenshot_shortcut(Action::BarScreenshot, Action::BarSnip.default(), &t, false), Err(Action::BarSnip));
-    assert_eq!(check_screenshot_shortcut(Action::BarScreenshot, Action::BarTile.default(), &t, false), Err(Action::BarTile));
-    assert_eq!(check_screenshot_shortcut(Action::BarScreenshot, Action::BarScreenshot.default(), &t, false), Ok(()));
-    assert_eq!(check_screenshot_shortcut(Action::BarScreenshot, Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'P' as u32), &t, false), Ok(()));
-    assert!(shot_conflict_msg(Action::BarSnip).contains(Action::BarSnip.label()));
 }
 
 #[test]
@@ -254,14 +218,12 @@ fn start_logo_option_and_choices_stay_consistent() {
 fn classic_flyout_and_calendar_options_have_stable_filenames_and_settings_rows() {
     assert_eq!(crate::OPTS[Opt::ClassicFlyouts as usize].1, "topbar-classic-flyouts.txt");
     assert_eq!(crate::OPTS[Opt::CalClock as usize].1, "topbar-cal-clock.txt");
-    assert_eq!(crate::OPTS[Opt::CalNoReminders as usize].1, "topbar-cal-no-reminders.txt");
     assert_eq!(crate::OPTS[Opt::CalNoNotifs as usize].1, "topbar-cal-no-notifs.txt");
     let tray_page = unsafe { rows(3) };
     assert!(tray_page.iter().any(|r| r.label == "Отдельные всплывающие панели звука и сети (Windows 10)" && matches!(r.kind, Kind::Toggle(_))));
-    let clock_page = unsafe { rows(10) };
+    let clock_page = unsafe { rows(8) };
     for label in [
         "Крупные часы с секундами в календаре",
-        "Скрыть напоминания в календаре",
         "Скрыть уведомления в календаре",
     ] {
         assert!(clock_page.iter().any(|r| r.label == label && matches!(r.kind, Kind::Toggle(_))), "missing clock row: {label}");
@@ -274,15 +236,6 @@ fn bar_hibernate_option_has_stable_filename_and_settings_row() {
     let buttons = unsafe { rows(3) };
     let row = buttons.iter().find(|r| r.label == "Кнопка гибернации на панели").expect("missing bar hibernate toggle");
     assert!(matches!(row.kind, Kind::Toggle(_)));
-}
-
-#[test]
-fn island_opacity_option_and_choices_stay_consistent() {
-    assert_eq!(crate::OPTS[Opt::IslandOpacity as usize].1, "topbar-island-opacity.txt");
-    let page = unsafe { rows(5) };
-    let row = page.iter().find(|r| r.label == "Непрозрачность острова").expect("island opacity picker");
-    let Kind::Choice(values, _) = &row.kind else { panic!("expected island opacity choices") };
-    assert_eq!(values, &["Как у панели", "100 %", "85 %", "70 %", "55 %", "40 %", "0 %"]);
 }
 
 #[test]

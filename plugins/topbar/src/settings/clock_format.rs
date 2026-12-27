@@ -8,7 +8,6 @@ struct Format {
     weekday: bool,
     inline: bool,
     date_first: bool,
-    week: bool,
 }
 
 const FILE: &str = "bar-clock.txt";
@@ -26,14 +25,14 @@ fn load() -> Format {
     match raw.as_slice() {
         [1, hour @ (0 | 12 | 24), date @ 0..=3, flags @ 0..=31] => Format {
             hour: *hour, date: *date, seconds: flags & 1 != 0, weekday: flags & 2 != 0,
-            inline: flags & 4 != 0, date_first: flags & 8 != 0, week: flags & 16 != 0,
+            inline: flags & 4 != 0, date_first: flags & 8 != 0,
         },
         _ => Format::default(),
     }
 }
 
 fn save(f: Format) {
-    let flags = f.seconds as u8 | (f.weekday as u8) << 1 | (f.inline as u8) << 2 | (f.date_first as u8) << 3 | (f.week as u8) << 4;
+    let flags = f.seconds as u8 | (f.weekday as u8) << 1 | (f.inline as u8) << 2 | (f.date_first as u8) << 3;
     let path = path();
     if path.is_none_or(|p| std::fs::write(p, [1, f.hour, f.date, flags]).is_err()) {
         unsafe { MessageBoxW(WIN.get(), wide(t!("Не удалось сохранить", "Could not save", ar: "تعذّر الحفظ", tw: "無法儲存", zh: "无法保存", ja: "保存できません", ko: "저장 실패", de: "Speichern fehlgeschlagen", fr: "Échec de l’enregistrement", es: "Error al guardar", pt: "Falha ao salvar", cs: "Nelze uložit", tr: "Kaydedilemedi", uk: "Не вдалося зберегти", pl: "Nie udało się zapisać")).as_ptr(), wide(label()).as_ptr(), MB_ICONERROR); }
@@ -62,22 +61,6 @@ fn localized(t: &SYSTEMTIME, pattern: &str, date: bool) -> String {
     String::from_utf16_lossy(&buf[..n.saturating_sub(1).max(0) as usize])
 }
 
-/// "W52", short enough for the bar, as the user's language writes it.
-pub(crate) fn week_label(n: i32) -> String {
-    tf!("нед. {n}", "W{n}", ar: "W{n}", tw: "第{n}週", zh: "第{n}周", ja: "第{n}週", ko: "{n}주차", de: "KW {n}", fr: "S{n}", es: "sem. {n}", pt: "sem. {n}", cs: "{n}. týden", tr: "{n}. hafta", uk: "тиж. {n}", pl: "tydz. {n}")
-}
-
-fn week_of(t: &SYSTEMTIME) -> i32 {
-    crate::week::number(t.wYear.into(), t.wMonth.into(), t.wDay.into(), week_rule())
-}
-
-/// The week number of the day the clock shows, when the clock is set to show it.
-pub(crate) fn week(t: &SYSTEMTIME) -> Option<i32> {
-    CURRENT.get().week.then(|| week_of(t))
-}
-
-pub(crate) fn shows_week() -> bool { CURRENT.get().week }
-
 impl Format {
     fn render(self, t: &SYSTEMTIME, (mut time, mut date): (String, String)) -> (String, String) {
         let (y, m, d) = (t.wYear, t.wMonth, t.wDay);
@@ -94,26 +77,20 @@ impl Format {
             _ => date,
         };
         if self.weekday { date.push_str(&format!(" {}", localized(t, "ddd", true))); }
-        if self.week { date.push_str(&format!(" {}", week_label(week_of(t)))); }
         if self.date_first { std::mem::swap(&mut time, &mut date); }
         if self.inline { return (format!("{time}  {date}"), String::new()); }
         (time, date)
     }
 }
 
-pub(crate) fn render(t: &SYSTEMTIME, original: (String, String), side: bool) -> (String, String) {
-    let f = CURRENT.get();
-    // On a narrow side bar the single line is drawn turned along the bar (see paint/side_clock.rs); on a wide side bar
-    // with titles, and on a horizontal bar, it stays horizontal. No reason to drop the option on the side bar any more.
-    Format { week: f.week && !side, inline: f.inline, ..f }.render(t, original)
+pub(crate) fn render(t: &SYSTEMTIME, original: (String, String), _side: bool) -> (String, String) {
+    CURRENT.get().render(t, original)
 }
 
 /// Whether the clock is set to "One line".
 pub(crate) fn one_line() -> bool {
     CURRENT.get().inline
 }
-
-pub(crate) fn custom() -> bool { CURRENT.get() != Format::default() }
 
 pub(crate) fn custom_time() -> bool { CURRENT.get().hour != 0 }
 
@@ -155,12 +132,10 @@ pub(super) fn rows() -> Vec<Row> {
     }
     rows.extend([
         toggle(t!("День недели", "Weekday", ar: "يوم الأسبوع", tw: "顯示星期", zh: "显示星期", ja: "曜日", ko: "요일", de: "Wochentag", fr: "Jour de la semaine", es: "Día de la semana", pt: "Dia da semana", cs: "Den v týdnu", tr: "Haftanın günü", uk: "День тижня", pl: "Dzień tygodnia"), f.weekday, move || save(Format { weekday: !f.weekday, ..f })),
-        toggle(t!("Номер недели", "Week number", ar: "رقم الأسبوع", tw: "顯示週數", zh: "显示周数", ja: "週番号", ko: "주 번호", de: "Kalenderwoche", fr: "Numéro de semaine", es: "Número de semana", pt: "Número da semana", cs: "Číslo týdne", tr: "Hafta numarası", uk: "Номер тижня", pl: "Numer tygodnia"), f.week, move || save(Format { week: !f.week, ..f })),
         toggle(t!("Сначала дата", "Date first", ar: "التاريخ أولًا", tw: "日期在前", zh: "日期在前", ja: "日付を先に表示", ko: "날짜 먼저", de: "Datum zuerst", fr: "Date en premier", es: "Fecha primero", pt: "Data primeiro", cs: "Nejdříve datum", tr: "Önce tarih", uk: "Спочатку дата", pl: "Najpierw data"), f.date_first, move || save(Format { date_first: !f.date_first, ..f })),
         toggle(t!("В одну строку", "Single line", ar: "سطر واحد", tw: "合併成一行", zh: "合并为一行", ja: "1 行で表示", ko: "한 줄", de: "Eine Zeile", fr: "Une ligne", es: "Una línea", pt: "Uma linha", cs: "Jeden řádek", tr: "Tek satır", uk: "Один рядок", pl: "Jeden wiersz"), f.inline, move || save(Format { inline: !f.inline, ..f })),
         head(t!("Календарь", "Calendar", ja: "カレンダー", pt: "Calendário", zh: "日历", cs: "Kalendář", es: "Calendario", de: "Kalender", fr: "Calendrier", tr: "Takvim", tw: "行事曆", ko: "달력", uk: "Календар", pl: "Kalendarz")),
         toggle(t!("Крупные часы с секундами в календаре", "Live clock with seconds in calendar", ja: "カレンダーに秒付きデジタル時計を表示", pt: "Relógio ao vivo com segundos no calendário", zh: "在日历顶部显示带秒的实时时钟", cs: "Živé hodiny se sekundami v kalendáři", es: "Reloj en vivo con segundos en el calendario", de: "Große Live-Uhr mit Sekunden im Kalender", fr: "Horloge en direct avec secondes dans le calendrier", tr: "Takvimde saniyeli canlı saat", tw: "在行事曆頂部顯示含秒數的即時時鐘", ko: "달력에 초가 포함된 실시간 시계 표시", uk: "Великий живий годинник із секундами в календарі", pl: "Zegar z sekundami w kalendarzu"), crate::opt(Opt::CalClock) != 0, || flip(Opt::CalClock)),
-        toggle(t!("Скрыть напоминания в календаре", "Hide reminders in calendar", ja: "カレンダーのリマインダーを非表示", pt: "Ocultar lembretes no calendário", zh: "隐藏日历中的提醒", cs: "Skrýt připomenutí v kalendáři", es: "Ocultar recordatorios en el calendario", de: "Erinnerungen im Kalender ausblenden", fr: "Masquer les rappels dans le calendrier", tr: "Takvimde anımsatıcıları gizle", tw: "隱藏行事曆中的提醒", ko: "달력에서 알림(리마인더) 숨기기", uk: "Приховати нагадування в календарі", pl: "Ukryj przypomnienia w kalendarzu"), crate::opt(Opt::CalNoReminders) != 0, || flip(Opt::CalNoReminders)),
         toggle(t!("Скрыть уведомления в календаре", "Hide notifications in calendar", ja: "カレンダーの通知を非表示", pt: "Ocultar notificações no calendário", zh: "隐藏日历中的通知", cs: "Skrýt oznámení v kalendáři", es: "Ocultar notificaciones en el calendario", de: "Benachrichtigungen im Kalender ausblenden", fr: "Masquer les notifications dans le calendrier", tr: "Takvimde bildirimleri gizle", tw: "隱藏行事曆中的通知", ko: "달력에서 알림 센터 숨기기", uk: "Приховати сповіщення в календарі", pl: "Ukryj powiadomienia w kalendarzu"), crate::opt(Opt::CalNoNotifs) != 0, || flip(Opt::CalNoNotifs)),
         toggle(t!("Плавная смена месяцев в календаре", "Months glide in the calendar", ar: "انتقال سلس بين الأشهر في التقويم", ja: "カレンダーの月をなめらかに切り替える", pt: "Os meses deslizam no calendário", zh: "日历月份平滑切换", es: "Los meses se deslizan en el calendario", de: "Sanfter Monatswechsel im Kalender", fr: "Les mois glissent dans le calendrier", tr: "Takvimde aylar kayarak geçsin", tw: "日曆月份平滑切換", ko: "달력의 월을 부드럽게 전환", uk: "Плавна зміна місяців у календарі", pl: "Płynne przewijanie miesięcy w kalendarzu"), opt(Opt::CalJump) == 0, || flip(Opt::CalJump)),
     ]);
@@ -199,17 +174,5 @@ mod tests {
         assert_eq!(Format::default().render(&t, old.clone()), old);
         let f = Format { inline: true, ..Format::default() };
         assert_eq!(f.render(&t, old), ("08:12  date".into(), String::new()));
-    }
-    #[test]
-    fn week_follows_the_date() {
-        let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
-        (t.wYear, t.wMonth, t.wDay) = (2026, 6, 17); // mid-year: any region's rule gives 24 or 25
-        let old = ("08:12".to_string(), "date".to_string());
-        let week = week_label(week_of(&t));
-        assert!(week == "нед. 24" || week == "нед. 25", "{week}");
-        let f = Format { week: true, ..Format::default() };
-        assert_eq!(f.render(&t, old.clone()), ("08:12".into(), format!("date {week}")));
-        let f = Format { inline: true, date_first: true, ..f };
-        assert_eq!(f.render(&t, old), (format!("date {week}  08:12"), String::new()));
     }
 }

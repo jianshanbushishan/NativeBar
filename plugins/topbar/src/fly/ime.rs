@@ -161,15 +161,7 @@ fn compose(result: Option<String>, preedit: String, cursor: i32) -> bool {
     CURSOR.set(usize::try_from(cursor).unwrap_or(usize::MAX));
     PREEDIT.set(preedit);
     let Some(result) = result.filter(|s| !s.is_empty()) else { return false };
-    if FLY.get() == Some(Kind::Cal) {
-        REM_PAST.set(false);
-        REM_TEXT.with_borrow_mut(|t| {
-            let left = 80usize.saturating_sub(t.chars().count());
-            t.extend(result.chars().take(left));
-        });
-    } else {
-        QUERY.with_borrow_mut(|q| insert(q, &result));
-    }
+    QUERY.with_borrow_mut(|q| insert(q, &result));
     true
 }
 
@@ -177,7 +169,7 @@ pub(super) unsafe fn message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
     match msg {
         WM_SETFOCUS => {
             // A hidden system caret gives TSF clients the same position we paint.
-            CreateCaret(hw, null_mut(), 1, sc(if FLY.get() == Some(Kind::Cal) { 16 } else if crate::start_mac() { 24 } else { 20 }));
+            CreateCaret(hw, null_mut(), 1, sc(20));
             position(hw);
             return None;
         }
@@ -202,7 +194,7 @@ pub(super) unsafe fn message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
             let cursor = ImmGetCompositionStringW(ctx, GCS_CURSORPOS, null_mut(), 0);
             ImmReleaseContext(hw, ctx);
             if flags & GCS_RESULTSTR != 0 && result.is_none() { return None }
-            if compose(result, preedit, cursor) && FLY.get() != Some(Kind::Cal) {
+            if compose(result, preedit, cursor) {
                 query_changed(hw);
                 repaint_bar();
             }
@@ -263,7 +255,7 @@ pub(super) unsafe fn paint(dc: HDC, query: &str, field: RECT) -> bool {
     let cx = x + caret + sc(1);
     let top = field.top + sc(8);
     let bottom = field.bottom - sc(8);
-    fill(dc, RECT { left: cx, top, right: cx + sc(if crate::start_mac() { 2 } else { 1 }).max(1), bottom }, pal().accent, 0);
+    fill(dc, RECT { left: cx, top, right: cx + sc(1).max(1), bottom }, pal().accent, 0);
     let anchor = (cx, top, bottom);
     if ANCHOR.replace(Some(anchor)) != Some(anchor) { position(FH.get()); }
     len != 0
@@ -420,27 +412,5 @@ mod tests {
             reset();
             DeleteDC(dc);
         }
-    }
-
-    #[test]
-    fn calendar_ime_commits_into_rem_text_without_touching_query() {
-        reset();
-        FLY.set(Some(Kind::Cal));
-        QUERY.set("keep".into());
-        REM_TEXT.set("15:30 ".into());
-        REM_PAST.set(true);
-        assert!(!compose(None, "dadian".into(), 6));
-        assert_eq!(REM_TEXT.with_borrow(Clone::clone), "15:30 ");
-        assert!(REM_PAST.get());
-        assert!(compose(Some("打电话".into()), String::new(), 0));
-        assert_eq!(REM_TEXT.with_borrow(Clone::clone), "15:30 打电话");
-        assert!(!REM_PAST.get());
-        assert_eq!(QUERY.with_borrow(Clone::clone), "keep");
-        REM_TEXT.set("a".repeat(78));
-        assert!(compose(Some("中文字".into()), String::new(), 0));
-        assert_eq!(REM_TEXT.with_borrow(|t| t.chars().count()), 80);
-        assert!(REM_TEXT.with_borrow(|t| t.ends_with("中文")));
-        FLY.set(None);
-        reset();
     }
 }

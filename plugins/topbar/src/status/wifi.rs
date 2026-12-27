@@ -42,123 +42,6 @@ pub(crate) unsafe fn wlan_iface_radio_on(h: HANDLE, g: &windows_sys::core::GUID)
     on
 }
 
-// ---- the bar's own internet probe ----
-// Windows' verdict (the NCSI hint behind its tray icon) can stay "no internet" long after traffic flows
-// again: what failed was the probe to msftconnecttest, not the internet (a DNS hiccup, a captive-portal
-// check blocked, a proxy). While the hint is dark, a small socket probe asks the internet itself — once
-// within a couple of seconds, then with a backoff that settles at one probe every 30 s; its last "yes"
-// (younger than 45 s) counts as online too, so the icon follows reality instead of a stale verdict.
-static PROBE_YES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // unix ms of the last probe that reached the internet
-static PROBE_STATE: std::sync::LazyLock<(std::sync::Mutex<bool>, std::sync::Condvar)> =
-    std::sync::LazyLock::new(|| (std::sync::Mutex::new(false), std::sync::Condvar::new()));
-static PROBE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// Online also when our own probe reached the internet recently: the hint may be wrong, the sockets are not.
-fn probe_online() -> bool {
-    let yes = PROBE_YES.load(Relaxed);
-    yes != 0 && unix_ms().saturating_sub(yes) < 45_000 // outlasts the 30 s probe cadence, and keeps a brief blip from flipping the icon
-}
-
-/// One non-blocking TCP connect to a public anycast address: it succeeds wherever any traffic leaves the
-/// machine at all, no HTTP, no DNS, nothing for a firewall to mistake. At most two addresses, 0.9 s each.
-unsafe fn probe_once() -> bool {
-    use windows_sys::Win32::Networking::WinSock::*;
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    static OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    STARTED.call_once(|| {
-        let mut d: WSADATA = zeroed();
-        OK.store(unsafe { WSAStartup(0x0202, &mut d) == 0 }, Relaxed);
-    });
-    if !OK.load(Relaxed) {
-        return false;
-    }
-    for ip in [0x0101_0101u32, 0x0808_0808] {
-        // 1.1.1.1 and 8.8.8.8 (already network byte order)
-        let s = socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP);
-        if s == INVALID_SOCKET {
-            return false;
-        }
-        let mut nb: u32 = 1;
-        ioctlsocket(s, FIONBIO, &mut nb);
-        let mut sin: SOCKADDR_IN = zeroed();
-        sin.sin_family = AF_INET; // ADDRESS_FAMILY: already u16
-        sin.sin_port = 443u16.to_be();
-        sin.sin_addr.S_un.S_addr = ip;
-        let r = connect(s, &sin as *const SOCKADDR_IN as *const SOCKADDR, size_of::<SOCKADDR_IN>() as i32);
-        let mut ok = r == 0;
-        if r == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK {
-            let (mut w, mut e): (FD_SET, FD_SET) = (zeroed(), zeroed());
-            (w.fd_count, e.fd_count) = (1, 1);
-            w.fd_array[0] = s;
-            e.fd_array[0] = s;
-            let tv = TIMEVAL { tv_sec: 0, tv_usec: 900_000 };
-            let n = select(0, null_mut(), &mut w, &mut e, &tv);
-            ok = n > 0 && w.fd_count > 0 && e.fd_count == 0; // writable and not failed: the connect went through
-        }
-        closesocket(s);
-        if ok {
-            return true;
-        }
-    }
-    false
-}
-
-/// Updates whether the internet socket probe is needed. Lazily starts the probe worker only when the NCSI
-/// hint goes dark, and parks it on a condvar with zero wakeups while Windows reports online.
-fn set_probe_wanted(wanted: bool) {
-    let (lock, cvar) = &*PROBE_STATE;
-    {
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *guard == wanted {
-            return;
-        }
-        *guard = wanted;
-    }
-    if wanted {
-        start_probe();
-        cvar.notify_one();
-    }
-}
-
-/// The probe thread: blocks with zero wakeups while online; when the NCSI hint goes dark, probes after 2 s,
-/// then backs off to 15 s and 30 s until online again.
-fn start_probe() {
-    if PROBE_STARTED.swap(true, Relaxed) {
-        return;
-    }
-    let started = crate::shared::spawn(|| {
-        let (lock, cvar) = &*PROBE_STATE;
-        let mut wait = 2u64;
-        loop {
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if !*guard {
-                wait = 2;
-                guard = cvar.wait_while(guard, |w| !*w).unwrap_or_else(|e| e.into_inner());
-            }
-            drop(guard);
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            if !*lock.lock().unwrap_or_else(|e| e.into_inner()) {
-                wait = 2;
-                continue;
-            }
-            if unsafe { probe_once() } {
-                PROBE_YES.store(unix_ms(), Relaxed);
-            }
-            wait = match wait {
-                2 => 15,
-                _ => 30,
-            };
-        }
-    });
-    if !started {
-        PROBE_STARTED.store(false, Relaxed);
-    }
-}
-
 /// Wakes a single persistent worker thread to refresh network state (avoids creating/destroying an OS thread per poll).
 fn wake_wifi_worker() {
     use std::sync::mpsc::{SyncSender, sync_channel};
@@ -250,17 +133,14 @@ unsafe fn ask_network() -> (i32, bool, bool) {
     type Hint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> u32;
     // looked up at run time: before Windows 10 2004 a static import stops the whole bar from loading (#318)
     static HINT: std::sync::OnceLock<FARPROC> = std::sync::OnceLock::new();
-    let get = *HINT.get_or_init(|| GetProcAddress(LoadLibraryW(wide("iphlpapi.dll").as_ptr()), c"GetNetworkConnectivityHint".as_ptr().cast()));
+    let get = *HINT.get_or_init(|| GetProcAddress(LoadLibraryExW(wide("iphlpapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32), c"GetNetworkConnectivityHint".as_ptr().cast()));
     let mut hint: NL_NETWORK_CONNECTIVITY_HINT = zeroed();
     // a failed call (old Windows) counts as online: never show "no internet" on a guess
     let hint_online = get.is_none_or(|f| std::mem::transmute::<_, Hint>(f)(&mut hint) != 0) || {
         let lvl = hint.ConnectivityLevel;
         lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
     };
-    // the hint is Windows' own probe's verdict; while it is dark, our socket probe asks the internet itself,
-    // so a verdict that is wrong or late does not hang on the icon (see the probe above)
-    set_probe_wanted(!hint_online);
-    (q, hint_online || probe_online(), wired_in_use())
+    (q, hint_online, wired_in_use())
 }
 
 /// What the network icon shows: the connection in use (see `link`).

@@ -30,7 +30,6 @@ pub(super) unsafe fn paint(h: HWND) {
     let mut hits = Vec::new();
     ANIM.set(false);
     fill(dc, cr, p.bg, 0);
-    winrust_common::style::backdrop(dc, RECT { left: sc(SIDE_W), ..cr }, SCALE.get());
     fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
     fill(dc, RECT { left: sc(SIDE_W), right: sc(SIDE_W) + 1, ..cr }, line, 0);
 

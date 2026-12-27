@@ -1,7 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::*;
-use super::start_tiles::{tile_inset, subtle_hover, draw_stack_on_outline, draw_store_banner, draw_pin_tile, draw_tile_label, draw_list_row_text, draw_drag_ghost, draw_start_footer};
+use super::start_tiles::{tile_inset, subtle_hover, draw_stack_on_outline, draw_pin_tile, draw_tile_label, draw_list_row_text, draw_drag_ghost, draw_start_footer};
 use super::start_rail::draw_start_letter_rail;
 #[allow(clippy::too_many_arguments)]
 pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
@@ -27,10 +27,6 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
         text(dc, "\u{E765}", kr, if hot(ka) { icon_ink() } else { pal().dim }, DT_CENTER);
         SelectObject(dc, f_txt);
     }
-    // Optional mod store banner
-    if store_on() { draw_store_banner(dc, w, card, hot(Act::Store), f_glyph, f_txt, f_small); }
-
-
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
@@ -151,7 +147,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                     let ic = cached_icon(&app.path, icons.pin);
                     if !ic.is_null() {
                         let (ix, iy) = if *tile { ((rc.left + rc.right - icon_size) / 2, rc.top + sc(if recent { 7 } else { 10 })) } else { (rc.left + sc(12), (rc.top + rc.bottom - icon_size) / 2) };
-                        crate::mac::draw_icon(dc, ic, ix as f32, iy as f32, icon_size as f32, 0.0);
+                        DrawIconEx(dc, ix, iy, ic, icon_size, icon_size, 0, null_mut(), DI_NORMAL);
                     }
                 }
                 if *tile {
@@ -314,8 +310,9 @@ mod tests {
             return;
         }
 
-        assert!(
-            !crate::mac() && style() != i18n::style::Style::Win7,
+        assert_eq!(
+            style(),
+            i18n::style::Style::Win11Light,
             "isolated child must use default Windows style"
         );
         let prefs = crate::start_prefs::current();

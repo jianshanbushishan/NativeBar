@@ -123,11 +123,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if hw != FH.get() {
         if hw != REPLACING.get() && IsWindowVisible(hw) != 0 && zombie_dismiss {
             if hw == GHOST.get().0 {
-                if !should_fade_out(crate::mac(), winrust_common::motion::enabled()) {
+                if !should_fade_out(false, winrust_common::motion::enabled()) {
                     kill_ghost();
                 }
             } else {
-                crate::liquid::forget(hw);
                 DestroyWindow(hw);
             }
             return 0;
@@ -141,7 +140,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         return DefWindowProcW(hw, msg, wp, lp);
     };
-    if ((k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none())) || (k == Kind::Cal && cal_reminders_on()))
+    if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none())
         && let Some(result) = ime::message(hw, msg, wp, lp)
     {
         return result;

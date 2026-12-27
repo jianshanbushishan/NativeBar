@@ -9,11 +9,8 @@ use super::thumbbar::TbButton;
 #[derive(Clone)]
 pub(super) enum PreviewCard {
     Window(HWND),
-    Group {
-        members: Vec<(HWND, RECT)>,
-        work: RECT,
-        focus: HWND,
-    },
+    #[cfg_attr(not(test), allow(dead_code))]
+    Group { members: Vec<(HWND, RECT)>, work: RECT, focus: HWND },
 }
 
 impl PreviewCard {
@@ -214,10 +211,14 @@ pub(super) fn group_canvas(card: &RECT, work: RECT) -> Option<RECT> {
 }
 
 pub(super) fn group_pane_rect(canvas: RECT, work: RECT, pane: RECT, gap: i32) -> Option<RECT> {
-    let c = [canvas.left, canvas.top, canvas.right, canvas.bottom];
-    let w = [work.left, work.top, work.right, work.bottom];
-    let p = [pane.left, pane.top, pane.right, pane.bottom];
-    snap_group::project_pane(c, w, p, gap).map(|r| RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] })
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let (cw, ch) = (canvas.right - canvas.left, canvas.bottom - canvas.top);
+    if ww <= 0 || wh <= 0 || cw <= 0 || ch <= 0 { return None; }
+    let l = canvas.left + ((pane.left - work.left) as i64 * cw as i64 / ww as i64) as i32 + gap;
+    let t = canvas.top + ((pane.top - work.top) as i64 * ch as i64 / wh as i64) as i32 + gap;
+    let r = canvas.left + ((pane.right - work.left) as i64 * cw as i64 / ww as i64) as i32 - gap;
+    let b = canvas.top + ((pane.bottom - work.top) as i64 * ch as i64 / wh as i64) as i32 - gap;
+    (r > l && b > t).then_some(RECT { left: l, top: t, right: r, bottom: b })
 }
 
 pub(super) fn app_label(exe: &str, title: &str) -> String {
@@ -250,7 +251,6 @@ pub(super) unsafe fn group_title(members: &[(HWND, RECT)]) -> String {
         format!("{base} · {}", names.join(", "))
     }
 }
-
 
 thread_local! {
     pub(super) static DRAG_CARD: Cell<Option<(HWND, i32, i32)>> = const { Cell::new(None) };

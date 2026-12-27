@@ -28,13 +28,7 @@ pub(crate) fn should_repaint(sig: u64, last: u64) -> bool {
 }
 
 /// Repaints (GDI+, the costly part) only when something shown changed.
-pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
-    if tick && mac_dock() {
-        mac::tick(hwnd);
-        second::tick();
-    } else if tick {
-        mac::corner_hide();
-    }
+pub(super) unsafe fn repaint_if_changed(hwnd: HWND, _tick: bool) {
     let (last, _) = SIG.get();
     let s = view_sig();
     if should_repaint(s, last) {
@@ -102,7 +96,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     }
     center_open_with_once(ev, w);
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
-        snap_group::remove_window(w);
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
     }
@@ -123,12 +116,9 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
             if crate::run::suppressing_stock_start() && crate::run::is_stock_start(w) {
-                let launcher = crate::run::launcher_hwnd();
                 let prev = APP_FG.get();
                 let valid_prev = !prev.is_null() && IsWindow(prev) != 0 && IsWindowVisible(prev) != 0 && !crate::run::is_stock_start(prev);
-                let target = fly::current_hwnd()
-                    .or_else(|| (!launcher.is_null() && IsWindowVisible(launcher) != 0).then_some(launcher))
-                    .or_else(|| valid_prev.then_some(prev));
+                let target = fly::current_hwnd().or_else(|| valid_prev.then_some(prev));
                 if let Some(target) = target.filter(|&t| t != w) {
                     crate::run::allow_fg(target);
                     force_fg(target);
@@ -137,12 +127,9 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 APP_FG.set(w);
                 fly::on_external_foreground();
             }
-            island::wake(); // back on top of the newly active app at once
-            shelf::update(); // the dot under the app in front
-            second::notches();
             clear_bar_reveal();
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
-            if opt(Opt::NoLang) == 0 || mac_dock() {
+            if opt(Opt::NoLang) == 0 {
                 refresh_lang();
             }
             true
@@ -185,7 +172,6 @@ fn hash_windows(wins: &[HWND], mut iconic: impl FnMut(HWND) -> i32, h: &mut impl
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    crate::devbat::list().hash(&mut h);
     BTNS.with_borrow(|buttons| {
         for b in buttons {
             (b.pin, b.icon as usize, &b.title).hash(&mut h);
@@ -194,8 +180,8 @@ pub(super) unsafe fn view_sig() -> u64 {
     });
     let p = pal();
     (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
-    (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::FlatBar), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
-    PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
+    (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::FlatBar), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
+    PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()
 }

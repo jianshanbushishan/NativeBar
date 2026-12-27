@@ -183,10 +183,6 @@ pub(crate) fn bar_menu_label(i: crate::barmenu::Item, op: u8) -> String {
 pub(crate) fn available(i: crate::barmenu::Item) -> bool {
     use crate::barmenu::Item as B;
     match i {
-        // Oxid's own settings (a program next to the bar), an item of the same menu on the macOS style
-        B::Oxid => std::env::current_exe().ok().map(|p| p.with_file_name("oxid-settings.exe")).is_some_and(|p| p.exists()) && crate::mac(),
-        B::Purge => crate::purge_installed(),
-        B::Opacity => !crate::mac(),
         B::QuickSettings => crate::opt(Opt::NoNet) != 0 && crate::opt(Opt::NoSound) != 0,
         _ => true,
     }
@@ -205,35 +201,22 @@ fn bar_menu_hint(i: crate::barmenu::Item) -> &'static str {
 }
 
 /// Right-click menu of an empty spot of the bar: the items the user chose, in the order they chose (barmenu.rs),
-/// with the dividers they put between them. Every row the bar had is still in the catalog — what shows, and
-/// where, is the user's now, and the Windows 10 arrangements (cascade, stacked, side by side, show the desktop,
-/// lock) are new rows of the same menu. The last arrangement offers its undo first, like Windows 10's menu does.
+/// with the dividers they put between them.
 pub fn context_menu(x: i32) {
     use crate::barmenu::Item as B;
     let op = i18n::style::bar_opacity();
     let mut items: Vec<MItem> = Vec::new();
     let mut ids: Vec<Option<B>> = Vec::new();
-    if let Some(kind) = crate::arrange::undo_kind() {
-        items.push(MItem::new(match kind {
-            B::Cascade => tf!("Отменить «Окна каскадом»", "Undo Cascade windows", ar: "التراجع عن ترتيب النوافذ المتتالي", ja: "「重ねて表示」を元に戻す", pt: "Desfazer Janelas em cascata", zh: "撤销层叠窗口", es: "Deshacer Mostrar ventanas en cascada", de: "Fenster überlappen rückgängig machen", fr: "Annuler Fenêtres en cascade", tr: "Pencereleri basamakla geri al", tw: "復原層疊顯示視窗", uk: "Скасувати «Вікна каскадом»", pl: "Cofnij rozmieszczenie kaskadowe"),
-            B::Stacked => tf!("Отменить «Окна стопкой»", "Undo Show windows stacked", ar: "التراجع عن إظهار النوافذ مكدّسة", ja: "「上下に並べて表示」を元に戻す", pt: "Desfazer Mostrar janelas empilhadas", zh: "撤销堆叠显示窗口", es: "Deshacer Mostrar ventanas apiladas", de: "Fenster stapeln rückgängig machen", fr: "Annuler Afficher les fenêtres empilées", tr: "Pencereleri yığın yap geri al", tw: "復原堆疊顯示視窗", uk: "Скасувати «Вікна стосом»", pl: "Cofnij ułożenie w stos"),
-            _ => tf!("Отменить «Окна рядом»", "Undo Show windows side by side", ar: "التراجع عن إظهار النوافذ جنبًا إلى جنب", ja: "「横に並べて表示」を元に戻す", pt: "Desfazer Mostrar janelas lado a lado", zh: "撤销并排显示窗口", es: "Deshacer Mostrar ventanas en paralelo", de: "Fenster nebeneinander anzeigen rückgängig machen", fr: "Annuler Afficher les fenêtres côte à côte", tr: "Pencereleri yan yana göster geri al", tw: "復原並排顯示視窗", uk: "Скасувати «Вікна поруч»", pl: "Cofnij ułożenie obok siebie"),
-        }));
-        ids.push(None);
-    }
     for (i, sep) in crate::barmenu::shown(&crate::barmenu::order(), available) {
         let mut it = MItem::new(bar_menu_label(i, op));
         if matches!(i, B::Lock) {
-            it = it.on(crate::arrange::locked());
+            it = it.on(crate::locked());
         }
         if sep {
             it = it.sep();
         }
         if crate::opt(Opt::NoMenuHints) == 0 {
             if matches!(i, B::WinSettings) {
-                // the shortcut that opens Windows' settings is configurable (rust-shortcuts): show the user's binding,
-                // "Win+I" only while it is untouched — the fixed menu on main did the same. Bar menu's own switch
-                // (Keyboard shortcuts in the menu) can keep the whole lot off the menu
                 let k = i18n::shortcuts::get(i18n::shortcuts::Action::ShellOpenSettings);
                 it = if k.is_none() { it.hint(bar_menu_hint(i)) } else { it.hint(k.format()) };
             } else if !bar_menu_hint(i).is_empty() {
@@ -253,34 +236,22 @@ pub fn context_menu(x: i32) {
         // The isolated preview can show the confirmation, but never perform a command.
         if PREVIEW.load(Relaxed) && choice != Some(B::CloseBar) { return; }
         match choice {
-            None => crate::arrange::undo(), // the undo row at the top
-            Some(B::Cascade) => crate::arrange::arrange(B::Cascade),
-            Some(B::Stacked) => crate::arrange::arrange(B::Stacked),
-            Some(B::SideBySide) => crate::arrange::arrange(B::SideBySide),
+            None => {}
             Some(B::ShowDesktop) => winrust_common::desktop::toggle(),
-            // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
-            Some(B::TaskMgr) => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
-            Some(B::Lock) => crate::arrange::set_locked(!crate::arrange::locked()),
+            Some(B::TaskMgr) => open(&wide(&winrust_common::launch::system_program("taskmgr.exe"))),
+            Some(B::Lock) => crate::set_locked(!crate::locked()),
             Some(B::BarSettings) => crate::open_bar_settings(),
             Some(B::QuickSettings) => crate::fly::toggle(crate::fly::Kind::Quick),
             Some(B::WinSettings) => open(&wide("ms-settings:")),
             Some(B::Personalization) => open(&wide("ms-settings:personalization")),
-            Some(B::DiskCleaner) => open_cleaner(),
             // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
-            Some(B::Hardware) => _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
+            Some(B::Hardware) => _ = Command::new(winrust_common::launch::system_program("rundll32.exe")).args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
             Some(B::Opacity) => {
                 let steps = i18n::style::OPACITIES;
                 let next = steps.iter().position(|&v| v == op).map_or(0, |k| (k + 1) % steps.len());
                 i18n::style::set_bar_opacity(steps[next]);
                 crate::settings::relook(false);
             }
-            Some(B::Oxid) => {
-                let glass = std::env::current_exe().ok().map(|p| p.with_file_name("oxid-settings.exe")).filter(|p| p.exists());
-                if let Some(exe) = glass.as_ref() {
-                    let _ = winrust_common::launch::executable_args(exe, &[]); // as the session user when the bar runs elevated
-                }
-            }
-            Some(B::Purge) => crate::open_purge(),
             Some(B::CloseBar) => crate::close_bar(), // quits the bar, brings the Windows taskbar back
         }
     });
@@ -292,7 +263,7 @@ pub(crate) fn admin_label() -> &'static str {
 
 
 mod actions;
-pub(in crate::fly) use actions::{app_menu, app_menu_of, app_menu_path, open_mixer, output_title, safe_admin_target};
+pub(in crate::fly) use actions::{app_menu, app_menu_path, open_mixer, output_title, safe_admin_target};
 pub(crate) use actions::{output_menu, speaker_menu};
 #[cfg(test)]
 pub(in crate::fly) use actions::{output_items};

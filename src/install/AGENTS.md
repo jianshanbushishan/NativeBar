@@ -1,32 +1,26 @@
 # src/install
 
-What each plugin changes in Windows and how that is undone. Used by the window and the command line, so both do the same thing.
+What `topbar` (+ `reshell`) changes in Windows and how that is undone. Used by both the GUI and CLI.
 **Changing this code changes real systems**: read `docs/agents/gotchas.md` first and do not run `install`, `uninstall`, `update` or
-`rollback` unless a person asked. To see what a plugin touches: `scripts\install-touches.ps1 <plugin>` or
-`plugin-launcher install <plugin> --dry-run --json`.
+`rollback` unless a person asked. To see what installing touches: `scripts\install-touches.ps1 topbar` or
+`plugin-launcher install topbar --dry-run --json`.
 
 | File | What |
 |---|---|
-| `mod.rs` | helpers (`out`, `run`, `soft`, `log`, `reg_dword`, `reg_str`), the embedded payload (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
-| `journal.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it |
-| `session.rs` | whose HKCU to write when UAC was answered by another administrator |
+| `mod.rs` | helpers (`out`, `run`, `soft`, `log`), embedded payload unpacking (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
+| `topbar.rs` | installs and uninstalls `topbar.exe` and `reshell.exe` (logon tasks, running process cleanup, restoring stock taskbar) |
+| `session.rs` | finds the active desktop user's SID and registers per-user scheduled tasks when UAC was answered by another administrator |
+| `sid.rs` | pure SID parsing and interactive session selection (test target) |
+| `shell.rs` | safe PowerShell invocation helper (test target) |
+| `owned.rs` | safe install-directory cleanup leaving unrelated files untouched (test target) |
 | `put.rs` | copies an unpacked exe into place (test target) |
-| `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search unless its switch (`KeepWindowsSearch`) keeps it |
-| `taskmgr.rs` | rtaskmgr-win32: IFEO Debugger for `taskmgr.exe`, rs-du next to it |
-| `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`) |
-| `sweep.rs` | after the last plugin: which files of the user go, which only when the user says so, which never (test target) |
-| `lyrics.rs` | the mod file that starts Rusty lyrics, installed with topbar (test target) |
-| `explorer/` | rust-explorer as folder handler and (with rs-shell) shell (`mod.rs`, `service_trim.rs`, `folder_bindings.rs`, `folder_backup.rs`, `service_control.rs`, `service_state.rs`, `dword_snapshot.rs`, `guests.rs`) |
-| `tools/` | wiztree, photoview, rust-settings, debloat, purge, wintools (`mod.rs` shared helpers, `wintools.rs`, `apps.rs`) |
-| `trial.rs` | topbar trial: runs for a while, then the taskbar is put back |
+| `sweep.rs` | after uninstall: cleans leftover traces while preserving user settings unless requested (test target) |
+| `winreg.rs` | native Win32 registry helpers |
 
 ## Rules
 
-- Save the old value in the journal **before** you write a new one (`Journal::set_reg` and friends). A change with no journal entry cannot be undone.
 - An install that fails on a first install is rolled back by `install_plugin`; on an update it must leave the working copy alone.
 - Non-fatal problems go to `soft(what, result)`: they become a warning count and a line in `install.log`.
-- The installer is elevated. Anything a user could write (temp folders, a user-owned journal) must not decide what runs as SYSTEM:
-  the payload is unpacked under Program Files and the journal lives there too.
-- Reverse install order matters in `rollback`: rust-explorer (which switched Explorer off) goes before topbar.
+- The installer is elevated. Anything a user could write (temp folders, user-owned files) must not decide what runs as SYSTEM:
+  the payload is unpacked under Program Files.
 - Pure logic that can be tested goes in its own file with a `[[test]]` entry in the root `Cargo.toml` (only `std` and `t!`/`tf!` inside).
-- A new plugin: file here, `mod`/`pub(crate) use` lines in `mod.rs`, entry in `PLUGINS` (`src/main.rs`), `targets()` and (if not `CLEANUP`) `plugin_files()` in `src/update/release_targets.rs`.

@@ -38,14 +38,13 @@ pub(crate) fn vert_clock_height(has_week: bool, font_pct: i32) -> i32 {
     (if has_week { 60 } else { 44 } * font_pct.max(100) + 50) / 100
 }
 
-/// Scaled vertical clock height at the current DPI, week-number setting, and font percentage.
+/// Scaled vertical clock height at the current DPI and font percentage.
 pub(crate) fn vert_clock_h() -> i32 {
-    let has_week = unsafe { settings::clock_format::week(&display_now()).is_some() };
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 };
     if settings::clock_format::one_line() && !side_titles() {
         return unsafe { super::side_clock_rot::rot_clock_h() };
     }
-    sc(vert_clock_height(has_week, pct))
+    sc(vert_clock_height(false, pct))
 }
 
 /// Largest font pixel height in `[min_px, base_px]` whose measured width is `<= avail_w`, or `None` if `min_px` overflows.
@@ -240,7 +239,7 @@ pub(crate) unsafe fn fit_vert_line(dc: HDC, base_font: HFONT, s: &str, extra_fal
     (drawn, cached_font(base_font, base_key, px))
 }
 
-/// Paints the stacked vertical-bar clock (time, date, optional week line) inside `cb` without clipping or ellipsis.
+/// Paints the stacked vertical-bar clock (time, date) inside `cb` without clipping or ellipsis.
 pub(crate) unsafe fn paint_vert_clock(dc: HDC, cb: RECT, f_bold: HFONT, f_small: HFONT) {
     // "One line" on a narrow side bar: turn the whole line along the bar instead of trying to fit it across.
     if !side_titles() && settings::clock_format::one_line() {
@@ -248,9 +247,7 @@ pub(crate) unsafe fn paint_vert_clock(dc: HDC, cb: RECT, f_bold: HFONT, f_small:
         return;
     }
     let (tm, dt) = clock_texts_on(true);
-    // the bar is too narrow for the week number beside the date: a third line, and the number alone where even that is cut
-    let week = settings::clock_format::week(&display_now());
-    let end = if week.is_some() { cb.bottom - (cb.bottom - cb.top) / 3 } else { cb.bottom };
+    let end = cb.bottom;
     let mid = (cb.top + end) / 2;
     let avail_w = (cb.right - cb.left).max(1);
     let dim = mix(pal().dim, pal().text, 0.35);
@@ -264,14 +261,6 @@ pub(crate) unsafe fn paint_vert_clock(dc: HDC, cb: RECT, f_bold: HFONT, f_small:
         let (dt_s, dt_f) = fit_vert_line(dc, f_small, &dt, None, avail_w);
         SelectObject(dc, dt_f);
         text(dc, &dt_s, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: end }, dim, DT_CENTER);
-    }
-
-    if let Some(n) = week {
-        let label = settings::clock_format::week_label(n);
-        let fallback = n.to_string();
-        let (wk_s, wk_f) = fit_vert_line(dc, f_small, &label, Some(&fallback), avail_w);
-        SelectObject(dc, wk_f);
-        text(dc, &wk_s, RECT { top: end, ..cb }, dim, DT_CENTER);
     }
     SelectObject(dc, prev);
 }

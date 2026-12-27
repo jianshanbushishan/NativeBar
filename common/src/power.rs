@@ -52,7 +52,7 @@ impl Action {
 /// Runs `shutdown.exe`. When Windows refuses (another user signed in, no right to shut down, policy) the reason is shown:
 /// without it the button looked dead (#3656).
 pub fn shutdown_exe(args: &[&str]) -> io::Result<()> {
-    let mut child = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let mut child = Command::new(crate::launch::system_program("shutdown.exe")).args(args).creation_flags(NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
         // its exit code is the Win32 error, so Windows words it in the user's language

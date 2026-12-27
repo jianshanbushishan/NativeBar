@@ -38,21 +38,17 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
     let store = wins.first().filter(|_| is_app_frame(&exe)).and_then(|&w| store_window_id(w));
     // Snapshot the pin before calling the shell. A pin can move or disappear while the menu is open.
-    let (lnk, picon, manager_pin, pin_target, program, package, terminal) = pin.and_then(|p| PINS.with_borrow(|pins| {
+    let (lnk, picon, pin_target, program, package, terminal) = pin.and_then(|p| PINS.with_borrow(|pins| {
         let x = pins.get(p)?;
         let package = x.aumid.contains('!').then(|| x.aumid.clone());
-        Some((wstr_of(&x.lnk), x.icon, x.file_manager, x.target.clone(), winrust_common::launch::is_program(&x.target), package, fly::Launcher::terminal_pin(x)))
+        Some((wstr_of(&x.lnk), x.icon, x.target.clone(), winrust_common::launch::is_program(&x.target), package, fly::Launcher::terminal_pin(x)))
     })).unwrap_or_default();
     let has_target = !pin_target.is_empty();
-    let manager = file_manager::replacement().filter(|_| manager_pin || (pin.is_none() && wins.first().is_some_and(|&w| file_manager::window(w, &exe))));
-    let relaunch = wins.first().filter(|_| pin.is_none() && manager.is_none()).and_then(|&w| relaunch_of(w));
-    let launch = if let Some(rx) = &manager { rx.to_string_lossy().into_owned() } else if lnk.is_empty() { exe.clone() } else { lnk.clone() };
+    let relaunch = wins.first().filter(|_| pin.is_none()).and_then(|&w| relaunch_of(w));
+    let launch = if lnk.is_empty() { exe.clone() } else { lnk.clone() };
     let stem = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    // a window that names its own app (one exe with several tools, such as wintools) shows that name, not the exe's
     let own_name = wins.first().map(|&w| unsafe { win_relaunch_name(w) }).unwrap_or_default();
-    let name: String = if manager.is_some() {
-        file_manager::NAME.into()
-    } else if !own_name.is_empty() {
+    let name: String = if !own_name.is_empty() {
         own_name
     } else {
         stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect()
@@ -64,10 +60,10 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     };
     let icon = if picon.is_null() { bicon } else { picon };
     let admin = if !lnk.is_empty() {
-        terminal.or_else(|| fly::Launcher::for_pin(&launch, manager.is_some() || program, package.as_deref().unwrap_or_default()))
+        terminal.or_else(|| fly::Launcher::for_pin(&launch, program, package.as_deref().unwrap_or_default()))
     } else { None };
     let diff_user = if !lnk.is_empty() {
-        let target = if manager.is_some() { launch.as_str() } else { pin_target.as_str() };
+        let target = pin_target.as_str();
         if package.is_none() && fly::Launcher::for_exe(target).is_some() {
             admin.as_ref().and_then(fly::Launcher::for_different_user)
         } else {
@@ -84,7 +80,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     }
     // the app's own jump list, as on the Windows taskbar: its categories ("Recently closed"), then its tasks ("New
     // incognito window" in Brave or Chrome)
-    let jexe = if !exe.is_empty() { exe.clone() } else if !lnk.is_empty() && manager.is_none() { lnk_target(&wide(&lnk)) } else { String::new() };
+    let jexe = if !exe.is_empty() { exe.clone() } else if !lnk.is_empty() { lnk_target(&wide(&lnk)) } else { String::new() };
     let mut jumps: Vec<_> = Vec::new();
     if !jexe.is_empty() {
         for g in jump::for_exe(&jexe) {
@@ -120,7 +116,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     }
     if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
         let n = PINS.with_borrow(|p| p.len());
-        let movable = !crate::arrange::locked(); // locked: the pins stand where they stand
+        let movable = !crate::options::locked(); // locked: the pins stand where they stand
         if p > 0 && movable {
             items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ar: "نقل إلى أعلى", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben verschieben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移", uk: "Угору", pl: "Przenieś w górę") } else { t!("Сдвинуть влево", "Move left", ar: "نقل إلى اليسار", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移", uk: "Зсунути ліворуч", pl: "Przenieś w lewo") }), A::Left));
         }
@@ -165,19 +161,18 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                 here::bring_here(w);
             }
             Some(A::Open) => {
-                if let Some(rx) = &manager { open_file_manager(rx, !wins.is_empty()); } else { open(&wide(&launch)); }
+                open(&wide(&launch));
             }
             Some(A::Admin) => if let Some(admin) = admin { admin.launch(); },
             Some(A::DiffUser) => if let Some(user) = diff_user { user.launch_as_user(); },
             Some(A::CopyPath) => {
                 // Load the case-preserving path only on demand. Never substitute a pin's running host.
                 let copy_target = if !lnk.is_empty() { lnk_path(&wide(&lnk)) }
-                    else if manager.is_some() { launch }
                     else { wins.first().map(|&w| exe_raw(w)).unwrap_or_default() };
                 if copy_target.is_empty() { return; }
                 // another app may hold the clipboard for a moment: retry briefly instead of failing silently
                 for _ in 0..5 {
-                    if hist::set_text(hwnd, &copy_target) {
+                    if crate::shared::set_clip_text(hwnd, &copy_target) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -188,7 +183,6 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                 match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {
                     Some(p) => unpin(p),
                     None if lnk.is_empty() && relaunch.is_some() => relaunch.iter().for_each(|r| pin_relaunch(r)),
-                    None if lnk.is_empty() && manager.is_some() => pin_exe(&launch, ""),
                     None if lnk.is_empty() && store.is_some() => pin_store_app(store.as_deref().unwrap_or_default()),
                     None if lnk.is_empty() => pin_exe(&exe, &proc_args(first_pid, &exe)),
                     None => {}

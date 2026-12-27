@@ -109,39 +109,8 @@ mod fly_tests {
     }
 
     #[test]
-    fn recent_apps_are_the_new_ones_then_the_last_used() {
-        use super::pick_recent;
-        let (day, now) = (24 * 3600, 1_000 * 24 * 3600);
-        // (index, installed, last used, launches)
-        let apps = [
-            (0, now - day, 0, 0),        // installed yesterday, never opened: new
-            (1, now - 3 * day, 0, 0),    // three days ago: new, after the newer one
-            (2, now - 30 * day, 0, 0),   // a month ago and never opened: neither new nor used
-            (3, now - day, now - 60, 1), // installed yesterday and opened since: used, not new
-            (4, 0, now - 3600, 9),       // used an hour ago
-            (5, 0, 0, 4),                // counted before use was timed: after the timed ones, by its count
-            (6, 0, 0, 7),
-        ];
-        assert_eq!(pick_recent(&apps, now, 6), (vec![0, 1, 3, 4, 6, 5], 2));
-        // the new ones take half the rows at most while used ones wait for the rest
-        assert_eq!(pick_recent(&apps, now, 2), (vec![0, 3], 1));
-        // nothing used yet (a new PC): the new ones fill the rows
-        assert_eq!(pick_recent(&apps[..3], now, 4), (vec![0, 1], 2));
-        assert_eq!(pick_recent(&apps, now, 0), (vec![], 0));
-        // a suite's shortcuts, made by one installer a minute and a half apart: two stand for all of them
-        let suite: Vec<_> = (0..9).map(|i| (i, now - day - 90 * i as u64, 0, 0)).chain([(9, now - 2 * day, 0, 0)]).collect();
-        assert_eq!(pick_recent(&suite, now, 6), (vec![0, 1, 9], 3));
-    }
-
-    #[test]
     fn start_keeps_its_rows_on_a_short_screen() {
         use super::{rows_in, ROWS};
-        if crate::mac() {
-            // this machine's own style is the macOS one: lower rows and a lower foot, eight rows under the caption
-            assert_eq!(rows_in(66 + 26 + 8 * 36 + 72, 66 + 26), 8);
-            assert_eq!(rows_in(66 + 8 * 36 + 26 + 72, 66), 8, "a search: the rows the caption's room does not make nine");
-            return;
-        }
         assert_eq!(rows_in(640, 128), ROWS); // the usual panel: ten rows under the store banner
         assert_eq!(rows_in(640, 66), ROWS, "no banner: still ten, the panel keeps its size");
         assert_eq!(rows_in(480, 128), 6); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
@@ -229,9 +198,6 @@ mod fly_tests {
     #[test]
     fn wheel_only_scrolls_the_start_flyout() {
         use super::*;
-        if crate::mac() {
-            return; // this PC runs the Oxid style, whose Start scrolls by rows
-        }
         unsafe {
             let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP | WS_VISIBLE, -32000, -32000, 100, 100, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             assert!(!hwnd.is_null());
@@ -280,12 +246,12 @@ mod fly_tests {
             let live = FH.get();
             assert!(!live.is_null() && IsWindow(live) != 0);
             // Search has no edit control. A click must restore focus if Start stayed active but lost the keyboard.
-            use super::{GetActiveWindow, GetFocus, SendMessageW, SetActiveWindow, SetFocus, WM_LBUTTONDOWN, sc, size, win7};
+            use super::{GetActiveWindow, GetFocus, SendMessageW, SetActiveWindow, SetFocus, WM_LBUTTONDOWN, sc};
             SetActiveWindow(live);
             SetFocus(null_mut());
             assert_eq!(GetActiveWindow(), live);
             assert!(GetFocus().is_null());
-            let y = if crate::start_win7() { win7::keyboard_rect(size(Kind::Start).1).top + sc(10) } else { sc(38) };
+            let y = sc(38);
             SendMessageW(live, WM_LBUTTONDOWN, 1, (y << 16 | sc(96)) as isize);
             assert_eq!(GetFocus(), live);
             DestroyWindow(live);
@@ -369,14 +335,13 @@ mod fly_tests {
     #[test]
     fn toggle_click_never_blocks_closing_a_live_open_panel() {
         // Stale DEACT within 400ms must not block closing a live open Start panel.
-        assert!(!should_suppress_toggle_click(Some(Kind::Start), true, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
+        assert!(!should_suppress_toggle_click(Some(Kind::Start), true, (Some(Kind::Start), 1_000), Kind::Start, 1_100));
         // When already closed (or HWND dead), DEACT within 400ms still suppresses an accidental reopen.
-        assert!(should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
-        assert!(should_suppress_toggle_click(Some(Kind::Start), false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
-        // Past 400ms, for a different panel kind, or for the island mini-calendar, reopen is allowed.
-        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_400));
-        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Quick), 1_000), Kind::Start, false, 1_100));
-        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Cal), 1_000), Kind::Cal, true, 1_100));
+        assert!(should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, 1_100));
+        assert!(should_suppress_toggle_click(Some(Kind::Start), false, (Some(Kind::Start), 1_000), Kind::Start, 1_100));
+        // Past 400ms or for a different panel kind, reopen is allowed.
+        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, 1_400));
+        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Quick), 1_000), Kind::Start, 1_100));
     }
 
     #[test]
@@ -508,24 +473,8 @@ mod tile_tests {
     }
 
     #[test]
-    fn fly_glass_is_disabled_for_win7_start_only() {
-        assert!(!fly_glass_of(false, Kind::Start, false));
-        assert!(!fly_glass_of(false, Kind::Start, true));
-        assert!(fly_glass_of(true, Kind::Start, false));
-        assert!(!fly_glass_of(true, Kind::Start, true));
-        assert!(fly_glass_of(true, Kind::Quick, true));
-        assert!(fly_glass_of(true, Kind::Cal, true));
-    }
-
-    #[test]
     fn each_start_power_icon_offers_cancel_and_returns_to_the_row() {
         use super::{Act, CONFIRM, power_order, rects, run_act};
-        if crate::mac() {
-            return; // that style arms the button instead of asking
-        }
-        if crate::start_win7() {
-            return; // the two-column Win7 Start layout keeps power actions behind its power menu
-        }
         let _lock = POWER_OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = HideStartPowerGuard::set(0);
         CONFIRM.set(-1);
@@ -593,12 +542,11 @@ mod tile_tests {
 
     #[test]
     fn start_power_visibility_bitmask_updates_rects_and_handles_empty() {
-        use super::{Act, CONFIRM, POWER_MENU, base_power_order, power_order, power_rects, rects, win7};
+        use super::{Act, CONFIRM, base_power_order, power_order, power_rects, rects};
         let _lock = POWER_OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = HideStartPowerGuard::set(0);
         let slot = &crate::opt_vals()[crate::Opt::HideStartPower as usize];
         let prev_confirm = CONFIRM.replace(-1);
-        let prev_menu = POWER_MENU.replace(false);
 
         // Hide Lock (0) and Sign out (5); remaining supported buttons stay visible.
         let mask = (1u32 << 0) | (1u32 << 5);
@@ -610,23 +558,15 @@ mod tile_tests {
         let prects = power_rects(w, h);
         assert_eq!(prects.len(), filtered.len());
         assert!(prects.iter().all(|(rc, _)| rc.right > rc.left && rc.bottom > rc.top));
-        assert_eq!(win7::power_menu_rows(w, h, filtered.len()), filtered.len().min(win7::power_menu_rows(w, h, 16)));
 
         // Hide every button: 0 visible buttons must produce valid geometry and no panics.
         slot.store(u32::MAX, Relaxed);
         assert!(power_order().is_empty());
         assert!(power_rects(w, h).is_empty());
-        assert_eq!(win7::power_menu_rows(w, h, 0), 0);
-        POWER_MENU.set(true);
         let start_rects = rects(Kind::Start);
         assert!(start_rects.iter().all(|(rc, _)| rc.right > rc.left && rc.bottom > rc.top));
-        if !crate::win7() {
-            assert!(!start_rects.iter().any(|(_, a)| matches!(a, Act::Power(_))));
-        } else {
-            assert!(!start_rects.iter().any(|(_, a)| *a == Act::PowerMenuClose));
-        }
+        assert!(!start_rects.iter().any(|(_, a)| matches!(a, Act::Power(_))));
 
-        POWER_MENU.set(prev_menu);
         CONFIRM.set(prev_confirm);
     }
 
@@ -645,8 +585,6 @@ mod tile_tests {
         assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true }), (0..12).collect::<Vec<u8>>());
         assert_eq!(tile_rows_for(10), 4);
         assert_eq!(tile_rows_for(9), 3);
-        // the glass panel: four wide ones, the rest round, five a row
-        assert_eq!([3, 9, 10, 11].map(round_rows), [1, 1, 2, 2]);
     }
 
     #[test]
@@ -699,7 +637,6 @@ mod flyout_pos_tests {
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, true, 0, 8), 8);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, false, 0, 8), 700);
-        assert_eq!(flyout_x(Kind::Tools, 228, 1920, 0, 1920, true, 0, 8), 8);
         assert_eq!(flyout_x(Kind::Menu, 240, 1920, 0, 1920, false, 400, 8), 400);
 
         // Floating Dock (60% width: [384, 1536))
@@ -788,26 +725,6 @@ mod disconnect_tests {
         NETS.set(prev_nets);
         WIFI.set(prev_wifi);
     }
-
-    #[test]
-    fn wifi_rows_expand_connected_card_when_portal_link_is_shown() {
-        let a = 0x1111_1111_1111_1111_1111_1111_1111_1111u128;
-        let nets = [net("campus", true, a), net("guest", false, a)];
-        let (rows_plain, label_plain, h_plain) = wifi_rows_for(&nets, false);
-        let (rows_portal, label_portal, h_portal) = wifi_rows_for(&nets, true);
-        assert_eq!(rows_plain[0], (64, 124));
-        assert_eq!(rows_portal[0], (64, 148));
-        assert_eq!(label_portal, label_plain.map(|y| y + 24));
-        assert_eq!(h_portal, h_plain + 24);
-        assert_eq!(rows_portal[1].0, rows_plain[1].0 + 24);
-        // The sign-in link sits strictly inside the connected card and clear of the 32 px Disconnect button.
-        let (t, b) = rows_portal[0];
-        let w = 360;
-        let disconnect = r(w - 12 - 108, t + 14, w - 24, t + 46);
-        let portal = r(12 + 44, b - 28, w - 24, b - 4);
-        assert!(portal.top >= t && portal.bottom <= b && portal.left >= 12 && portal.right <= w - 12);
-        assert!(portal.top >= disconnect.bottom);
-    }
 }
 
 #[cfg(test)]
@@ -840,29 +757,24 @@ mod classic_flyout_tests {
         let vals = crate::options::opt_vals();
         let prev = [
             vals[Opt::CalClock as usize].load(Relaxed),
-            vals[Opt::CalNoReminders as usize].load(Relaxed),
             vals[Opt::CalNoNotifs as usize].load(Relaxed),
         ];
-        let prev_mini = CAL_MINI.replace(false);
         let prev_cal = CAL.replace((2026, 6));
-        let prev_past = REM_PAST.replace(false);
 
-        let set_cal_opts = |clock: u32, no_rem: u32, no_notifs: u32| {
+        let set_cal_opts = |clock: u32, no_notifs: u32| {
             vals[Opt::CalClock as usize].store(clock, Relaxed);
-            vals[Opt::CalNoReminders as usize].store(no_rem, Relaxed);
             vals[Opt::CalNoNotifs as usize].store(no_notifs, Relaxed);
         };
 
         // Baseline: default off
-        set_cal_opts(0, 0, 0);
+        set_cal_opts(0, 0);
         let base_h = size(Kind::Cal).1;
         let base_rs = rects(Kind::Cal);
         let base_today = base_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
         let base_day1 = base_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
-        assert!(base_rs.iter().any(|(_, a)| *a == Act::RemAdd));
 
-        // Clock ON, reminders + notifs OFF: compact height, month shifted by CAL_CLOCK_H, zero reminder/notif rects
-        set_cal_opts(1, 1, 1);
+        // Clock ON, notifs OFF: compact height, month shifted by CAL_CLOCK_H, zero notif rects
+        set_cal_opts(1, 1);
         let compact_h = size(Kind::Cal).1;
         assert_eq!(compact_h, CAL_CLOCK_H + CAL_H);
         assert!(compact_h < base_h);
@@ -871,40 +783,16 @@ mod classic_flyout_tests {
         let shifted_day1 = compact_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
         assert_eq!(shifted_today.top - base_today.top, sc(CAL_CLOCK_H));
         assert_eq!(shifted_day1.top - base_day1.top, sc(CAL_CLOCK_H));
-        assert!(compact_rs.iter().all(|(_, a)| !matches!(a, Act::RemEvery | Act::RemAdd | Act::RemDel(_) | Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
+        assert!(compact_rs.iter().all(|(_, a)| !matches!(a, Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
         for (i, &(a, _)) in compact_rs.iter().enumerate() {
             for &(b, _) in &compact_rs[i + 1..] {
                 assert!(!overlaps(a, b), "calendar rects overlapped");
             }
         }
 
-        // Clock ON, reminders ON, notifs OFF: reminder rects shift too and do not overlap day cells
-        set_cal_opts(1, 0, 1);
-        assert_eq!(size(Kind::Cal).1, CAL_CLOCK_H + CAL_H + REM_H);
-        let rem_rs = rects(Kind::Cal);
-        let add_rc = rem_rs.iter().find(|(_, a)| *a == Act::RemAdd).unwrap().0;
-        assert!(add_rc.top >= sc(CAL_CLOCK_H + CAL_H));
-        assert!(rem_rs.iter().all(|(_, a)| !matches!(a, Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
-        for (i, &(a, _)) in rem_rs.iter().enumerate() {
-            for &(b, _) in &rem_rs[i + 1..] {
-                assert!(!overlaps(a, b), "calendar+reminders rects overlapped");
-            }
-        }
-
-        // CAL_MINI stays unaffected even with all three options enabled
-        set_cal_opts(1, 0, 0);
-        CAL_MINI.set(true);
-        assert_eq!(size(Kind::Cal), (mz(CAL_W), mz(CAL_H)));
-        let mini_rs = rects(Kind::Cal);
-        assert!(mini_rs.iter().all(|(_, a)| !matches!(a, Act::RemAdd | Act::RemEvery | Act::NoteClear)));
-        let mini_today = mini_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
-        assert_eq!(mini_today.top, rm(16, 10, CAL_W - 100, 42).top);
-
         // Restore thread-local / global test state
-        REM_PAST.set(prev_past);
         CAL.set(prev_cal);
-        CAL_MINI.set(prev_mini);
-        set_cal_opts(prev[0], prev[1], prev[2]);
+        set_cal_opts(prev[0], prev[1]);
     }
 
     #[test]
@@ -948,40 +836,34 @@ mod classic_flyout_tests {
         fn drop(&mut self) { SCALE.set(self.0); }
     }
 
-    fn drawn_thumb_x(k: Kind, mac: bool, rc: RECT, pct: i32) -> i32 {
-        let frac = pct as f32 / 100.0;
-        if mac {
-            let c = slider_capsule(k, rc);
-            crate::slider::capsule_draw(c.left, c.top, c.right, c.bottom, frac).center_x().round() as i32
-        } else {
-            crate::slider::track_draw(slider_span(k, false, rc), frac).thumb_x
-        }
+    fn drawn_thumb_x(rc: RECT, pct: i32) -> i32 {
+        crate::slider::track_draw(slider_span(rc), pct as f32 / 100.0).thumb_x
     }
 
     #[test]
     fn quick_and_volume_sliders_round_trip_drawn_thumb_under_scaling() {
         const SCALES: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
-        // 96 DPI regression values from #3460: non-Oxid Quick Settings volume row 64..296 and brightness row 64..336
+        // 96 DPI regression values from #3460: Quick Settings volume row 64..296 and brightness row 64..336
         {
             let _g = ScaleGuard::set(1.0);
-            let vrc = quick_slider_rect(360, 200, false, Act::VolSlide);
+            let vrc = quick_slider_rect(360, 200, Act::VolSlide);
             assert_eq!((vrc.left, vrc.right), (64, 296));
-            let vspan = slider_span(Kind::Quick, false, vrc);
+            let vspan = slider_span(vrc);
             assert_eq!(crate::slider::track_draw(vspan, 0.0).thumb_x, 74);
             assert_eq!(crate::slider::track_draw(vspan, 0.10).thumb_x, 91);
             assert_eq!(crate::slider::track_draw(vspan, 1.0).thumb_x, 240);
-            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 10, 91, vrc), (10, None));
-            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 100, 240, vrc), (100, None));
-            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 0, 74, vrc), (0, None));
+            assert_eq!(slide_pick(Act::VolSlide, 10, 91, vrc), (10, None));
+            assert_eq!(slide_pick(Act::VolSlide, 100, 240, vrc), (100, None));
+            assert_eq!(slide_pick(Act::VolSlide, 0, 74, vrc), (0, None));
 
-            let brc = quick_slider_rect(360, 156, false, Act::BrightSlide);
+            let brc = quick_slider_rect(360, 156, Act::BrightSlide);
             assert_eq!((brc.left, brc.right), (64, 336));
-            let bspan = slider_span(Kind::Quick, false, brc);
+            let bspan = slider_span(brc);
             assert_eq!(crate::slider::track_draw(bspan, 1.0).thumb_x, 280);
-            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 100, 280, brc), (100, None));
-            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 50, brc.left, brc), (1, Some(1)));
-            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 1, brc.left, brc), (1, None));
+            assert_eq!(slide_pick(Act::BrightSlide, 100, 280, brc), (100, None));
+            assert_eq!(slide_pick(Act::BrightSlide, 50, brc.left, brc), (1, Some(1)));
+            assert_eq!(slide_pick(Act::BrightSlide, 1, brc.left, brc), (1, None));
         }
 
         for scale in SCALES {
@@ -989,39 +871,29 @@ mod classic_flyout_tests {
             let (vw, vh) = draw::volume_size();
             let vol_panel_rc = draw::volume_rects(vw, vh).into_iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
             let cases = [
-                (Kind::Quick, false, Act::VolSlide, quick_slider_rect(360, 200, false, Act::VolSlide), 0),
-                (Kind::Quick, false, Act::BrightSlide, quick_slider_rect(360, 156, false, Act::BrightSlide), 1),
-                (Kind::Quick, true, Act::VolSlide, quick_slider_rect(QW, 200, true, Act::VolSlide), 0),
-                (Kind::Quick, true, Act::BrightSlide, quick_slider_rect(QW, 156, true, Act::BrightSlide), 1),
-                (Kind::Volume, false, Act::VolSlide, vol_panel_rc, 0),
-                (Kind::Volume, true, Act::VolSlide, vol_panel_rc, 0),
+                (Kind::Quick, Act::VolSlide, quick_slider_rect(360, 200, Act::VolSlide), 0),
+                (Kind::Quick, Act::BrightSlide, quick_slider_rect(360, 156, Act::BrightSlide), 1),
+                (Kind::Volume, Act::VolSlide, vol_panel_rc, 0),
             ];
-            for (k, mac, act, rc, min_v) in cases {
-                if mac {
-                    let cap = slider_capsule(k, rc);
-                    assert!(cap.left >= rc.left && cap.right <= rc.right && cap.top >= rc.top && cap.bottom <= rc.bottom, "capsule inside hit rect at scale {scale}");
-                    assert_eq!(slide_pick(k, true, act, 50, cap.left, rc), (min_v, Some(min_v)));
-                    assert_eq!(slide_pick(k, true, act, 50, cap.right - 1, rc), (100, Some(100)));
-                }
+            for (k, act, rc, min_v) in cases {
                 for v in min_v..=100 {
-                    let x = drawn_thumb_x(k, mac, rc, v);
+                    let x = drawn_thumb_x(rc, v);
                     assert!(x >= rc.left && x < rc.right, "thumb x={x} inside hit rect [{}, {}) at scale {scale}", rc.left, rc.right);
                     // Clicking the drawn thumb at its current level must round-trip without triggering a write.
-                    assert_eq!(slide_pick(k, mac, act, v, x, rc), (v, None), "{k:?} mac={mac} v={v} x={x} scale={scale}");
+                    assert_eq!(slide_pick(act, v, x, rc), (v, None), "{k:?} v={v} x={x} scale={scale}");
                     // Dragging to that thumb from a different level writes the exact target level once.
                     let other = if v == 50 { 25 } else { 50 };
-                    assert_eq!(slide_pick(k, mac, act, other, x, rc), (v, Some(v)), "drag {k:?} mac={mac} v={v} scale={scale}");
+                    assert_eq!(slide_pick(act, other, x, rc), (v, Some(v)), "drag {k:?} v={v} scale={scale}");
                 }
                 // Endpoints beyond the hit rect still clamp cleanly and preserve brightness minimum 1.
-                assert_eq!(slide_pick(k, mac, act, 50, rc.left - 20, rc), (min_v, Some(min_v)));
-                assert_eq!(slide_pick(k, mac, act, min_v, rc.left - 20, rc), (min_v, None));
-                assert_eq!(slide_pick(k, mac, act, 50, rc.right + 20, rc), (100, Some(100)));
-                assert_eq!(slide_pick(k, mac, act, 100, rc.right + 20, rc), (100, None));
+                assert_eq!(slide_pick(act, 50, rc.left - 20, rc), (min_v, Some(min_v)));
+                assert_eq!(slide_pick(act, min_v, rc.left - 20, rc), (min_v, None));
+                assert_eq!(slide_pick(act, 50, rc.right + 20, rc), (100, Some(100)));
+                assert_eq!(slide_pick(act, 100, rc.right + 20, rc), (100, None));
             }
 
             // Live hit-test dispatch via rects() / act_at() for both Quick Settings and the separate Volume flyout.
             let prev_bright = BRIGHT.replace(50);
-            let mac = crate::mac();
             for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0), (Kind::Volume, Act::VolSlide, 0)] {
                 let rs = rects(k);
                 let rc = rs.iter().find(|(_, a)| *a == act).unwrap().0;
@@ -1032,10 +904,10 @@ mod classic_flyout_tests {
                 }
                 let mid_y = (rc.top + rc.bottom) / 2;
                 for v in [min_v, 10, 15, 29, 50, 73, 100] {
-                    let x = drawn_thumb_x(k, mac, rc, v);
+                    let x = drawn_thumb_x(rc, v);
                     let hit = act_at(k, x, mid_y);
                     assert!(hit.is_some_and(|(hrc, ha)| ha == act && hrc.left == rc.left && hrc.right == rc.right), "act_at missed thumb at v={v} scale={scale}");
-                    assert_eq!(slide_pick(k, mac, act, v, x, rc), (v, None));
+                    assert_eq!(slide_pick(act, v, x, rc), (v, None));
                 }
             }
             BRIGHT.set(prev_bright);

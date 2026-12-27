@@ -98,9 +98,28 @@ fn measure_fly(count: usize) -> (usize, i32, i32) {
     fly_dimensions(count, hint_h, cell, pad)
 }
 
+unsafe fn second_fly_pos((bar, cx): (HWND, i32), fw: i32, fh: i32) -> Option<(i32, i32)> {
+    if bar.is_null() { return None; }
+    let mut r: RECT = zeroed();
+    if GetWindowRect(bar, &mut r) == 0 { return None; }
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return None; }
+    let m = mi.rcMonitor;
+    if vert() {
+        let x = if i18n::style::side() == i18n::style::Side::Left { r.right + sc(8) } else { r.left - sc(8) - fw };
+        let y = (cx - fh / 2).clamp(m.top + sc(8), (m.bottom - fh - sc(8)).max(m.top + sc(8)));
+        Some((x, y))
+    } else {
+        let x = (cx - fw / 2).clamp(m.left + sc(8), (m.right - fw - sc(8)).max(m.left + sc(8)));
+        let y = if at_top() { r.bottom + sc(8) } else { r.top - sc(8) - fh };
+        Some((x, y))
+    }
+}
+
 /// Screen position of the tray overflow for its current size.
 unsafe fn fly_pos(fw: i32, fh: i32) -> (i32, i32) {
-    if let Some(at) = second::fly_pos(FLY_OVER.get(), fw, fh) { return at; }
+    if let Some(at) = second_fly_pos(FLY_OVER.get(), fw, fh) { return at; }
     let (ml, mw, mt, mh) = (crate::barmon::left(), crate::barmon::width(), crate::barmon::top(), crate::barmon::height());
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
@@ -148,7 +167,7 @@ pub(crate) unsafe fn fly_toggle() {
     FLY_OVER.set((null_mut(), 0));
     let (x, y, fw, fh) = fly_layout(w, now_ms());
     let animate = winrust_common::motion::enabled();
-    SetLayeredWindowAttributes(w, 0, if animate { 0 } else { crate::paint::atmosphere::fade(1.0) }, LWA_ALPHA); // tf_step fades it in when animations are enabled
+    SetLayeredWindowAttributes(w, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // tf_step fades it in when animations are enabled
     let slide = if animate { tf_slide(0.0) } else { 0 };
     SetWindowPos(w, HWND_TOPMOST, x, y + slide, fw, fh, SWP_SHOWWINDOW);
     crate::fullscreen::keep_bar_awake();
@@ -157,21 +176,6 @@ pub(crate) unsafe fn fly_toggle() {
         winrust_common::frames::next(w, 1);
     }
     force_fg(w); // Escape dismisses the panel while it has focus
-}
-
-/// The open tray flyout goes above `cx` (screen x) of another monitor's bar, where its chevron was clicked.
-pub(crate) unsafe fn fly_over(bar: HWND, cx: i32) {
-    let w = TRAYFLY.get();
-    if IsWindowVisible(w) == 0 { return; }
-    FLY_OVER.set((bar, cx)); // it stays there when `fly_refresh` lays it out again
-    crate::second::keep_bar_awake(bar);
-    let (_, fw, fh) = fly_size();
-    let (start, _, was) = TF_ANIM.get();
-    let mut now: RECT = zeroed();
-    GetWindowRect(w, &mut now);
-    let Some((x, y)) = second::fly_pos((bar, cx), fw, fh) else { return };
-    TF_ANIM.set((start, x, y));
-    SetWindowPos(w, null_mut(), x, y + now.top - was, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); // still sliding in
 }
 
 /// Deduplicates tray menu entries by process key (`toggle_shown` acts on the exe key), keeping first-seen order and

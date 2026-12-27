@@ -130,7 +130,6 @@ pub(crate) fn hook_rect(rc: RECT) -> [i16; 4] {
     [rc.left, rc.top, rc.right, rc.bottom].map(|v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
 }
 
-pub(crate) const APPCOMMAND_BROWSER_SEARCH: u32 = 5;
 pub(crate) const APPCOMMAND_VOLUME_MUTE: u32 = 8;
 pub(crate) const APPCOMMAND_VOLUME_DOWN: u32 = 9;
 pub(crate) const APPCOMMAND_VOLUME_UP: u32 = 10;
@@ -197,13 +196,8 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { crate::barmon::top() } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
-        TRASH => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
-        TOOLS => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
-        SEARCH | TASKVIEW if mac_dock() => mac::lead_cx(h),
-        BELL => mac::bell_x(l) + mac::bell_w() / 2,
-        SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
+        TRASH | SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
-        SHOWDESK if win7() && !vert() => l.showdesk_x + sc(showdesk_w() / 2),
         SHOWDESK => l.showdesk_x + sc(3),
         POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         CPU_METER => l.wid.0 + widgets::meter_width() / 2,
@@ -211,11 +205,6 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) / 2,
         VOL_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) / 2,
         BAT_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) + sc(SYS_BAT) / 2,
-        DEV_I if mac_dock() => {
-            let st = mac::status().0;
-            l.sys.0 + (st.dev_cut + st.w) / 2
-        }
-        DEV_I => l.sys.1 - sc(SYS_END + SYS_DEV * devbat::list().len() as i32) / 2,
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP - i32::from(!tray::chevron_shown())).max(0) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.btn_width(i) / 2,
     }

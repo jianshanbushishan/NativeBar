@@ -1,15 +1,7 @@
 //! Windows Tools grouping, AppsFolder resolution, and catalog sorting.
 
 use super::*;
-use super::layout::born_of;
 use super::loader::Apartment;
-
-pub(super) fn replaced_by_wintools(path: &str) -> bool {
-    let p = path.to_lowercase();
-    ["microsoft.windowscalculator_", "microsoft.windowsnotepad_", "microsoft.zunemusic_", r"\devmgmt.msc", r"\diskmgmt.msc", r"\notepad.lnk", r"\calculator.lnk", r"\registry editor.lnk", r"\event viewer.lnk", r"\windows media player legacy.lnk"]
-        .iter()
-        .any(|x| p.contains(x))
-}
 
 /// The Start menu folder a shortcut sits in (the first one below "Programs").
 pub(in crate::fly) fn group_of(path: &str) -> Option<&str> {
@@ -123,14 +115,13 @@ pub(in crate::fly) fn grouped(keys: &[(Option<&str>, Option<&str>)], first: Vec<
     v
 }
 
-// Resolve package dates and shortcut aliases while the Start Menu folders are still being read.
-pub(super) fn catalog() -> Vec<(String, String, Option<String>, u64)> {
+// Resolve shortcut aliases while the Start Menu folders are still being read.
+pub(super) fn catalog() -> Vec<(String, String, Option<String>)> {
     let _com = Apartment::new();
     let mut roots = Default::default();
     apps_folder().into_iter().map(|(name, id)| {
         let target = folder_target(&id, &mut roots);
-        let time = if id.contains('!') { born_of(&format!(r"shell:AppsFolder\{id}")) } else { 0 };
-        (name, id, target, time)
+        (name, id, target)
     }).collect()
 }
 

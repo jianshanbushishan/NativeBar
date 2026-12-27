@@ -45,7 +45,7 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
     let flat = crate::opt(Opt::FlatBar) != 0;
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], atmosphere::texture_key(), SCALE.get().to_bits(), flat));
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits(), flat));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -57,22 +57,6 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     if !next.is_null() {
         bmp = replace_dc_bitmap(dc, bmp, next);
         BG.set((dc, bmp, key));
-    }
-    if style().glass() {
-        // clear glass: DWM shows its blur where the bar is black, and draws the rim
-        fill(dc, cr, 0, 0);
-        return dc;
-    }
-    if style() == i18n::style::Style::Win98 {
-        // flat button face with the white highlight on the side that faces the windows
-        fill(dc, cr, p.bg, 0);
-        let edge = if at_top() { h - sc(2) } else { sc(1) };
-        if !vert() { fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + sc(1) }, rgb(255, 255, 255), 0); }
-        return dc;
-    }
-    if win7() {
-        win7::win7_layer(dc, cr);
-        return dc;
     }
     super::frosted::frosted_layer(dc, cr, flat);
     dc
@@ -86,12 +70,11 @@ pub(crate) fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> 
 pub(crate) unsafe fn bar_fonts() -> [HFONT; 4] {
     let icon_size = i18n::style::icon_size();
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 }; // text only (#240)
-    // the Oxid dock sizes its text and its symbols from its own height; the other styles: fixed text, symbols by the setting
-    let (kt, kg) = if mac_dock() { mac::side() } else { (1.0, icon_size as f32 / 100.0) };
-    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64 ^ key_of((kt.to_bits(), kg.to_bits()));
+    let kg = icon_size as f32 / 100.0;
+    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64;
     let mut sets = FONTS.get();
     if let Some(i) = sets.iter().position(|s| s.1 == key) {
-        sets[..=i].rotate_right(1); // another bar's set (its monitor's DPI, its own dock height): kept, not remade per paint
+        sets[..=i].rotate_right(1); // another bar's set (its monitor's DPI): kept, not remade per paint
         FONTS.set(sets);
         return sets[0].0;
     }
@@ -101,7 +84,7 @@ pub(crate) unsafe fn bar_fonts() -> [HFONT; 4] {
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: f32, wt: i32| CreateFontW(-((px * SCALE.get()).round() as i32).max(1), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (txt, small) = ((13 * pct / 100) as f32 * kt, (12 * pct / 100) as f32 * kt);
+    let (txt, small) = ((13 * pct / 100) as f32, (12 * pct / 100) as f32);
     let fonts = [font(&face, txt, 400), font(&face, small, 400), font(&gface, (16.0 * kg).round(), 400), font(&face, txt, 600)];
     sets[0] = (fonts, key);
     FONTS.set(sets);
@@ -243,30 +226,20 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
 pub(super) fn bar_alpha_of(opacity: u8) -> u8 { ((255 * opacity.min(100) as u32 / 100) as u8).max(1) }
 
 /// The background's alpha for the chosen bar opacity (never 0 so the bar stays clickable).
-pub(crate) fn bar_alpha() -> u8 { atmosphere::bar_alpha() }
+pub(crate) fn bar_alpha() -> u8 { bar_alpha_of(i18n::style::bar_opacity()) }
 
-/// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
-pub(crate) fn bar_btn_inset() -> i32 {
-    sc(if win7() { 5 } else { 4 })
-}
+/// Vertical inset of the bar's buttons from the bar's top and bottom edges.
+pub(crate) fn bar_btn_inset() -> i32 { sc(4) }
 
 /// Corner radius of the bar's app buttons.
-pub(crate) fn bar_btn_rad() -> i32 {
-    sc(if win7() { 7 } else { 8 })
-}
+pub(crate) fn bar_btn_rad() -> i32 { sc(8) }
 
 /// Distance from a button's bottom edge to the running-app mark.
-pub(crate) fn bar_mark_gap() -> i32 {
-    sc(if win7() { 3 } else { 4 })
-}
+pub(crate) fn bar_mark_gap() -> i32 { sc(4) }
 
 /// Left padding of a labeled button and the gap between its icon and its label.
-pub(crate) fn bar_label_pad() -> (i32, i32) {
-    if win7() { (sc(7), sc(5)) } else { (sc(8), sc(6)) }
-}
+pub(crate) fn bar_label_pad() -> (i32, i32) { (sc(8), sc(6)) }
 
 /// Largest icon a compact (icon-only) bar button draws.
-pub(crate) fn bar_compact_icon() -> i32 {
-    if win7() { icon_px().min(sc(22)) } else { icon_px() }
-}
+pub(crate) fn bar_compact_icon() -> i32 { icon_px() }
 

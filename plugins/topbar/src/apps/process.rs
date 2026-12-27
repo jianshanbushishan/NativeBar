@@ -160,7 +160,6 @@ pub(crate) unsafe fn end_app(wins: &[HWND], dry: bool) {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
     let (root_sweep, pids) = app_processes(wins);
     let own = root_sweep.len();
-    liquid::note(&format!("end app: {own} own the windows, all: {pids:?}"));
     // more than the window's own processes (helpers, everything they started): say how many and ask first
     if dry || (pids.len() > own && !confirm_end(pids.len())) {
         return;

@@ -1,5 +1,4 @@
 use super::*;
-use super::favorites::favorites_lead;
 use super::layout::search_visible;
 
 #[test]
@@ -87,50 +86,6 @@ mod windows_recent_tests {
     }
 }
 
-
-#[cfg(test)]
-mod navigation_tests {
-    use super::*;
-
-    #[test]
-    fn first_down_selects_first_row() {
-        assert_eq!(arrow_row(None, true, 1, 5), 0);
-    }
-
-    #[test]
-    fn first_up_selects_last_grid_row() {
-        assert_eq!(arrow_row(None, false, 2, 5), 4);
-    }
-
-    #[test]
-    fn arrows_move_by_step_and_clamp() {
-        assert_eq!(arrow_row(Some(0), true, 2, 5), 2);
-        assert_eq!(arrow_row(Some(4), true, 2, 5), 4);
-        assert_eq!(arrow_row(Some(1), false, 2, 5), 0);
-    }
-
-    #[test]
-    fn favourites_lead_only_until_selection_or_search() {
-        assert!(favorites_lead(true, true, false));
-        assert!(!favorites_lead(true, true, true));
-        assert!(!favorites_lead(false, true, false));
-        assert!(!favorites_lead(true, false, false));
-    }
-
-    #[test]
-    fn enter_prefers_hover_over_default_or_keyboard_selection() {
-        assert_eq!(enter_choice(true, Some(EnterHover::App(3)), false, 0, Some(8)), EnterTarget::Row(3));
-        assert_eq!(enter_choice(true, Some(EnterHover::Favorite(4)), true, 2, None), EnterTarget::Favorite(4));
-        assert_eq!(enter_choice(false, Some(EnterHover::App(3)), false, 2, Some(8)), EnterTarget::Favorite(8));
-    }
-
-    #[test]
-    fn enter_uses_keyboard_selection_before_default_favorite() {
-        assert_eq!(enter_choice(false, None, true, 2, Some(8)), EnterTarget::Row(2));
-        assert_eq!(enter_choice(false, None, false, 0, Some(8)), EnterTarget::Favorite(8));
-        assert_eq!(enter_choice(false, None, false, 0, None), EnterTarget::Row(0));
-    }
-}
 
 #[cfg(test)]
 mod pinyin_tests {

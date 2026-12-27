@@ -28,42 +28,6 @@ pub fn file() -> Option<PathBuf> {
     Some(base.join("WinRust").join("shortcuts.txt"))
 }
 
-fn legacy_launcher_file() -> Option<PathBuf> {
-    if std::env::var_os("WINRUST_SHORTCUTS").is_some() {
-        return None;
-    }
-    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("launcher-hotkey.txt"))
-}
-
-/// Migrates `%APPDATA%\launcher-hotkey.txt` (including `off`) into `shortcuts.txt` once, then removes the old file.
-pub(super) fn migrate_legacy_launcher_hotkey(shortcuts_path: &std::path::Path, legacy_path: &std::path::Path) {
-    if !legacy_path.is_file() {
-        return;
-    }
-    let Ok(raw) = std::fs::read_to_string(legacy_path) else { return };
-    let val = raw.trim().trim_start_matches('\u{FEFF}').trim();
-    let Ok(existing) = crate::style::read_or_missing(shortcuts_path) else { return };
-    let has_explicit = existing.lines().any(|l| {
-        let l = l.trim().trim_start_matches('\u{FEFF}');
-        !l.starts_with('#')
-            && l.split_once('=')
-                .is_some_and(|(id, v)| id.trim() == Action::SearchOpen.id() && Shortcut::parse(v, Action::SearchOpen.global()).is_some())
-    });
-    if has_explicit {
-        let _ = std::fs::remove_file(legacy_path);
-        return;
-    }
-    if let Some(sc) = Shortcut::parse(val, Action::SearchOpen.global()) {
-        let mut t = parse_table(&existing);
-        t[Action::SearchOpen as usize] = sc;
-        let out = format_table(&t);
-        if !out.is_empty() && write_atomic(shortcuts_path, &out).is_err() {
-            return;
-        }
-    }
-    let _ = std::fs::remove_file(legacy_path);
-}
-
 static TABLE: [AtomicU32; ALL.len()] = [const { AtomicU32::new(u32::MAX) }; ALL.len()];
 static READ_AT: AtomicU64 = AtomicU64::new(0);
 
@@ -76,9 +40,6 @@ fn store(t: &Table) {
 
 /// Reads the file again now.
 pub fn reload() {
-    if let (Some(f), Some(leg)) = (file(), legacy_launcher_file()) {
-        migrate_legacy_launcher_hotkey(&f, &leg);
-    }
     match file().map(std::fs::read_to_string) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {} // unreadable: keep the table, not the defaults
         r => store(&parse_table(&r.and_then(Result::ok).unwrap_or_default())),
@@ -222,22 +183,6 @@ pub fn current_mods() -> u32 {
         | (if down(VK_LWIN) || down(VK_RWIN) { MOD_WIN } else { 0 })
 }
 
-/// rust-shortcuts.exe: where the installer puts it, else next to this program (a development build).
-pub fn tool_exe() -> Option<PathBuf> {
-    let installed = PathBuf::from(crate::launch::program_files_dir()).join(r"rust-shortcuts\rust-shortcuts.exe");
-    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rust-shortcuts.exe"));
-    [Some(installed), beside].into_iter().flatten().find(|p| p.is_file())
-}
-
-/// Opens the shortcut settings, on the page of `tool` (a tool id) when given. With the user's normal rights.
-pub fn open_tool(tool: Option<&str>) -> bool {
-    let Some(exe) = tool_exe() else { return false };
-    match tool {
-        None => crate::launch::program(&exe.to_string_lossy()),
-        Some(t) => crate::launch::executable_args(&exe, &[t]),
-    }
-}
-
 /// Missing or empty. A file that cannot be read is the user's: Notepad opens it as it is.
 pub(super) fn needs_seed(path: &std::path::Path) -> bool {
     crate::style::read_or_missing(path).is_ok_and(|s| s.trim().is_empty())
@@ -249,8 +194,7 @@ pub fn open_file_in_notepad() -> bool {
     if needs_seed(&f) && write_atomic(&f, &template_text(&snapshot())).is_err() {
         return false;
     }
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let notepad = PathBuf::from(root).join(r"System32\notepad.exe");
+    let notepad = PathBuf::from(crate::launch::windows_dir()).join(r"System32\notepad.exe");
     let arg = f.to_string_lossy();
     crate::launch::executable_args(&notepad, &[&arg])
 }

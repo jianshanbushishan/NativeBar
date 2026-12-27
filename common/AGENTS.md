@@ -1,7 +1,6 @@
 # common (`winrust-common`)
 
-Code shared by every program and by the installer. Look here before writing a helper: process, registry, service, window, search and
-MFT code usually exists. Test with `scripts\check.ps1 -p winrust-common`.
+Code shared by `topbar`, `ReShell`, and `plugin-launcher`. Look here before writing a helper. Test with `scripts\check.ps1 -p winrust-common`.
 
 Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 
@@ -17,36 +16,21 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 
 | Path under `src/` | What |
 |---|---|
-| `lib.rs`, `i18n.rs` | crate root, i18n macros, `Lang` / `lang.txt` switching, `utf8_console`, shared small helpers |
-| `style/` | UI style (`style.txt`), cache, bar/palette/glass/themes/backdrop/fonts, light or dark popup menus, Windows-looks colours, the 98 / 7 bevels and gloss (`mod.rs`, `storage.rs`, `cache.rs`, `bar.rs`, `palette.rs`, `glass.rs`, `themes.rs`, `backdrop.rs`, `corners.rs`, `fonts.rs`, `menus.rs`, `windows_looks.rs`, `classic.rs`). `style()` is what this program shows (`own.rs`: rust-explorer can have its own), `bar_style()` what the bar shows |
-| `shortcuts/` | centralized keyboard shortcut registry (`%APPDATA%\WinRust\shortcuts.txt`), `get`/`cached`/`reload`, conflict checks (`mod.rs`, `catalog.rs`, `store.rs`). Guide: `docs/agents/shortcuts.md` |
-| `install/`, `store/` | WinRust install/update/stale-copy helpers (`install/{mod,updates,stale}.rs`) and Store package index/install (`store/{mod,index,install}.rs`) |
-| `reg.rs`, `startup.rs`, `svc.rs`, `proc.rs` | registry, Run/StartupApproved helpers, services, processes without starting `reg.exe` / `sc.exe` / PowerShell |
-| `journal.rs` | format of the installer's change journal (old value first); pure, with tests |
-| `mft.rs`, `mft_walk.rs`, `mft_runs.rs` | NTFS MFT reader and data-run decoding, directory-walk fallback for ReFS/other file systems (rust-search, wiztree, rs-du) |
-| `search/`, `apps/`, `content/`, `extract.rs` | rust-search pipe client and exclusion/pin rules (`search/{mod,rules}.rs`; `folder.rs` = names inside one folder), Start Menu / AppsFolder catalog (`apps/{mod,shell}.rs`, feature `apps`), search inside files (`content/{mod,stamp,cache}.rs`), text extraction |
-| `power_mode.rs` | Windows' power mode (efficiency / balanced / performance), the undocumented overlay calls |
-| `launch/`, `settings/`, `power.rs`, `desktop.rs`, `fg.rs`, `place.rs`, `window_memory.rs` (a window opens with the size and place it closed with) | shell-less versions of what Explorer normally does (`launch/{mod,paths}.rs`, `settings/{mod,explorer}.rs`); for elevated programs `launch::trust_env` and `launch::as_user` |
-| `startmenu.rs` | per-user Start menu appearance preferences (`%APPDATA%\WinRust\start-menu.txt`, legacy grid migration, reload broadcast) |
-| `dpi.rs` | `per_monitor_aware_v2()`: per-monitor DPI awareness V2 with the `SetProcessDPIAware` fallback, used by topbar, rust-settings and rust-shortcuts; windows scale system metrics with `GetSystemMetricsForDpi` |
-| `window_list.rs`, `bar_displays.rs` | which windows and displays the bar and Alt+Tab use (pure rules) |
-| `numbers.rs` | commas and percents as typed into the two calculators (wintools, rust-search) |
-| `files.rs`, `wallpaper.rs` | file-manager commands subset, age-aware Temp cleaning (`clean_dir`), the desktop wallpaper bitmap |
-| `msg.rs` | `msg::next`: GetMessageW for every message loop. Never write `GetMessageW(..) > 0`: a UAC prompt can fail one call and end the program (#1533) |
-| `frames.rs` | `frames::next(h, id)`: one `WM_TIMER` after the next screen frame. Use it for animation instead of a 15 / 16 ms `SetTimer` |
-| `scrollbar.rs` | the thumb of a scrollbar a window draws itself: its place, a press on the strip, dragging it (pure, tested) |
-| `quiet.rs` | the "Do not disturb" switch shared by the bar and the notification centre |
-| `crash.rs` | `log_panics(name)`, first in `main`: writes a panic to `%LOCALAPPDATA%\WinRust\<name>-crash.log` |
-| `vulkan.rs` | `avoid()`: a Vulkan driver crashed one of our programs before, or is an old Intel one known to crash, so rust-glass draws without Vulkan (#1727); notes a crash in `%LOCALAPPDATA%\WinRust\vulkan-crash.txt` |
-| `terminal.rs` | the WinRust look in Windows Terminal (a JSON fragment under %LOCALAPPDATA%, the scheme follows `style::broadcast`) and the logo greeting in cmd (`rust-settings --fetch`, through `Command Processor\AutoRun`) |
-| `mods.rs` | `.txt` mods (see `mods/README.md`) |
-| `edits.rs` | Ctrl+Backspace for a plain `EDIT` field, which would type a small box instead |
-| `brightness.rs` | brightness of the built-in panel |
-| `adaptive_brightness.rs` | Windows adaptive brightness (`SUB_VIDEO` / `ADAPTBRIGHT`) read, write, and per-scheme uninstall restore |
-| `bt/` | Bluetooth audio endpoint matching across locales, Core Audio / Kernel Streaming connect & disconnect, and CoD-guarded `bluetoothapis.dll` audio service activation (`mod.rs`, `audio.rs`, `service.rs`) |
-| `hdr.rs` | HDR of one display (`state`, `set`) or of all of them at once (`toggle`) |
-| `mem.rs`, `eco.rs`, `calm.rs`, `shell_block.rs`, `audio.rs`, `utf16.rs` | memory lists, efficiency mode (busy programs during a game; minimized programs), shell-process block guard (topbar + rtaskmgr), Core Audio (feature `audio`), UTF-16 rules |
-| `dwrite/` | shared DirectWrite + Direct2D text rendering and measurement onto GDI DCs (`mod.rs`, `engine.rs`, `render.rs`, `glyphs.rs`: which characters a font lacks, feature `dwrite`), with GDI fallback; `draw_runs` for many texts in one pass |
+| `lib.rs`, `i18n.rs`, `tables.rs` | crate root, i18n macros, `Lang` / `lang.txt` switching, `utf8_console`, static lookup translations |
+| `style/` | 4 core UI styles (`Normal`, `Dock`, `Win11Light`, `Win11Dark`), cache, palette, bar look, backdrop, corners, fonts, menus, Windows-looks colours |
+| `shortcuts/` | centralized keyboard shortcut registry (`%APPDATA%\WinRust\shortcuts.txt`), `get`/`cached`/`reload`, conflict checks (`mod.rs`, `catalog.rs`, `store.rs`) |
+| `install/` | WinRust install/stale-copy helpers (`mod.rs`, `stale.rs`) |
+| `reg.rs`, `proc.rs`, `policy.rs` | registry helpers, process helpers, policy checks |
+| `apps/` | Start Menu / AppsFolder catalog (`mod.rs`, `shell.rs`, feature `apps`) |
+| `power.rs`, `power_mode.rs` | power actions and Windows power mode (efficiency / balanced / performance) |
+| `launch/`, `settings/`, `desktop.rs`, `fg.rs`, `place.rs` | shell helpers (`launch::trust_env`, `launch::as_user`, `launch::args`), system settings openers, virtual desktop helpers, foreground & placement helpers |
+| `startmenu.rs`, `barmenu.rs` | per-user Start menu and bar right-click menu preferences |
+| `dpi.rs` | `per_monitor_aware_v2()`: per-monitor DPI awareness V2 with `SetProcessDPIAware` fallback |
+| `window_list.rs` | pure rules for which windows appear on the bar and in Alt+Tab |
+| `msg.rs`, `frames.rs`, `motion.rs`, `scrollbar.rs` | safe `GetMessageW` loop (`msg::next`), frame-paced timer (`frames::next`), animation preferences, custom scrollbar math |
+| `quiet.rs`, `crash.rs`, `icons.rs`, `touch.rs`, `usage.rs`, `utf16.rs` | Do not disturb switch, crash logging (`log_panics`), dark/light window icon resources, touch helpers, usage counters, UTF-16 helpers |
+| `brightness.rs`, `hdr.rs`, `radios.rs`, `audio.rs`, `bt/` | panel brightness, HDR toggle, radio state (feature `radios`), Core Audio (feature `audio`), Bluetooth audio helpers |
+| `dwrite/` | shared DirectWrite + Direct2D text rendering and measurement onto GDI DCs (feature `dwrite`), with GDI fallback |
 
 ## Rules
 

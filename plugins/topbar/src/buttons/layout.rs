@@ -1,33 +1,13 @@
 use super::*;
 
 pub(crate) fn layout(w: i32) -> Layout {
-    layout_with_inset(w, soda_music::width(w))
+    layout_with_inset(w, 0)
 }
 
 pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
-    if mac_dock() {
-        // the dock: apps from the left in even cells, the right group at the right end as in the other styles
-        let pad = mac::pad();
-        let g = mac::group_gap(); // the pieces of the right group stand apart
-        let clock = (w - pad - clock_w(), w - pad);
-        let bell = if mac::bell_w() > 0 { mac::bell_w() + g } else { 0 }; // the bell stands between them and the clock
-        let power = (clock.0 - g - bell - sc(32) * power_keys().len() as i32, clock.0 - g - bell);
-        let sys = (power.0 - sys_w(), power.0);
-        let wid = (sys.0 - g - widgets::width() - argus::width(), sys.0 - g);
-        let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
-        let start_w = mac::start_w();
-        let n = primary_n() as i32;
-        let a0 = mac::apps_x0();
-        let room = (apps.0 - mac::divider_room() - a0).max(0);
-        let bw = fit::dock_cell(n - 1, room, mac::cell(), sc(16));
-        let btn_x = (0..n).map(|i| if i == 0 { pad } else { a0 + (i - 1) * bw }).collect();
-        let btn_w = (0..n).map(|i| if i == 0 { start_w } else { bw }).collect();
-        return Layout { lead: 0, gear_x: -100_000, start_x: pad, x0: a0 - bw, bw, gap: 0, power, apps, sys, wid, clock, showdesk_x: clock.1, btn_x, btn_w, edge: false };
-    }
     let gap = bar_gap();
     // Keep Show Desktop at the screen edge. Only the clock and the groups to its left move.
-    let (pad, sliver) = if win7() && !vert() { (sc(6), sc(showdesk_w())) } else { (sc(6), 0) };
-    let showdesk_x = w - pad - sliver;
+    let showdesk_x = w - sc(6);
     let end = showdesk_x - inset;
     let clock = (end - clock_w(), end);
     let power = if power_keys().is_empty() {
@@ -36,7 +16,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
         (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4))
     };
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
-    let wid = (sys.0 - widgets::width() - argus::width(), sys.0);
+    let wid = (sys.0 - widgets::width(), sys.0);
     let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
     let sl = i18n::style::start_left();
     let btns_len = primary_n() as i32;
@@ -110,32 +90,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     // a side bar runs the same layout along its height
     let (x, l) = if vert() { (y, layout(r.bottom)) } else { (x, layout(r.right)) };
     let (sl, gear) = (i18n::style::start_left(), gear_on_bar());
-    if mac_dock() {
-        let n = primary_n() as i32;
-        let (sx, sw, _) = mac::search();
-        let (tx, tw) = mac::taskview();
-        if mac::start_w() > 0 && x < l.start_x + l.btn_width(0) {
-            return 0; // Start reaches to the bar's left end
-        }
-        if sw > 0 && x >= sx && x < sx + sw {
-            return SEARCH;
-        }
-        if tw > 0 && x >= tx && x < tx + tw {
-            return TASKVIEW;
-        }
-        let bx = mac::bell_x(&l);
-        if mac::bell_w() > 0 && x >= bx && x < bx + mac::bell_w() {
-            return BELL;
-        }
-        let a0 = mac::apps_x0();
-        let apps_end = (a0 + (n - 1) * l.bw).min(l.apps.0 - mac::divider_room());
-        if n > 1 && l.bw > 0 && x >= a0 && x < apps_end {
-            return 1 + (x - a0) / l.bw;
-        }
-        if x < l.apps.0 {
-            return NONE; // a divider's air
-        }
-    } else if sl {
+    if sl {
         if x < l.start_x + l.bw {
             return 0; // Start reaches all the way to the screen corner
         }
@@ -153,8 +108,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     };
     let first = || slot_key(0, lead_keys(), opt(Opt::StartFirst) != 0, sl);
     if x >= l.clock.1 {
-        // The transparent parts of the player must not trigger Show Desktop.
-        return if mac_dock() || x < l.showdesk_x { NONE } else { SHOWDESK };
+        return if x < l.showdesk_x { NONE } else { SHOWDESK };
     }
     if x >= l.clock.0 && l.clock.1 > l.clock.0 {
         return CLOCK;
@@ -164,27 +118,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
-        if mac_dock() {
-            let st = mac::status().0;
-            return if d < st.lang {
-                LANG
-            } else if net_slot() > 0 && d < st.cuts.0 {
-                WIFI_I
-            } else if d >= st.dev_cut {
-                DEV_I
-            } else if vol_slot() > 0 && (d < st.cuts.1 || BAT.get().0 < 0) {
-                VOL_I
-            } else if BAT.get().0 >= 0 {
-                BAT_I
-            } else {
-                NONE
-            };
-        }
         let (lw, ww, vw) = (sc(lang_slot()), sc(net_slot()), sc(vol_slot()));
         let vol_end = lw + ww + vw;
-        let bat_end = vol_end + if BAT.get().0 >= 0 { sc(SYS_BAT) } else { 0 };
-        let devs = !vert() && !devbat::list().is_empty();
-        return if d < lw { LANG } else if ww > 0 && d < lw + ww { WIFI_I } else if vw > 0 && d < vol_end { VOL_I } else if BAT.get().0 >= 0 && (d < bat_end || !devs) { BAT_I } else if devs { DEV_I } else { NONE };
+        return if d < lw { LANG } else if ww > 0 && d < lw + ww { WIFI_I } else if vw > 0 && d < vol_end { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
     }
     if x >= l.wid.0 {
         return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };

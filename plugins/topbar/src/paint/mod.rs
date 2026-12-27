@@ -3,7 +3,6 @@
 
 use super::*;
 
-pub(crate) mod atmosphere;
 mod bar;
 mod frosted;
 mod icons;
@@ -14,7 +13,6 @@ mod side_clock_rot;
 mod strip;
 mod surface;
 mod vertical;
-mod win7;
 #[cfg(test)]
 mod paint_tests;
 
@@ -35,12 +33,9 @@ pub(crate) use side_clock::{NARROW_PAD_X, paint_vert_clock, side_clock_rect, ver
 pub(crate) use strip::{draw_widgets, invalidate_widgets};
 pub(crate) use surface::{
     FrameBuf, back_buffer, bar_alpha, bar_btn_inset, bar_btn_rad,
-    bar_compact_icon, bar_fonts, bar_label_pad, bar_mark_gap, composite_pixel, frame_buffer, key_of, layer, present, take_background,
+    bar_compact_icon, bar_fonts, bar_label_pad, bar_mark_gap, frame_buffer, key_of, layer, present, take_background,
 };
-pub(crate) use win7::win7_layer;
 #[cfg(test)]
 pub(crate) use icons::parse_mark_colors;
 #[cfg(test)]
-pub(crate) use surface::bar_fonts_key;
-#[cfg(test)]
-pub(crate) use surface::background;
+pub(crate) use surface::{background, bar_fonts_key, composite_pixel};

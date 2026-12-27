@@ -1,4 +1,4 @@
-//! Single-line editing shared by settings search, look names, import codes and screenshot prefixes.
+//! Single-line editing shared by settings search, look names, and import codes.
 use super::*;
 use std::{collections::VecDeque, ops::Range};
 
@@ -121,9 +121,9 @@ impl Line {
                 self.anchor = 0;
                 self.caret = self.text.len();
             }
-            VK_C | VK_X if ctrl => self.copy(vk == VK_X, |s| hist::set_text(h, s)),
+            VK_C | VK_X if ctrl => self.copy(vk == VK_X, |s| crate::shared::set_clip_text(h, s)),
             VK_V if ctrl => {
-                if let Some(pasted) = hist::get_text_capped(h, 2048) {
+                if let Some(pasted) = crate::shared::get_clip_text_capped(h, 2048) {
                     self.paste(&pasted, mode, limit);
                 }
             }
@@ -207,9 +207,6 @@ mod tests {
         let mut line = Line::selected("old".into());
         line.paste(" 外\t观\n名 ", Some(FieldMode::Rename(0)), 60);
         assert_eq!(line.text, " 外 观 名 ");
-        line.undo();
-        line.paste("雨\t100%\n", Some(FieldMode::ShotPrefix), 60);
-        assert_eq!(line.text, "雨 100% ");
         line.undo();
         line.paste(" A\tB\r\nC ", Some(FieldMode::Import), 1024);
         assert_eq!(line.text, "ABC");

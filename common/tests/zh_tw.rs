@@ -24,17 +24,17 @@ fn isolated_switch() {
     let root = std::path::PathBuf::from(env::var_os("WINRUST_TEST_ROOT").unwrap());
     assert_eq!(Some(root.as_os_str()), env::var_os("ProgramData").as_deref());
     for (tag, want, label) in [
-        ("en", Lang::En, "Open search"),
-        ("\u{feff}zh-TW\r\n", Lang::ZhTw, "開啟檔案搜尋"),
-        ("zh_CN", Lang::Zh, "打开文件搜索"),
-        ("zh-Hant", Lang::ZhTw, "開啟檔案搜尋"),
-        ("invalid", Lang::En, "Open search"),
+        ("en", Lang::En, "Open Run"),
+        ("\u{feff}zh-TW\r\n", Lang::ZhTw, "開啟「執行」視窗"),
+        ("zh_CN", Lang::Zh, "打开运行框"),
+        ("zh-Hant", Lang::ZhTw, "開啟「執行」視窗"),
+        ("invalid", Lang::En, "Open Run"),
     ] {
         fs::write(root.join("WinRust/lang.txt"), tag).unwrap();
         reload_lang();
         assert_eq!(lang(), want);
-        assert_eq!(Action::SearchOpen.label(), label);
-        assert_eq!(Action::SearchOpen.id(), "search.open");
+        assert_eq!(Action::BarRun.label(), label);
+        assert_eq!(Action::BarRun.id(), "topbar.run");
         assert_eq!(tables::start_name("WinRust Notepad"), if want == Lang::ZhTw { "WinRust 記事本" } else { "WinRust Notepad" });
         assert_eq!(tables::start_name("My Notepad"), "My Notepad");
         if want == Lang::ZhTw {

@@ -1,4 +1,4 @@
-//! topbar flyouts: the month grid and reminders.
+//! topbar flyouts: the month grid and notifications.
 //! (split out of fly.rs; shares its items through `super::*`).
 use super::*;
 /// January..December in the UI language; Japanese and Chinese name the month by its number (see `month_title`).
@@ -64,9 +64,25 @@ pub(super) fn cal_grid(y: i32, m: i32) -> (i32, i32) {
     (first, dim)
 }
 
+/// Days since 1970-01-01 for a Gregorian civil date (Howard Hinnant's algorithm).
+pub(super) fn days_from_civil(y: i32, m: u32, d: u32) -> i32 {
+    let y = y - i32::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u32;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i32 - 719468
+}
+
+/// Today's `(year, month, day)` in the displayed time zone.
+pub(super) fn local_ymd() -> (i32, i32, i32) {
+    let t = unsafe { display_now() };
+    (t.wYear as i32, t.wMonth as i32, t.wDay as i32)
+}
+
 /// Compare local calendar dates, not elapsed hours across a clock change.
 pub(super) fn day_distance(today: (i32, i32, i32), picked: (i32, i32, i32)) -> Option<String> {
-    let serial = |(y, m, d)| crate::lunar::days_from_civil(y, m as u32, d as u32);
+    let serial = |(y, m, d)| days_from_civil(y, m as u32, d as u32);
     let delta = serial(picked) - serial(today);
     let n = delta.abs();
     match delta.cmp(&0) {
@@ -97,111 +113,21 @@ mod tests {
     }
 }
 
-/// The day the reminders are for: the one clicked in the month, else today.
+/// The day picked in the month, else today.
 pub(super) fn pick_day() -> (i32, i32, i32) {
     let p = SELDAY.get();
-    if p.0 == 0 { let n = crate::rem::now(); (n.0, n.1, n.2) } else { p }
+    if p.0 == 0 { local_ymd() } else { p }
 }
 
-/// The heading over the reminders: the picked day, with its name or kind when the user's file marks it. The name needs the
-/// room of the word "Reminders".
-pub(super) fn day_heading(picked: (i32, i32, i32), day: Option<&crate::days::Day>) -> String {
-    let month = month_title(picked.0, picked.1);
-    let date = match winrust_common::lang!() {
-        winrust_common::Lang::Ja | winrust_common::Lang::Zh | winrust_common::Lang::ZhTw => format!("{month}{}日", picked.2),
-        winrust_common::Lang::Pl => format!("{}.{:02}.{}", picked.2, picked.1, picked.0), _ => format!("{} {month}", picked.2),
-    };
-    let Some(day) = day else {
-        return format!("{} · {date}", t!("Напоминания", "Reminders", ar: "التذكيرات", ja: "リマインダー", pt: "Lembretes", zh: "提醒", es: "Recordatorios", tw: "提醒", uk: "Нагадування", fr: "Rappels", de: "Erinnerungen", tr: "Anımsatıcılar", pl: "Przypomnienia"));
-    };
-    let kind = if day.off {
-        t!("Выходной", "Day off", ar: "يوم عطلة", ja: "休日", pt: "Dia de folga", zh: "休息日", es: "Día libre", de: "Freier Tag", fr: "Jour chômé", tr: "Tatil günü", tw: "休假日", ko: "쉬는 날", uk: "Вихідний", pl: "Dzień wolny")
-    } else {
-        t!("Рабочий день", "Working day", ar: "يوم عمل", ja: "出勤日", pt: "Dia útil", zh: "工作日", es: "Día laborable", de: "Arbeitstag", fr: "Jour travaillé", tr: "İş günü", tw: "上班日", ko: "근무일", uk: "Робочий день", pl: "Dzień roboczy")
-    };
-    format!("{date} · {}", if day.label.is_empty() { kind } else { &day.label })
-}
-
-/// The input pill, its Add button, and the delete button of reminder row `i`.
-pub(super) fn rem_input(w: i32) -> RECT { let y = cal_metrics().rem_y; r(16, y + 38, w - 108, y + 68) }
-
-pub(super) fn rem_add(w: i32) -> RECT { let y = cal_metrics().rem_y; r(w - 66, y + 38, w - 16, y + 68) }
-
-pub(super) fn rem_del(w: i32, i: i32) -> RECT { let y = cal_metrics().rem_y; r(w - 44, y + 74 + 30 * i, w - 18, y + 100 + 30 * i) }
-
-/// The repeat button at the right of the title: its glyph alone, or how the reminder being typed repeats.
-pub(super) fn rem_every(w: i32) -> RECT { let y = cal_metrics().rem_y; r(if every_label(REM_EVERY.get()).is_empty() { w - 44 } else { w - 122 }, y + 6, w - 16, y + 34) }
-
-pub(super) fn every_label(e: crate::rem::Every) -> &'static str {
-    use crate::rem::Every;
-    match e {
-        Every::Once => "",
-        Every::Day => t!("Ежедневно", "Daily", ar: "يوميًا", ja: "毎日", pt: "Diário", zh: "每天", es: "Diario", de: "Täglich", fr: "Chaque jour", tr: "Her gün", tw: "每天", ko: "매일", uk: "Щодня", pl: "Codziennie"),
-        Every::Week => t!("Еженедельно", "Weekly", ar: "أسبوعيًا", ja: "毎週", pt: "Semanal", zh: "每周", es: "Semanal", de: "Wöchentlich", fr: "Chaque semaine", tr: "Her hafta", tw: "每週", ko: "매주", uk: "Щотижня", pl: "Co tydzień"),
-        Every::Month(_) => t!("Ежемесячно", "Monthly", ar: "شهريًا", ja: "毎月", pt: "Mensal", zh: "每月", es: "Mensual", de: "Monatlich", fr: "Chaque mois", tr: "Her ay", tw: "每月", ko: "매월", uk: "Щомісяця", pl: "Co miesiąc"),
-    }
-}
-
-/// Adds what is typed as a reminder for the picked day (Enter / the Add button).
-pub(super) fn rem_commit() {
-    let text = REM_TEXT.take();
-    let now = crate::rem::now();
-    match crate::rem::parse(&text, pick_day(), now).map(|r| crate::rem::repeating(r, REM_EVERY.get(), now)) {
-        // a time already gone would fire at once and vanish: refuse it and say so
-        Some(r) if r.at <= now => {
-            REM_TEXT.set(text);
-            REM_PAST.set(true);
-        }
-        Some(r) => {
-            REM_EVERY.set(crate::rem::Every::Once);
-            crate::rem::add(r);
-        }
-        None => {
-            REM_PAST.set(crate::rem::bad_time(&text));
-            REM_TEXT.set(text);
-        }
-    }
-}
-
-/// The lunar label locale: Some(false) for Simplified Chinese, Some(true) for
-/// Traditional Chinese, None when the UI language should not show lunar dates.
-pub(super) fn lunar_ui() -> Option<bool> {
-    match winrust_common::lang!() {
-        winrust_common::Lang::Zh => Some(false),
-        winrust_common::Lang::ZhTw => Some(true),
-        _ => None,
-    }
-}
-
-/// The lunar label under solar day d of month (y, m): "十三", or "闰六月" on a lunar month's 1st.
-pub(super) fn lunar_day(y: i32, m: i32, d: i32, traditional: bool) -> Option<String> {
-    let l = crate::lunar::from_solar(y, m as u32, d as u32)?;
-    Some(crate::lunar::cell_label(&l, traditional))
-}
-
-/// Today's full lunar date, shown in the header while the current month is open.
-pub(super) fn lunar_today(y: i32, m: i32, traditional: bool) -> Option<String> {
-    let n = crate::rem::now();
-    if (n.0, n.1) != (y, m) { return None; }
-    let l = crate::lunar::from_solar(n.0, n.1 as u32, n.2 as u32)?;
-    Some(crate::lunar::full_label(&l, traditional))
-}
-
-// Match the buttons, reminder dots and notifications to the same visible page.
+// Match the buttons and notifications to the same visible page.
 // A mouse move only searches the prepared hit list, even during the opening slide.
 #[derive(Default, PartialEq)]
 pub(super) struct CalendarPage {
     month: (i32, i32),
     today: (i32, i32, i32),
     picked: (i32, i32, i32),
-    mini: bool,
-    layout: (i32, bool, bool),
+    layout: (i32, bool),
     scale: i32,
-    every: crate::rem::Every,
-    pub(super) marks: u32,
-    pub(super) days: Vec<crate::days::Day>, // the shown month's marked days (topbar-days.txt)
-    pub(super) picked_day: Option<crate::days::Day>,
-    pub(super) reminders: (Vec<crate::rem::Rem>, usize, usize), // `rem_rows::in_view`
     pub(super) notes: Option<Vec<crate::notif::Note>>,
     pub(super) first: usize,
     pub(super) total: usize,
@@ -223,7 +149,6 @@ pub(super) fn reset_notes() {
     FIRST.set(0);
     WHEEL.set((0, 0));
     READING.set(None);
-    rem_rows::reset();
 }
 
 pub(super) fn reset_note_scroll() { NOTE_SCROLL.set(0); WHEEL.set((WHEEL.get().0, 0)); }
@@ -232,10 +157,10 @@ fn note_start(first: usize, total: usize, steps: i32) -> usize {
     first.saturating_add_signed(steps as isize).min(total.saturating_sub(crate::notif::ROWS))
 }
 
-/// The wheel message has screen coordinates. Only the reminders and the card viewport consume it.
+/// The wheel message has screen coordinates. Only the card viewport consumes it.
 pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
     let cm = cal_metrics();
-    if rem_rows::wheel(hw, pt, delta) || !cm.show_notifs || ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W)
+    if !cm.show_notifs || ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W)
         || pt.y < sc(cm.note_y + 40) || pt.y >= sc(cm.note_y + NOTES_H - 8) {
         return;
     }
@@ -259,10 +184,9 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
 }
 
 pub(super) fn refresh_calendar() -> bool {
-    let n = crate::rem::now();
+    let today = local_ymd();
     let picked = pick_day();
     let month = CAL.get();
-    let mini = CAL_MINI.get();
     let cm = cal_metrics();
     // Copy only the cards in view. An incoming notification must not evict the open body.
     let mut total = 0;
@@ -280,12 +204,7 @@ pub(super) fn refresh_calendar() -> bool {
         })
     };
     let next = CalendarPage {
-        month, today: (n.0, n.1, n.2), picked, mini, layout: (cm.clock_h, cm.show_rem, cm.show_notifs), scale: sc(96),
-        every: REM_EVERY.get(),
-        marks: if !cm.show_rem && !mini { 0 } else { crate::rem::marked_days(month) },
-        days: crate::days::of_month(month),
-        picked_day: crate::days::on(picked),
-        reminders: if !cm.show_rem { Default::default() } else { rem_rows::in_view(picked) },
+        month, today, picked, layout: (cm.clock_h, cm.show_notifs), scale: sc(96),
         notes, first, total, reading: READING.get(),
     };
     if *calendar_page() == next { return false; }
@@ -295,10 +214,6 @@ pub(super) fn refresh_calendar() -> bool {
 }
 
 pub(super) fn calendar_hit(x: i32, y: i32) -> Option<(RECT, Act)> {
-    if cal_reminders_on() {
-        let preset = quick_time::hit(x, y);
-        if quick_time::open() || preset.is_some() { return preset; }
-    }
     HITS.with_borrow(|v| v.iter().rev().copied().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom))
 }
 
@@ -314,18 +229,7 @@ pub(super) unsafe fn hover_calendar(hw: HWND) {
 
 #[cfg(test)]
 mod scroll_tests {
-    use super::{day_heading, note_start};
-
-    #[test]
-    fn heading_names_only_a_day_from_the_file() {
-        let mut day = crate::days::Day { date: (2026, 10, 1), off: true, label: "National Day".into() };
-        assert_eq!(day_heading(day.date, None), "Напоминания · 1 Октябрь 2026");
-        assert_eq!(day_heading(day.date, Some(&day)), "1 Октябрь 2026 · National Day");
-        day.label.clear();
-        assert_eq!(day_heading(day.date, Some(&day)), "1 Октябрь 2026 · Выходной");
-        day.off = false;
-        assert_eq!(day_heading(day.date, Some(&day)), "1 Октябрь 2026 · Рабочий день");
-    }
+    use super::note_start;
 
     #[test]
     fn notification_page_stays_full_and_reclamps_after_dismissals() {

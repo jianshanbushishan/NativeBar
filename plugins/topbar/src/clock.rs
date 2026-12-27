@@ -1,4 +1,4 @@
-//! topbar: clock texts, their settings, and the Discord badge.
+//! topbar: clock texts and their settings.
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
@@ -8,7 +8,6 @@ const SECONDS: &str = "ShowSecondsInSystemClock";
 
 thread_local! {
     pub(super) static SHOW_SECONDS: Cell<bool> = Cell::new(winrust_common::reg::get_dword(ADVANCED, SECONDS) == Some(1));
-    pub(super) static DISCORD: RefCell<Vec<(HWND, u32)>> = const { RefCell::new(Vec::new()) }; // Discord windows with unread messages and how many
     pub(super) static CLOCK_CFG: Cell<(u64, (Option<i32>, Option<bool>))> = const { Cell::new((u64::MAX, (None, None))) };
 }
 
@@ -16,23 +15,11 @@ pub(super) unsafe fn clock_texts() -> (String, String) {
     clock_texts_on(false)
 }
 
-/// `side`: without the week number, which the side bar shows on a line of its own.
 pub(super) unsafe fn clock_texts_on(side: bool) -> (String, String) {
     let (off, h24) = clock_prefs();
     let t = display_now();
-    let seconds = if mac() { i18n::style::glass_cfg().seconds } else { SHOW_SECONDS.get() };
-    let original = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), seconds);
+    let original = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), SHOW_SECONDS.get());
     settings::clock_format::render(&t, original, side)
-}
-
-/// How the user's region counts weeks (Windows' regional format). Monday and four days, as in ISO 8601, when Windows does not say.
-pub(super) fn week_rule() -> week::Rule {
-    let read = |what: u32, max: i32| {
-        let mut b = [0u16; 4];
-        let n = unsafe { GetLocaleInfoW(0x0400, what, b.as_mut_ptr(), 4) };
-        (n > 0).then(|| b[0] as i32 - '0' as i32).filter(|v| (0..=max).contains(v))
-    };
-    week::Rule { first_day: read(0x100C, 6).unwrap_or(0), first_week: read(0x100D, 2).unwrap_or(2) } // LOCALE_IFIRSTDAYOFWEEK, LOCALE_IFIRSTWEEKOFYEAR
 }
 
 pub(super) fn toggle_seconds() {
@@ -191,30 +178,6 @@ pub(super) unsafe fn set_overlay(w: HWND, icon: HICON) {
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() { InvalidateRect(bar, null(), 0); }
     second::invalidate();
-}
-
-/// Discord's unread counts, from its windows' titles: the overlay badge it sets goes to Explorer's taskbar.
-pub(super) unsafe fn refresh_discord() {
-    let mut now = Vec::new();
-    if opt(Opt::NoDiscordCount) == 0 {
-        BTNS.with_borrow(|b| for &w in b.iter().flat_map(|b| &b.wins) {
-            if discord::is_discord(&exe_of(w)) {
-                let title = win_title(w);
-                if title.starts_with('(') {
-                    if let Some(n) = discord::title_count(&title).filter(|&n| n > 0) { now.push((w, n)); }
-                }
-            }
-        });
-    }
-    if DISCORD.with_borrow(|d| *d != now) {
-        DISCORD.set(now);
-        InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
-        second::invalidate();
-    }
-}
-
-pub(super) fn discord_for(wins: &[HWND]) -> Option<u32> {
-    DISCORD.with_borrow(|d| d.iter().filter(|(w, _)| wins.contains(w)).map(|&(_, n)| n).max())
 }
 
 pub(super) fn overlay_for(wins: &[HWND]) -> HICON {

@@ -5,7 +5,7 @@ use super::*;
 use super::state::{VolumeSnapshot, scalar_to_percent, should_drop_enumerator_hresult, should_rebind_on_default};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Relaxed, Release}},
+    atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Release}},
     mpsc::{Receiver, SyncSender, sync_channel},
 };
 use windows::{
@@ -108,7 +108,6 @@ struct BoundEndpoint {
 
 impl Drop for BoundEndpoint {
     fn drop(&mut self) {
-        CALLBACK_ACTIVE.store(false, Relaxed);
         HUB.lock().unwrap_or_else(|e| e.into_inner()).clear_generation();
         unsafe {
             let _ = self.ep.UnregisterControlChangeNotify(&self.cb);
@@ -210,7 +209,6 @@ impl AudioWatcher {
         let generation = HUB.lock().unwrap_or_else(|e| e.into_inner()).begin_generation(name.clone());
         let cb: IAudioEndpointVolumeCallback = EndpointCallback { generation }.into();
         if ep.RegisterControlChangeNotify(&cb).is_ok() {
-            CALLBACK_ACTIVE.store(true, Relaxed);
             let vol = Self::read_endpoint(&ep).unwrap_or((-1, false));
             self.bound = Some(BoundEndpoint { ep, cb, id, name: name.clone() });
             VolumeSnapshot { vol, name }

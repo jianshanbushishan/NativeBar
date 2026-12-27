@@ -12,18 +12,11 @@ impl Span {
         Self { left, len: len.max(0.0) }
     }
 
-    /// Active track span inside a non-Oxid slider row `[left, right]` with left/right insets.
+    /// Active track span inside a slider row `[left, right]` with left/right insets.
     pub(crate) fn track(left: i32, right: i32, left_inset: i32, right_inset: i32) -> Self {
         let l = left + left_inset;
         let r = (right - right_inset).max(l);
         Self::new(l as f32, (r - l) as f32)
-    }
-
-    /// Active knob-center span inside an Oxid capsule `[left, top, right, bottom]`.
-    pub(crate) fn capsule(left: i32, top: i32, right: i32, bottom: i32) -> Self {
-        let cw = (right - left).max(0) as f32;
-        let kd = (bottom - top).max(0) as f32;
-        Self::new(left as f32 + kd / 2.0, (cw - kd).max(0.0))
     }
 
     /// Thumb center x in client pixels for a normalized fraction in `0.0..=1.0`.
@@ -50,32 +43,9 @@ pub(crate) struct TrackDraw {
     pub(crate) thumb_x: i32,
 }
 
-/// Computes the drawn track ends and rounded thumb center x for a non-Oxid slider at `frac`.
+/// Computes the drawn track ends and rounded thumb center x for a slider at `frac`.
 pub(crate) fn track_draw(span: Span, frac: f32) -> TrackDraw {
     TrackDraw { left: span.left as i32, right: (span.left + span.len) as i32, thumb_x: span.thumb_px(frac) }
-}
-
-/// Drawn geometry of an Oxid capsule slider at a given fraction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CapsuleDraw {
-    pub(crate) fill_w: f32,
-    pub(crate) knob_x: f32,
-    pub(crate) kd: f32,
-}
-
-impl CapsuleDraw {
-    #[cfg(test)]
-    pub(crate) fn center_x(self) -> f32 {
-        self.knob_x + self.kd / 2.0
-    }
-}
-
-/// Computes the drawn fill width and knob x of an Oxid capsule `[left, top, right, bottom]` at `frac`.
-pub(crate) fn capsule_draw(left: i32, top: i32, right: i32, bottom: i32, frac: f32) -> CapsuleDraw {
-    let kd = (bottom - top).max(0) as f32;
-    let span = Span::capsule(left, top, right, bottom);
-    let knob_x = span.thumb_x(frac) - kd / 2.0;
-    CapsuleDraw { fill_w: (knob_x - left as f32) + kd, knob_x, kd }
 }
 
 /// The brightness a pointer at `x` picks on `span`, and the level to write when it
@@ -100,7 +70,7 @@ pub(crate) fn volume_at(last: i32, x: i32, span: Span) -> (i32, Option<i32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Span, brightness_at, capsule_draw, shown_volume, track_draw, volume_at};
+    use super::{Span, brightness_at, shown_volume, track_draw, volume_at};
 
     #[test]
     fn a_brightness_drag_takes_effect_as_it_moves() {
@@ -155,20 +125,6 @@ mod tests {
         for v in 1..=100 {
             let drawn = track_draw(bright_span, v as f32 / 100.0);
             assert_eq!(brightness_at(v, drawn.thumb_x, bright_span), (v, None), "brightness {v}% at x={}", drawn.thumb_x);
-        }
-
-        // Oxid capsule with both even (30 px) and odd (27 px, half-pixel center) knob diameters
-        for (l, t, r, b) in [(52, 5, 394, 35), (60, 63, 294, 89), (60, 63, 294, 90)] {
-            let span = Span::capsule(l, t, r, b);
-            for v in 0..=100 {
-                let g = capsule_draw(l, t, r, b, v as f32 / 100.0);
-                let cx = g.center_x();
-                assert_eq!(volume_at(v, cx.round() as i32, span), (v, None), "capsule vol {v}%");
-                assert_eq!(volume_at(v, cx.floor() as i32, span), (v, None), "capsule floor vol {v}%");
-                if v >= 1 {
-                    assert_eq!(brightness_at(v, cx.round() as i32, span), (v, None), "capsule bright {v}%");
-                }
-            }
         }
     }
 }

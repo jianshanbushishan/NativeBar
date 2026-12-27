@@ -1,10 +1,8 @@
 //! Background Start menu shortcut and UWP app discovery.
 
 use super::*;
-use super::catalog::{Shown, replaced_by_wintools, shown_like_windows, url_starts_app, windows_tools};
+use super::catalog::{Shown, catalog, shown_like_windows, url_starts_app, windows_tools};
 use super::layout::has_exe_suffix;
-use super::catalog::catalog;
-use super::layout::BORN;
 use winrust_common::apps::{is_gone, program_path};
 
 pub(super) struct Apartment(bool);
@@ -37,11 +35,11 @@ pub fn load_apps() {
     if APPS_LOADING.swap(true, Acquire) {
         return;
     }
-    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<AppEntry>, born: &mut std::collections::HashMap<String, u64>) {
+    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<AppEntry>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if depth < 4 && e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
-                walk(&p, depth + 1, out, born);
+                walk(&p, depth + 1, out);
                 continue;
             }
             let is = |ext: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
@@ -51,22 +49,16 @@ pub fn load_apps() {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 let entry = AppEntry::new(winrust_common::tables::start_name(&name).to_owned(), wide(&p.to_string_lossy()), false);
                 if !winrust_common::apps::is_uninstall_entry(&entry.lower) {
-                    // On Windows the directory enumeration already returned these timestamps.
-                    if !is("appref-ms")
-                        && let Some(time) = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-                        born.insert(entry.path_str.clone(), time.as_secs());
-                    }
                     out.push(entry);
                 }
             }
         }
     }
     let folder_worker = std::thread::Builder::new().spawn(catalog);
-    let mut born = std::collections::HashMap::new();
     let mut v = Vec::new();
     for (var, sub) in [("ProgramData", r"Microsoft\Windows\Start Menu\Programs"), ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")] {
         if let Some(b) = std::env::var_os(var) {
-            walk(&PathBuf::from(b).join(sub), 0, &mut v, &mut born);
+            walk(&PathBuf::from(b).join(sub), 0, &mut v);
         }
     }
     let like = crate::opt(crate::Opt::StartAll) == 0;
@@ -116,12 +108,12 @@ pub fn load_apps() {
                 exes.insert(target.clone(), (*args, name.clone()));
             }
         }
-        let ids = folder.iter().map(|(name, id, _, _)| (id.to_lowercase(), name.clone())).collect();
+        let ids = folder.iter().map(|(name, id, _)| (id.to_lowercase(), name.clone())).collect();
         *APP_NAMES.lock().unwrap() = Some((exes.into_iter().map(|(k, v)| (k, v.1)).collect(), ids));
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
-    for (name, id, target, time) in folder {
+    for (name, id, target) in folder {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if let Some(i) = target.and_then(|t| by_target.get(&t).copied().flatten()) {
             if v[i].name != name {
@@ -136,7 +128,6 @@ pub fn load_apps() {
         if ok && !uninstall::gone(&id) {
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
             if !have.contains(&entry.lower) && !winrust_common::apps::is_uninstall_entry(&entry.lower) {
-                if time > 0 { born.insert(entry.path_str.clone(), time); }
                 v.push(entry);
             }
         }
@@ -151,10 +142,6 @@ pub fn load_apps() {
         (t!("Свойства системы", "System Properties", ar: "خصائص النظام", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容", uk: "Властивості системи", pl: "Właściwości systemu"), "sysdm.cpl"),
     ] {
         v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
-    }
-    // with wintools installed, list its programs instead of the ones it replaces
-    if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"wintools\wintools.exe").is_file()) {
-        v.retain(|a| !replaced_by_wintools(&a.path_str));
     }
     // what Windows' own Start lists: no manuals, web links, installers or uninstallers; its own tools in one Windows Tools folder
     if like {
@@ -188,7 +175,6 @@ pub fn load_apps() {
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
     // scrolling caught blank rows).
     let px = icon_px().max(sc(48)).max(16);
-    *BORN.lock().unwrap() = Some(born);
     uninstall::refresh(&v);
     // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
     // and repaint itself whole for each of them, in the middle of its own animation.

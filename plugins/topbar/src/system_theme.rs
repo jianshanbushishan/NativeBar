@@ -62,6 +62,7 @@ pub(crate) fn broadcast_theme_change() {
 /// `AppsUseLightTheme` untouched. Saves the pre-topbar value once so exit/`--restore` can revert it.
 pub(crate) fn sync() {
     if i18n::style::high_contrast() {
+        LAST_LIGHT.set(None);
         return;
     }
     let light = is_light_bg(pal().bg);
@@ -119,12 +120,7 @@ mod tests {
     #[test]
     fn is_light_bg_matches_builtin_palettes() {
         for (s, p) in i18n::style::ALL.iter().zip(&i18n::style::PALS) {
-            if *s == Style::Mac {
-                assert!(!is_light_bg(p.bg));
-                assert!(is_light_bg(i18n::style::MAC_LIGHT.bg));
-            } else {
-                assert_eq!(is_light_bg(p.bg), s.light(), "mismatch for {:?}", s);
-            }
+            assert_eq!(is_light_bg(p.bg), s.light(), "mismatch for {:?}", s);
         }
     }
 

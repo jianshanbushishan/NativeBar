@@ -42,29 +42,21 @@ fn the_wheel_can_be_kept_to_the_sound_icon() {
     assert!(wheel_sets_volume(VOL_I, false) && wheel_sets_volume(VOL_I, true));
 }
 
-/// How long the pointer rests on a button, in ms: until its previews or its tip, and in the Mac dock, where that is the
-/// app's name, from the name to the previews. By PreviewDelay: 0 normal, 1 short, 2 long.
-pub(super) fn hover_ms(delay: u32, dock: bool) -> (u32, u32) {
-    match (delay, dock) {
-        (1, false) => (200, 0),
-        (1, true) => (200, 200),
-        (2, false) => (900, 0),
-        (2, true) => (600, 1400),
-        (_, false) => (450, 0),
-        (_, true) => (380, 900),
+/// How long the pointer rests on a button, in ms, until its previews or tip. By PreviewDelay: 0 normal, 1 short, 2 long.
+pub(super) fn hover_ms(delay: u32) -> u32 {
+    match delay {
+        1 => 200,
+        2 => 900,
+        _ => 450,
     }
 }
 
 #[cfg(test)]
 #[test]
 fn hover_delay_is_unchanged_by_default_and_ordered() {
-    assert_eq!(hover_ms(0, false), (450, 0));
-    assert_eq!(hover_ms(0, true), (380, 900));
-    assert_eq!(hover_ms(7, true), hover_ms(0, true)); // an unknown value in the file
-    for dock in [false, true] {
-        let total = |delay| { let (first, then) = hover_ms(delay, dock); first + then };
-        assert!(total(1) < total(0) && total(0) < total(2));
-    }
+    assert_eq!(hover_ms(0), 450);
+    assert_eq!(hover_ms(7), hover_ms(0));
+    assert!(hover_ms(1) < hover_ms(0) && hover_ms(0) < hover_ms(2));
 }
 
 pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
@@ -79,7 +71,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             let h = if dragging { NONE } else { hit(hwnd, x, y) };
             let moving = BUTTON_DRAG.with_borrow_mut(|d| d.as_mut()?.track(x, y, || button_key(h)));
             if let Some(from) = moving {
-                if !arrange::locked() {
+                if !locked() {
                     if let Some(to) = drag_target(hwnd, x, y) { reorder_buttons(from, to); }
                 }
                 hide_tip(hwnd);
@@ -94,12 +86,10 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 // the previews stay: the way up to them leaves the app's button, often across a neighbour's. They
                 // close by themselves a moment after the pointer has left both them and their app (thumbs: timer 1)
                 hide_tip(hwnd);
-                KillTimer(hwnd, 42);
-                if (TAPP + 1..TAPP + 100).contains(&h) || matches!(h, TAPP | LANG | WIFI_I | VOL_I | BAT_I | DEV_I | CLOCK | BELL) {
+                if (TAPP + 1..TAPP + 100).contains(&h) || matches!(h, TAPP | LANG | WIFI_I | VOL_I | BAT_I | CLOCK) {
                     tray::hover::primary(hwnd, h);
                 } else if h != NONE {
-                    // the Mac shows an app's name at once; its windows' previews only when the pointer rests
-                    SetTimer(hwnd, 2, hover_ms(opt(Opt::PreviewDelay), mac_dock()).0, None);
+                    SetTimer(hwnd, 2, hover_ms(opt(Opt::PreviewDelay)), None);
                 }
                 InvalidateRect(hwnd, null(), 0);
             } else { tray::hover::moved(hwnd); }
@@ -107,7 +97,6 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         WM_MOUSELEAVE => {
             tray::hover::leave(hwnd);
             hide_tip(hwnd);
-            KillTimer(hwnd, 42); // (not the previews: they are above the dock, and the pointer leaves it to reach them)
             HOT.set(-1);
             HOT_TASKVIEW.store(false, Relaxed);
             InvalidateRect(hwnd, null(), 0);
@@ -149,7 +138,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             add_volume(2 * steps); // wheel anywhere else on the bar = volume
             press(VOL_I); // the speaker flashes so it is clear what the wheel changed
             KillTimer(hwnd, 2);
-            if !fly::any_open() && show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I), false) {
+            if !fly::any_open() && show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I)) {
                 SetTimer(hwnd, 6, 1200, None); // and the level shows above it for a moment
             }
             InvalidateRect(hwnd, null(), 0);
@@ -216,7 +205,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 let target = hit(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
                 if drag.moved {
                     clear_toggle();
-                    if !arrange::locked() { // "Lock the taskbar" stops the buttons from being dragged into a new order
+                    if !locked() { // "Lock the taskbar" stops the buttons from being dragged into a new order
                         if let Some(to) = drag_target(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32) { reorder_buttons(drag.button, to); }
                         save_button_order();
                     }

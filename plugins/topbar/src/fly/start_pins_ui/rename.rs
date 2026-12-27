@@ -150,7 +150,7 @@ pub(in crate::fly) unsafe fn handle_group_rename_char(hw: HWND, c: u32) {
                 }
             });
             if let Some(txt) = txt {
-                crate::hist::set_text(hw, &txt);
+                crate::shared::set_clip_text(hw, &txt);
             }
         } // Ctrl+C
         24 => {
@@ -168,11 +168,11 @@ pub(in crate::fly) unsafe fn handle_group_rename_char(hw: HWND, c: u32) {
                 Some(out)
             });
             if let Some(txt) = txt {
-                crate::hist::set_text(hw, &txt);
+                crate::shared::set_clip_text(hw, &txt);
             }
         } // Ctrl+X
         22 => {
-            if let Some(clip) = crate::hist::get_text_capped(hw, 40) {
+            if let Some(clip) = crate::shared::get_clip_text_capped(hw, 40) {
                 let clean: String = clip.chars().filter(|&ch| (ch as u32) >= 32 && !matches!(ch, '[' | ']')).collect();
                 if !clean.is_empty() {
                     GROUP_RENAME.with_borrow_mut(|slot| {

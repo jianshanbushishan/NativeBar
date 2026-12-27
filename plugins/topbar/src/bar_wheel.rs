@@ -161,7 +161,6 @@ pub(crate) unsafe fn add_brightness(hwnd: HWND, steps: i32) {
 pub(crate) unsafe fn on_brightness_set(bar: HWND, level: i32) {
     let level = level.clamp(0, 100);
     popups::note_brightness_level(level);
-    island::brightness(level);
     popups::show_brightness_osd(bar, level);
     fly::brightness_changed();
 }

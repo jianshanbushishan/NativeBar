@@ -1,63 +1,47 @@
 //! Calendar flyout live clock formatting and visibility/layout rules (#2709).
 //! Pure layout helpers live here so `calendar.rs`, `layout.rs`, `tiles.rs`,
-//! `quick_time.rs`, `rem_rows.rs`, and `draw/pages/cal.rs` stay in sync and testable.
+//! and `draw/pages/cal.rs` stay in sync and testable.
 
 use super::*;
 
 pub(super) const CAL_CLOCK_H: i32 = 76;
 
 /// Height of the live digital clock header above the calendar month grid (logical px).
-pub(super) fn cal_clock_height(show_clock: bool, mini: bool) -> i32 {
-    if show_clock && !mini { CAL_CLOCK_H } else { 0 }
-}
-
-/// Whether the Reminders section is shown below the calendar month grid.
-pub(super) fn cal_show_reminders(hide_opt: bool, mini: bool) -> bool {
-    !mini && !hide_opt
+pub(super) fn cal_clock_height(show_clock: bool) -> i32 {
+    if show_clock { CAL_CLOCK_H } else { 0 }
 }
 
 /// Whether the Notifications section is shown in the calendar flyout.
-pub(super) fn cal_show_notifs(hide_opt: bool, mini: bool) -> bool {
-    !mini && !hide_opt
+pub(super) fn cal_show_notifs(hide_opt: bool) -> bool {
+    !hide_opt
 }
 
 /// Vertical layout of the calendar flyout sections in logical px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CalMetrics {
     pub(super) clock_h: i32,
-    pub(super) rem_y: i32,
     pub(super) note_y: i32,
     pub(super) total_h: i32,
     pub(super) show_clock: bool,
-    pub(super) show_rem: bool,
     pub(super) show_notifs: bool,
 }
 
-pub(super) fn cal_metrics_for(show_clock_opt: bool, hide_rem: bool, hide_notifs: bool, mini: bool) -> CalMetrics {
-    let clock_h = cal_clock_height(show_clock_opt, mini);
-    let show_rem = cal_show_reminders(hide_rem, mini);
-    let show_notifs = cal_show_notifs(hide_notifs, mini);
-    let rem_y = clock_h + CAL_H;
-    let note_y = rem_y + if show_rem { REM_H } else { 0 };
-    let total_h = if mini {
-        mz(CAL_H)
-    } else {
-        note_y + if show_notifs { NOTES_H } else { 0 }
-    };
-    CalMetrics { clock_h, rem_y, note_y, total_h, show_clock: clock_h > 0, show_rem, show_notifs }
+pub(super) fn cal_metrics_for(show_clock_opt: bool, hide_notifs: bool) -> CalMetrics {
+    let clock_h = cal_clock_height(show_clock_opt);
+    let show_notifs = cal_show_notifs(hide_notifs);
+    let note_y = clock_h + CAL_H;
+    let total_h = note_y + if show_notifs { NOTES_H } else { 0 };
+    CalMetrics { clock_h, note_y, total_h, show_clock: clock_h > 0, show_notifs }
 }
 
 pub(super) fn cal_metrics() -> CalMetrics {
     cal_metrics_for(
         crate::opt(Opt::CalClock) != 0,
-        crate::opt(Opt::CalNoReminders) != 0,
         crate::opt(Opt::CalNoNotifs) != 0,
-        CAL_MINI.get(),
     )
 }
 
 pub(super) fn cal_clock_on() -> bool { cal_metrics().show_clock }
-pub(super) fn cal_reminders_on() -> bool { cal_metrics().show_rem }
 pub(super) fn cal_notifs_on() -> bool { cal_metrics().show_notifs }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,54 +117,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_height_and_visibility_helpers_respect_mini_and_options() {
-        assert_eq!(cal_clock_height(false, false), 0);
-        assert_eq!(cal_clock_height(true, false), CAL_CLOCK_H);
-        assert_eq!(cal_clock_height(true, true), 0);
-        assert_eq!(cal_clock_height(false, true), 0);
-
-        assert!(cal_show_reminders(false, false));
-        assert!(!cal_show_reminders(true, false));
-        assert!(!cal_show_reminders(false, true));
-        assert!(!cal_show_reminders(true, true));
-
-        assert!(cal_show_notifs(false, false));
-        assert!(!cal_show_notifs(true, false));
-        assert!(!cal_show_notifs(false, true));
-        assert!(!cal_show_notifs(true, true));
+    fn clock_height_and_visibility_helpers_respect_options() {
+        assert_eq!(cal_clock_height(false), 0);
+        assert_eq!(cal_clock_height(true), CAL_CLOCK_H);
+        assert!(cal_show_notifs(false));
+        assert!(!cal_show_notifs(true));
     }
 
     #[test]
     fn calendar_metrics_shrink_compactly_when_sections_are_hidden() {
-        let full = cal_metrics_for(false, false, false, false);
-        assert_eq!((full.clock_h, full.rem_y, full.note_y, full.total_h), (0, CAL_H, CAL_H + REM_H, CAL_H + REM_H + NOTES_H));
+        let full = cal_metrics_for(false, false);
+        assert_eq!((full.clock_h, full.note_y, full.total_h), (0, CAL_H, CAL_H + NOTES_H));
 
-        let with_clock = cal_metrics_for(true, false, false, false);
+        let with_clock = cal_metrics_for(true, false);
         assert_eq!(with_clock.clock_h, CAL_CLOCK_H);
-        assert_eq!(with_clock.rem_y, CAL_CLOCK_H + CAL_H);
-        assert_eq!(with_clock.note_y, CAL_CLOCK_H + CAL_H + REM_H);
-        assert_eq!(with_clock.total_h, CAL_CLOCK_H + CAL_H + REM_H + NOTES_H);
+        assert_eq!(with_clock.note_y, CAL_CLOCK_H + CAL_H);
+        assert_eq!(with_clock.total_h, CAL_CLOCK_H + CAL_H + NOTES_H);
 
-        let clock_only = cal_metrics_for(true, true, true, false);
+        let clock_only = cal_metrics_for(true, true);
         assert_eq!(clock_only.total_h, CAL_CLOCK_H + CAL_H);
-        assert!(!clock_only.show_rem && !clock_only.show_notifs && clock_only.show_clock);
+        assert!(!clock_only.show_notifs && clock_only.show_clock);
 
-        let bare = cal_metrics_for(false, true, true, false);
+        let bare = cal_metrics_for(false, true);
         assert_eq!(bare.total_h, CAL_H);
-
-        let no_rem = cal_metrics_for(true, true, false, false);
-        assert_eq!(no_rem.note_y, CAL_CLOCK_H + CAL_H);
-        assert_eq!(no_rem.total_h, CAL_CLOCK_H + CAL_H + NOTES_H);
-
-        let no_notifs = cal_metrics_for(false, false, true, false);
-        assert_eq!(no_notifs.total_h, CAL_H + REM_H);
-
-        // Mini mode ignores all three calendar options.
-        let prev = CAL_MINI.replace(true);
-        let mini = cal_metrics_for(true, false, false, true);
-        assert_eq!((mini.clock_h, mini.show_clock, mini.show_rem, mini.show_notifs), (0, false, false, false));
-        assert_eq!(mini.total_h, mz(CAL_H));
-        CAL_MINI.set(prev);
     }
 
     #[test]

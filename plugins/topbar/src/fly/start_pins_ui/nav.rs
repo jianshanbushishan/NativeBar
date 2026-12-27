@@ -19,37 +19,6 @@ pub(super) fn navigation_origin(chosen: bool, selected: usize, total: usize, wp:
 }
 
 pub(in crate::fly) fn move_start_sel(w: i32, wp: usize) -> bool {
-    // Win7: single-column linear list — Down/Up/Left/Right all move by one row.
-    if crate::start_win7() {
-        let (_, total) = win7_rows();
-        if total == 0 {
-            return false;
-        }
-        let cur = SEL.get().min(total - 1);
-        let down = wp == VK_DOWN as usize || wp == VK_RIGHT as usize;
-        let up = wp == VK_UP as usize || wp == VK_LEFT as usize;
-        if !down && !up {
-            return false;
-        }
-        let next = if down { (cur + 1).min(total - 1) } else { cur.saturating_sub(1) };
-        SEL.set(next);
-        // Scroll to keep the selected row in view (logical px; the list ends at the real panel height).
-        let (_, h) = size(Kind::Start);
-        let avail = win7::rows_avail(h);
-        let row_top = win7::TOP_MARGIN + next as i32 * win7::ROW_H;
-        let row_bottom = row_top + win7::ROW_H;
-        let sy = SCROLL_Y.get();
-        let vp_top = win7::TOP_MARGIN + sy;
-        let vp_bottom = vp_top + avail;
-        let mut next_sy = sy;
-        if row_top < vp_top {
-            next_sy = (row_top - win7::TOP_MARGIN).max(0);
-        } else if row_bottom > vp_bottom {
-            next_sy = (row_bottom - avail - win7::TOP_MARGIN).max(0);
-        }
-        SCROLL_Y.set(next_sy.clamp(0, win7::max_scroll(h, total)));
-        return true;
-    }
     let dir = match wp as u16 {
         VK_UP => NavDir::Up,
         VK_DOWN => NavDir::Down,
@@ -77,37 +46,6 @@ pub(in crate::fly) fn move_start_sel(w: i32, wp: usize) -> bool {
     true
 }
 pub(in crate::fly) unsafe fn activate_start_sel(w: i32) -> bool {
-    // Win7: sel is a row index (0..N in the left-column linear list).
-    if crate::start_win7() {
-        let (pin_n, total) = win7_rows();
-        if total == 0 {
-            return false;
-        }
-        let sel = SEL.get().min(total - 1);
-        if sel < pin_n {
-            // Activate pinned item: open its app or group.
-            let item = lock_pins().items.get(sel).cloned();
-            match item {
-                Some(crate::start_pins::StartItem::App(path)) => {
-                    launch_path(&path);
-                    return true;
-                }
-                Some(crate::start_pins::StartItem::Group { .. }) => {
-                    // Enter on a group row opens the group card, as in the other styles; Start stays open.
-                    open_pin_group_at(sel, win7::left_row(sel, SCROLL_Y.get()));
-                    return false;
-                }
-                _ => { return false; }
-            }
-        } else {
-            // Launch from filtered list.
-            let ai = sel - pin_n;
-            if launch(ai) {
-                return true;
-            }
-            return false;
-        }
-    }
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
     let pin_count = visible_pin_count(query_empty);
     let sel = SEL.get();

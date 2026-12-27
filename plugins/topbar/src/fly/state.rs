@@ -14,9 +14,6 @@ thread_local! {
     pub(super) static RECLAIM_TRIES: Cell<u8> = const { Cell::new(0) };
     pub(super) static CAL: Cell<(i32, i32)> = const { Cell::new((2026, 1)) };
     pub(super) static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
-    pub(super) static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
-    pub(super) static REM_EVERY: Cell<crate::rem::Every> = const { Cell::new(crate::rem::Every::Once) }; // how the reminder being typed repeats
-    pub(super) static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed, or there is none such
     pub(super) static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
     pub(super) static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
     pub(super) static NET_READY: Cell<bool> = const { Cell::new(false) };
@@ -40,9 +37,7 @@ thread_local! {
     pub(super) static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     pub(super) static MENU_X: Cell<i32> = const { Cell::new(0) };
-    pub(super) static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     pub(super) static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..5 (the power index) while Start asks "really?", else -1
-    pub(super) static POWER_MENU: Cell<bool> = const { Cell::new(false) }; // Win7 Start: the shut-down button's arrow opened the power menu
     pub(super) static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     pub(super) static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
     pub(super) static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
@@ -67,13 +62,11 @@ thread_local! {
 
 
 pub(super) static FLY_HW: AtomicIsize = AtomicIsize::new(0); // current open flyout HWND for keyboard-hook Esc dismissal
-pub(super) static EXE_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Current open flyout HWND (any kind), readable from the keyboard hook thread.
 pub(crate) fn active_hwnd() -> HWND {
     FLY_HW.load(Acquire) as HWND
 }
-pub(super) static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
 
 pub(super) struct NetworkSnapshot {
     pub(super) nets: Vec<Net>,
@@ -153,23 +146,17 @@ thread_local! {
     pub(super) static MENU_ADD: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // (for the next menu, of the open one)
 }
 /// The menu's width and row height without the open menu's own adjustments: the settings' Bar menu editor draws
-/// its picture of the menu at the same size (the Mac's menus are narrower and denser).
-pub(crate) fn menu_width() -> i32 { if crate::mac() { 252 } else { MW } }
-pub(crate) fn menu_row_h() -> i32 { if crate::mac() { 30 } else { MROW } }
+/// its picture of the menu at the same size.
+pub(crate) fn menu_width() -> i32 { MW }
+pub(crate) fn menu_row_h() -> i32 { MROW }
 
-/// The menu's width, row height and header height: the Mac's menus are narrower and denser.
 pub(super) fn mw() -> i32 {
     menu_width() + MENU_ADD.get().1
 }
 pub(super) fn mrow() -> i32 { menu_row_h() }
-pub(super) fn mhead_h() -> i32 { if crate::mac() { 50 } else { MHEAD_H } }
+pub(super) fn mhead_h() -> i32 { MHEAD_H }
 
 pub use winrust_common::power::sleep_now;
-
-/// Start's restart and shut down buttons finish a waiting Windows update on the way (the macOS style).
-pub(super) fn update_at_power() -> bool {
-    crate::start_mac() && crate::mac::update_waits()
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct QuickState {
@@ -198,7 +185,6 @@ impl QuickState {
 pub(super) unsafe fn query_changed(hw: HWND) {
     close_start_letters();
     close_pin_group(hw, false);
-    POWER_MENU.set(false);
     cancel_pin_drag(true);
     QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
     SCROLL.set(0);
@@ -206,7 +192,6 @@ pub(super) unsafe fn query_changed(hw: HWND) {
     reset_rail_scroll();
     reset_start_wheel();
     SEL.set(0);
-    find_loose_exes(hw);
 }
 
 /// A row of the night light tile's menu, named as on WinRust Settings' Display page.

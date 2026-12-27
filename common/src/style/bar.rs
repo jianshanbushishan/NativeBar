@@ -1,5 +1,5 @@
 //! Taskbar placement, sizing, opacity, auto-hide, and Alt+Tab monitor preferences.
-use super::{CachedU8, Flag, Style, bar_style, windows_looks};
+use super::{CachedU8, Flag, windows_looks};
 use std::io;
 
 pub const OPACITIES: [u8; 6] = [100, 85, 70, 55, 40, 0];
@@ -7,7 +7,7 @@ pub const ICON_SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
 pub const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
 pub const AUTOHIDES: [AutoHide; 3] = [AutoHide::Off, AutoHide::Smart, AutoHide::Always];
 
-/// is in its way, or always (#458). autohide.txt holds 0, 2 or 1.
+/// Auto-hide mode: off, smart (hide when a window overlaps), or always (#458). autohide.txt holds 0, 2 or 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AutoHide {
     Off,
@@ -29,10 +29,7 @@ static HIDE: CachedU8 = CachedU8::new("autohide.txt", 0);
 
 /// Re-read once a second.
 pub fn autohide_mode() -> AutoHide {
-    match super::screens::lent() {
-        Some((_, hide)) => hide,
-        None => AutoHide::from_file(HIDE.get(|s| s.and_then(|s| s.trim().parse().ok()).unwrap_or(0))),
-    }
+    AutoHide::from_file(HIDE.get(|s| s.and_then(|s| s.trim().parse().ok()).unwrap_or(0)))
 }
 
 /// The bar may hide, so it reserves no strip of the screen.
@@ -61,12 +58,8 @@ pub fn set_floating(on: bool) {
 
 static ALIGN_LEFT: Flag = Flag::new("align-left.txt");
 
-/// Start and the pinned apps sit at the bar's left end, like Windows 10. The file says 1 or 0; without it the bar looks like the
-/// Windows it runs on: left on 10, centered on 11. Re-read once a second.
+/// Start and the pinned apps sit at the bar's left end, like Windows 10. Without the file: left on 10, centered on 11.
 pub fn align_left() -> bool {
-    if bar_style().is_win7() {
-        return true; // the Windows 7 style always runs from the left corner
-    }
     ALIGN_LEFT.get(|| !crate::win11())
 }
 
@@ -80,8 +73,7 @@ pub fn set_align_left(on: bool) {
 
 static TRAY_ALL: Flag = Flag::new("tray-all.txt");
 
-/// Every tray icon sits on the bar, none behind the arrow. Without a choice of ours: Windows 10's "Always show all icons"
-/// (Windows 11 dropped that switch; its per-icon choices seed the bar instead, see topbar's tray.rs).
+/// Every tray icon sits on the bar, none behind the arrow.
 pub fn tray_all() -> bool {
     TRAY_ALL.get(|| !crate::win11() && crate::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", "EnableAutoTray") == Some(0))
 }
@@ -92,11 +84,8 @@ pub fn set_tray_all(on: bool) {
 
 static START_LEFT: Flag = Flag::new("start-left.txt");
 
-/// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Re-read once a second.
+/// Start (Windows) button sits at the bar's far left end, even when app buttons stay centered.
 pub fn start_left() -> bool {
-    if bar_style().is_win7() {
-        return true; // in the Windows 7 style Start sits in the left corner, as on Windows 7
-    }
     START_LEFT.get(|| false)
 }
 
@@ -138,7 +127,6 @@ impl Side {
 
 static SIDE: CachedU8 = CachedU8::new("side.txt", 0);
 
-/// The code of a chosen edge. 0 = none chosen: the bottom, except in the tiling style (see `tiling_top`).
 fn side_code(s: Side) -> u8 {
     match s {
         Side::Left => 1,
@@ -175,18 +163,9 @@ pub fn reset_side() {
     let _ = SIDE.set(0, "");
 }
 
-/// The tiling style's strip sits at the top until an edge is chosen; a chosen bottom counts too (#1745).
-pub fn tiling_top() -> bool {
-    tiling_top_of(bar_style(), SIDE.get(|s| saved_side(s.as_deref())))
-}
-
-fn tiling_top_of(style: Style, side: u8) -> bool {
-    style == Style::Tiling && side == 0
-}
-
 static OPACITY: CachedU8 = CachedU8::new("bar-opacity.txt", 100);
 
-/// How opaque the topbar's background is, percent (0..=100; 0 = only the icons and texts show). Re-read once a second.
+/// How opaque the topbar's background is, percent (0..=100; 0 = only the icons and texts show).
 pub fn bar_opacity() -> u8 {
     if let Some(look) = windows_looks::active() { return look.opacity; }
     OPACITY.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.min(100)))
@@ -195,7 +174,7 @@ pub fn bar_opacity() -> u8 {
 pub fn try_set_bar_opacity(v: u8) -> io::Result<()> {
     let v = v.min(100);
     OPACITY.set(v, &v.to_string())?;
-    windows_looks::clear(); // a manual change ends "Follow Windows"
+    windows_looks::clear();
     Ok(())
 }
 
@@ -203,11 +182,9 @@ pub fn set_bar_opacity(v: u8) {
     let _ = try_set_bar_opacity(v);
 }
 
-
 static SIZE: CachedU8 = CachedU8::new("bar-size.txt", 1);
 
-/// Height class of the topbar: 0 small, 1 normal (default), 2 large, 3 very small (added last, so a saved size keeps its
-/// meaning). Re-read once a second.
+/// Height class of the topbar: 0 small, 1 normal (default), 2 large, 3 very small.
 pub fn bar_size() -> u8 {
     SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 3).unwrap_or(1))
 }
@@ -230,7 +207,7 @@ pub(super) fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
 }
 
-/// Icon size as a percentage of the original, 60 by default. Re-read once a second.
+/// Icon size as a percentage of the original, 60 by default.
 pub fn icon_size() -> u8 {
     ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60))
 }
@@ -246,7 +223,7 @@ pub fn set_icon_size(v: u8) {
 
 static ALTTAB_MON: Flag = Flag::new("alttab-monitor.txt");
 
-/// Alt+Tab lists only the windows of the monitor the active window is on (off unless the file says 1). Re-read once a second.
+/// Alt+Tab lists only the windows of the monitor the active window is on.
 pub fn alttab_per_monitor() -> bool {
     ALTTAB_MON.get(|| false)
 }
@@ -254,7 +231,6 @@ pub fn alttab_per_monitor() -> bool {
 pub fn set_alttab_per_monitor(on: bool) {
     let _ = ALTTAB_MON.set(on);
 }
-
 
 pub(super) fn invalidate_all() {
     for f in [&FLOATING, &ALIGN_LEFT, &TRAY_ALL, &START_LEFT, &ALTTAB_MON] {
@@ -278,14 +254,12 @@ mod side_tests {
     use super::*;
 
     #[test]
-    fn tiling_is_at_the_top_until_an_edge_is_chosen() {
+    fn saved_side_maps_known_edges_only() {
         for unset in [None, Some(""), Some("unknown")] {
-            assert!(tiling_top_of(Style::Tiling, saved_side(unset)), "{unset:?}");
-            assert!(!tiling_top_of(Style::Normal, saved_side(unset)), "{unset:?}");
+            assert_eq!(saved_side(unset), 0, "{unset:?}");
         }
         for side in SIDES {
             assert_eq!(saved_side(Some(side.name())), side_code(side));
-            assert!(!tiling_top_of(Style::Tiling, saved_side(Some(side.name()))), "{side:?}");
         }
         assert_eq!(saved_side(Some(" Bottom\r\n")), side_code(Side::Bottom));
     }

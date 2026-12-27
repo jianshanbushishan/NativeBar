@@ -1,9 +1,6 @@
 use super::*;
 
 pub(crate) fn refresh_buttons() {
-    if file_manager::replacement() != i18n::replacement_file_manager() {
-        unsafe { load_pins(); }
-    }
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
     OVERLAYS.with_borrow_mut(|icons| icons.retain(|&(w, icon)| unsafe {
@@ -12,40 +9,12 @@ pub(crate) fn refresh_buttons() {
         false
     }));
     progress::forget_closed();
-    unsafe { crate::tiler::sync(&wins); }
     BTNS.set(build_buttons(wins));
-    unsafe { snap_group::refresh(); }
 }
 
 thread_local! {
     // every window in the order it first appeared: the previews keep it, whatever was focused since (#832)
     pub(super) static SEEN: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Windows 7 labels a button with the app's name (which the taskbar groups by), not one window's title. A pinned
-/// button carries its name even before it runs.
-unsafe fn win7_label(pin: Option<usize>, w: HWND) -> String {
-    if let Some(p) = pin {
-        let (target, aumid) = PINS.with_borrow(|pins| pins.get(p).map(|p| (p.target.clone(), p.aumid.clone())).unwrap_or_default());
-        if !target.is_empty() {
-            return mac::app_name(&target);
-        }
-        let name = mac::real_name("", null_mut(), &aumid);
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    if w.is_null() {
-        return String::new();
-    }
-    let exe = exe_of(w);
-    let id = win_meta(w).0;
-    let name = mac::real_name(&exe, w, &id);
-    if !name.is_empty() {
-        name
-    } else {
-        win_title(w)
-    }
 }
 
 pub(super) fn note_seen(seen: &mut Vec<isize>, wins: &[isize]) {
@@ -70,31 +39,21 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     };
     let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), mon: 0, title: String::new() }];
     PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), mon: 0, title: String::new() })));
-    let active = file_manager::replacement().is_some();
-    let manager = PINS.with_borrow(|p| p.iter().position(|p| p.file_manager));
     let mut loose: Vec<HWND> = Vec::new();
     let mut anchors: Vec<(DragButton, DragButton)> = Vec::new();
     // AUMID-less pins already standing for a window's AppUserModelID: a browser's web apps must not all collapse into
     // the first pin (#508)
     let mut claimed: Vec<(usize, String)> = Vec::new();
     let explorer = file_explorer_exe();
-    let explorer_pinned = !active && PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
+    let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
     for w in ordered {
         let exe = unsafe { exe_of(w) };
-        if active && unsafe { file_manager::window(w, &exe) } {
-            if let Some(i) = manager {
-                btns[1 + i].wins.push(w);
-                // labels mode: the file manager's folder path (#1037), or under Win7 the app's own name
-                if split || win7() { btns[1 + i].title = unsafe { win7_label(btns[1 + i].pin, w) }; }
-            } else { loose.push(w); }
-            continue;
-        }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
         // stands for a single web app, never for all of them (#508)
         let pin = PINS.with_borrow(|p| {
             let id = unsafe { win_meta(w).0 };
-            let keys = pinmatch::candidates(p.iter().enumerate().filter(|(_, p)| !p.file_manager).map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
+            let keys = pinmatch::candidates(p.iter().enumerate().map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
             if keys.is_empty() {
                 return pin_for_other_exe(p, &exe, &id);
             }
@@ -103,9 +62,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         match pin {
             Some(i) if !split || btns[1 + i].wins.is_empty() => {
                 btns[1 + i].wins.push(w);
-                if win7() && !split {
-                    btns[1 + i].title = unsafe { win7_label(btns[1 + i].pin, w) }; // the app's name, not one window's title
-                } else if split {
+                if split {
                     btns[1 + i].title = unsafe { win_title(w) };
                 }
             }
@@ -137,14 +94,12 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
                 // the window's own AppUserModelID, which is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
                 let exe = unsafe { exe_of(w) };
                 let meta = unsafe { win_meta(w) };
-                let key = if active && unsafe { file_manager::window(w, &exe) } { Some(file_manager::UNPINNED.to_string()) }
-                    else { group_key(&exe, &meta.0) };
+                let key = group_key(&exe, &meta.0);
                 let same = key.as_ref().and_then(|key| keys.iter().position(|k| k == key));
                 match same {
                     Some(i) => btns[i].wins.push(w),
                     None => {
-                        let title = unsafe { if win7() { win7_label(None, w) } else { String::new() } };
-                        btns.push(Btn { pin: None, wins: vec![w], icon: meta.1, mon: 0, title });
+                        btns.push(Btn { pin: None, wins: vec![w], icon: meta.1, mon: 0, title: String::new() });
                         keys.push(key.unwrap_or_default());
                     }
                 }

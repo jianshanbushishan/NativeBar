@@ -9,8 +9,6 @@ thread_local! {
     pub(super) static TIPWND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
     static TIP_OSD: Cell<Option<OsdKind>> = const { Cell::new(None) };
-    static TIP_BTNS: RefCell<Vec<(RECT, shot::NoticeBtn)>> = const { RefCell::new(Vec::new()) }; // the notice's buttons and their rects
-    static TIP_THUMB: RefCell<Option<(String, HBITMAP)>> = const { RefCell::new(None) }; // the notice's picture, loaded once per file
     static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
     static TRAY_MENU_UNTIL: Cell<u64> = const { Cell::new(0) }; // after a right click: whoever comes to the front until then shows the menu
     static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
@@ -23,39 +21,42 @@ thread_local! {
 mod bright_osd;
 mod desk_osd;
 mod fly_wnd;
-mod notice;
-mod notice_draw;
 mod overflow;
 mod tip_wnd;
 mod vol_osd;
 
-use notice::thumb_drop;
-use notice_draw::notice_geo;
 use overflow::FlyPress;
 pub(crate) use bright_osd::{brightness_osd_read, note_brightness_level, poll_brightness_osd};
 pub(crate) use desk_osd::{show_desktop_osd, start_desktop_watch, stop_desktop_watch};
 pub(crate) use fly_wnd::{fly_proc, tray_flyout_on_bar, tray_flyout_on_primary, tray_foreground_changed};
-pub(crate) use notice::{pointer_on_tip, repaint_tip};
-pub(crate) use overflow::{fly_over, fly_px, fly_refresh, fly_toggle};
+pub(crate) use overflow::{fly_px, fly_refresh, fly_toggle};
 #[cfg(test)] pub(crate) use overflow::{dedup_tray_entries, fly_dimensions};
 pub(crate) use tip_wnd::tip_proc;
 pub(crate) use vol_osd::{TIP_EX_STYLE, request_vol_osd, show_brightness_osd, show_vol_osd};
 use vol_osd::{OsdKind, set_tip_transparent, show_osd_pill, show_osd_pill_sized, tip_font};
 #[cfg(test)] use vol_osd::{OSD_SWP_FLAGS, tip_ex_style_for_osd, vol_osd_fill_width, vol_osd_glyph, vol_osd_pos};
 
+pub(crate) fn repaint_tip() {
+    unsafe { InvalidateRect(TIPWND.get(), null(), 0) };
+}
+
+pub(crate) unsafe fn say(bar: HWND, msg: String) {
+    KillTimer(bar, 2);
+    if show_tip(msg, crate::barmon::left() + crate::barmon::width() / 2) {
+        SetTimer(bar, 6, 2500, None);
+    }
+}
+
 /// Tooltip text of a bar element ("" = none).
 pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
-        TOOLS => t!("Инструменты", "Tools", ar: "الأدوات", tw: "工具", uk: "Інструменти", es: "Herramientas", fr: "Outils", de: "Tools", tr: "Araçlar", pl: "Narzędzia").into(),
         SEARCH => t!("Поиск", "Search", ar: "البحث", ja: "検索", pt: "Pesquisar", de: "Suchen", fr: "Rechercher", tr: "Ara", ko: "검색", tw: "搜尋", zh: "搜索", es: "Buscar", uk: "Пошук", pl: "Szukaj").into(),
         TRASH => t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(),
         TASKVIEW => t!("Представление задач", "Task View", ar: "عرض المهام", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기", zh: "任务视图", uk: "Подання завдань", pl: "Widok zadań").into(),
-        BELL => t!("Уведомления", "Notifications", ar: "الإشعارات", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", tw: "通知", uk: "Сповіщення", fr: "Notifications", de: "Benachrichtigungen", tr: "Bildirimler", pl: "Powiadomienia").into(),
         POW_R | POW_S | POW_H => crate::power_name(h).into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ar: "لوحة مفاتيح اللمس", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드", uk: "Сенсорна клавіатура", pl: "Klawiatura dotykowa").into(),
         0 => t!("Пуск", "Start", ar: "ابدأ", ja: "スタート", pt: "Iniciar", de: "Start", fr: "Démarrer", tr: "Başlat", ko: "시작", tw: "開始", zh: "开始", es: "Iniciar", uk: "Пуск", pl: "Start").into(),
         TAPP => t!("Скрытые значки", "Hidden icons", ar: "الأيقونات المخفية", ja: "隠れているアイコン", pt: "Ícones ocultos", de: "Ausgeblendete Symbole", fr: "Icônes cachées", tr: "Gizli simgeler", ko: "숨겨진 아이콘", tw: "隱藏的圖示", zh: "隐藏的图标", es: "Iconos ocultos", uk: "Приховані значки", pl: "Ukryte ikony").into(),
-        GEAR if crate::winrust_settings().is_some() => t!("Настройки WinRust", "WinRust Settings", ar: "إعدادات WinRust", ja: "WinRust の設定", pt: "Configurações do WinRust", zh: "WinRust 设置", es: "Configuración de WinRust", de: "WinRust-Einstellungen", fr: "Paramètres de WinRust", tr: "WinRust ayarları", tw: "WinRust 設定", ko: "WinRust 설정", uk: "Налаштування WinRust", pl: "Ustawienia WinRust").into(),
         GEAR => t!("Настройки панели", "Bar settings", ar: "إعدادات الشريط", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정", uk: "Налаштування панелі", pl: "Ustawienia paska").into(),
         SHOWDESK => t!("Показать рабочий стол", "Show desktop", ar: "إظهار سطح المكتب", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面", es: "Mostrar escritorio", de: "Desktop anzeigen", fr: "Afficher le bureau", tr: "Masaüstünü göster", tw: "顯示桌面", uk: "Показати робочий стіл", pl: "Pokaż pulpit").into(),
         CLOCK => {
@@ -74,7 +75,6 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
         },
         CPU_METER => widgets::cpu_tip(),
         VOL_I => vol_tip(),
-        DEV_I => crate::devbat::list().iter().map(|d| format!("{} {}%", d.name, d.pct)).collect::<Vec<_>>().join("  ·  "),
         BAT_I => match BAT.get() {
             (p, ac) if p >= 0 => tf!("Батарея {p}%{}", "Battery {p}%{}", ar: "البطارية {p}%{}", ja: "バッテリー {p}%{}", pt: "Bateria {p}%{}", zh: "电量 {p}%{}", de: "Akku {p} %{}", fr: "Batterie {p}\u{00A0}%{}", tr: "Pil %{p}{}", ko: "배터리 {p}%{}", tw: "電量 {p}%{}", uk: "Батарея {p}%{}", es: "Batería {p}%{}", pl: "Bateria {p}%{}", if ac { t!(" · от сети", " · plugged in", ar: " · موصول بالشاحن", ja: " · 電源接続", pt: " · na tomada", zh: " · 已接通电源", de: " · Netzbetrieb", fr: " · sur secteur", tr: " · fişe takılı", ko: " · 전원 연결됨", tw: " · 已接上電源", uk: " · від мережі", es: " · con corriente", pl: " · podłączono zasilacz") } else { "" }),
             _ => String::new(),
@@ -86,9 +86,7 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
                 Some(&w) if wins.len() > 1 => format!("{}  (+{})", win_title(w), wins.len() - 1),
                 Some(&w) => win_title(w),
                 None => PINS.with_borrow(|pins| pin.and_then(|i| pins.get(i)).map(|p| {
-                    if p.file_manager { file_manager::NAME.into() } else {
-                        std::path::Path::new(&wstr_of(&p.lnk)).file_stem().unwrap_or_default().to_string_lossy().into()
-                    }
+                    std::path::Path::new(&wstr_of(&p.lnk)).file_stem().unwrap_or_default().to_string_lossy().into()
                 }).unwrap_or_default()),
             }
         }
@@ -104,12 +102,6 @@ pub(super) fn vol_tip() -> String {
     }
 }
 
-/// Where a readout's top goes while the dock is down: right above the notch, or above the screen's bottom edge when
-/// there is no notch either. None while the dock is up: the readout stands over its own symbol.
-pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32, h: i32, gap: i32) -> Option<i32> {
-    (!dock_up).then(|| notch_top.unwrap_or(screen_h) - h - gap)
-}
-
 /// Whether a popup on `TIPWND` is suppressed by fullscreen state: hover tips and notices stay away over any
 /// fullscreen window, while explicit volume/brightness OSDs stay away only over exclusive D3D fullscreen or
 /// presentation mode (#723, #3008).
@@ -117,9 +109,9 @@ pub(super) fn should_suppress_tip(is_osd: bool, any_fullscreen: bool, exclusive_
     if is_osd { exclusive_fullscreen } else { any_fullscreen || exclusive_fullscreen }
 }
 
-/// Whether a volume/brightness OSD pill is blocked (exclusive fullscreen/presentation or Dynamic Island HUD active).
-pub(super) fn osd_blocked(exclusive_fullscreen: bool, island_alerting: bool) -> bool {
-    should_suppress_tip(true, false, exclusive_fullscreen) || island_alerting
+/// Whether a volume/brightness OSD pill is blocked (exclusive fullscreen/presentation).
+pub(super) fn osd_blocked(exclusive_fullscreen: bool) -> bool {
+    should_suppress_tip(true, false, exclusive_fullscreen)
 }
 
 /// Whether entering fullscreen should dismiss the currently shown `TIPWND` popup.
@@ -153,41 +145,28 @@ pub(crate) unsafe fn hide_tip_for_fullscreen(bar: HWND) {
     }
 }
 
-/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. `buttons`: the screenshot
-/// notice's bar instead — the picture, its time and size, and Copy / Edit / folder / ×. Returns false when
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. Returns false when
 /// suppressed or empty.
-pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
-    show_tip_at(s, cx, buttons, None)
+pub(super) unsafe fn show_tip(s: String, cx: i32) -> bool {
+    show_tip_at(s, cx, None)
 }
 
-pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Option<tray::hover::Anchor>) -> bool {
-    let osd = anchor.is_none() && VOL_OSD_PENDING.load(Relaxed) && s == vol_tip() && !buttons;
+pub(super) unsafe fn show_tip_at(s: String, cx: i32, anchor: Option<tray::hover::Anchor>) -> bool {
+    let osd = anchor.is_none() && VOL_OSD_PENDING.load(Relaxed) && s == vol_tip();
     if osd {
         VOL_OSD_PENDING.store(false, Relaxed);
     }
     let tw = TIPWND.get();
-    let suppressed = if anchor.is_some() { shot::notice_on() } else if osd { osd_suppressed() } else { tip_suppressed() };
-    if tw.is_null() || suppressed {
-        return false;
-    }
-    if buttons {
-        return show_notice_bar(tw, cx);
-    }
-    if s.is_empty() {
+    let suppressed = if anchor.is_some() { false } else if osd { osd_suppressed() } else { tip_suppressed() };
+    if tw.is_null() || suppressed || s.is_empty() {
         return false;
     }
     if osd {
-        if crate::island::alerting() {
-            return false; // Dynamic Island HUD already shows volume changes
-        }
         show_osd_pill(tw, OsdKind::Volume);
         return true;
     }
-    liquid::forget(tw);
     TIP_OSD.set(None);
     set_tip_transparent(tw, false);
-    shot::forget_notice(); // whatever is said now takes a screenshot's notice's place
-    thumb_drop();
     let (dc, f) = (GetDC(tw), tip_font());
     let of = SelectObject(dc, f);
     let (tw_px, th_px) = winrust_common::dwrite::measure_text(dc, &s, sc(280), DT_NOPREFIX | DT_WORDBREAK);
@@ -196,7 +175,6 @@ pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Opti
     ReleaseDC(tw, dc);
     let (w, h) = (tw_px + sc(16), th_px + sc(10));
     TIP.set(s);
-    TIP_BTNS.set(Vec::new());
     if let Some(anchor) = anchor {
         let pt = anchor.center();
         let mut mi: MONITORINFO = zeroed();
@@ -210,48 +188,13 @@ pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Opti
     true
 }
 
-/// The notice's bar laid out and set in place over the bar, one horizontal line for what it shows now.
-unsafe fn show_notice_bar(tw: HWND, cx: i32) -> bool {
-    if !shot::notice_on() {
-        return false;
-    }
-    if TIP_OSD.replace(None).is_some() {
-        liquid::forget(tw); // an OSD pill was up: the notice would be drawn as one, and clicks would go through it
-    }
-    set_tip_transparent(tw, false);
-    let (dc, f) = (GetDC(tw), tip_font());
-    let of = SelectObject(dc, f);
-    let geo = notice_geo(dc);
-    SelectObject(dc, of);
-    DeleteObject(f);
-    ReleaseDC(tw, dc);
-    TIP.set(String::new());
-    TIP_BTNS.set(geo.btns);
-    place_tip(tw, geo.w, geo.h, cx, 14);
-    InvalidateRect(tw, null(), 1);
-    true
-}
-
 /// A rounded popup `w`×`h` in place above the bar, centered on screen x `cx` (`rad`: the corner's diameter).
 unsafe fn place_tip(tw: HWND, w: i32, h: i32, cx: i32, rad: i32) {
-    if mac() {
-        SetWindowRgn(tw, null_mut(), 1);
-    } else {
-        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(rad), rr(rad)), 1);
-    }
-    mac_glass(tw);
+    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(rad), rr(rad)), 1);
     let (ml, mw, mt, mh) = (crate::barmon::left(), crate::barmon::width(), crate::barmon::top(), crate::barmon::height());
     if vert() {
         let y = (cx - h / 2).min(mt + mh - h - sc(4)).max(mt + sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        return;
-    }
-    // The dock is down (over an app that fills the screen, or a film): a readout over where its symbol would be hangs
-    // in mid-air. It keeps to what is on screen then: the notch, or the screen's edge.
-    let bar = BAR.load(Relaxed) as HWND;
-    let up = !mac_dock() || (IsWindowVisible(bar) != 0 && BAR_P.get() > 0.0);
-    if let Some(y) = tip_resting_y(up, shelf::top(), mt + mh, h, sc(6)) {
-        SetWindowPos(tw, HWND_TOPMOST, ml + (mw - w) / 2, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         return;
     }
     let x = (cx - w / 2).min(ml + mw - w - sc(4)).max(ml + sc(4));
@@ -280,18 +223,12 @@ pub(super) unsafe fn clipped(c: &RECT) -> bool {
 
 pub(super) unsafe fn hide_tip(bar: HWND) {
     KillTimer(bar, 2);
-    if shot::notice_on() {
-        return; // a screenshot's notice stays its time: the pointer may cross the dock on its way to it
-    }
     KillTimer(bar, 6);
     TIP_OSD.set(None);
-    TIP_BTNS.set(Vec::new());
-    thumb_drop();
     let tw = TIPWND.get();
     if !tw.is_null() {
         set_tip_transparent(tw, false);
         if IsWindowVisible(tw) != 0 {
-            liquid::forget(tw);
             ShowWindow(tw, SW_HIDE);
         }
     }
@@ -360,11 +297,9 @@ mod vol_osd_tests {
     }
 
     #[test]
-    fn osd_blocked_by_exclusive_fullscreen_or_island_alert() {
-        assert!(!osd_blocked(false, false));
-        assert!(osd_blocked(true, false));
-        assert!(osd_blocked(false, true));
-        assert!(osd_blocked(true, true));
+    fn osd_blocked_by_exclusive_fullscreen() {
+        assert!(!osd_blocked(false));
+        assert!(osd_blocked(true));
     }
 
     #[test]

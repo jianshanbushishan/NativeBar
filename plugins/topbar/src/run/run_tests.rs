@@ -1,4 +1,4 @@
-use super::desktops::{index_in, lock_pressed};
+use super::desktops::index_in;
 use super::hook_match::{alt_down_after, alt_recovery_mask, stuck_alt, touchpad_search_tap};
 use super::synth::{
     PostMsg, SynthKey, arm_suppress, dispatch_alt_up, is_remote_desktop_window, remote_win, run_synth_cmd,
@@ -356,92 +356,6 @@ fn volume_keys_are_ours_until_turned_off() {
 }
 
 #[test]
-fn emoji_and_win_q_fallbacks_respect_remaps_and_disables() {
-    use super::{VK_OEM_1, VK_OEM_PERIOD};
-    use super::hook_match::{matches_emoji_hook, matches_win_q_fallback};
-    use crate::i18n::shortcuts::{self as sc, defaults, Action, Shortcut, MOD_CONTROL, MOD_SHIFT, MOD_WIN, NONE};
-    let t = defaults();
-    let dot = VK_OEM_PERIOD as u32;
-    let semi = VK_OEM_1 as u32;
-
-    // Defaults trigger when Explorer is down, defer to Explorer when up
-    assert!(matches_emoji_hook(&t, MOD_WIN, dot, false, false));
-    assert!(matches_emoji_hook(&t, MOD_WIN, semi, false, false));
-    assert!(!matches_emoji_hook(&t, MOD_WIN, dot, true, false));
-    assert!(!matches_emoji_hook(&t, MOD_WIN, semi, true, false));
-    assert!(!matches_emoji_hook(&t, MOD_WIN, dot, false, true));
-    assert!(!matches_emoji_hook(&t, MOD_WIN, semi, false, true));
-    assert!(matches_win_q_fallback(&t, MOD_WIN, 0x51));
-
-    // Remapping BarEmoji takes over even while Explorer runs, and stops Win+; fallback
-    let mut custom = t;
-    let alt_emoji = Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'E' as u32);
-    custom[Action::BarEmoji as usize] = alt_emoji;
-    assert!(matches_emoji_hook(&custom, MOD_CONTROL | MOD_SHIFT, b'E' as u32, true, false));
-    assert!(!matches_emoji_hook(&custom, MOD_CONTROL | MOD_SHIFT, b'E' as u32, true, true));
-    assert!(!matches_emoji_hook(&custom, MOD_WIN, dot, false, false));
-    assert!(!matches_emoji_hook(&custom, MOD_WIN, semi, false, false));
-
-    // Disabling BarEmoji disables both Win+. and Win+;
-    let mut off = t;
-    off[Action::BarEmoji as usize] = NONE;
-    assert!(!matches_emoji_hook(&off, MOD_WIN, dot, false, false));
-    assert!(!matches_emoji_hook(&off, MOD_WIN, semi, false, false));
-
-    // Binding another global action to Win+; suppresses the Win+; fallback
-    let mut semi_taken = t;
-    semi_taken[Action::BarClip as usize] = Shortcut::new(MOD_WIN, semi);
-    assert!(matches_emoji_hook(&semi_taken, MOD_WIN, dot, false, false));
-    assert!(!matches_emoji_hook(&semi_taken, MOD_WIN, semi, false, false));
-
-    // Disabling SearchWinS or binding another global action to Win+Q suppresses the fallback
-    let mut search_off = t;
-    search_off[Action::SearchWinS as usize] = NONE;
-    assert!(!matches_win_q_fallback(&search_off, MOD_WIN, 0x51));
-    let mut q_taken = t;
-    q_taken[Action::BarClip as usize] = Shortcut::new(sc::MOD_WIN, 0x51);
-    assert!(!matches_win_q_fallback(&q_taken, MOD_WIN, 0x51));
-}
-
-#[test]
-fn window_mgmt_hotkeys_follow_config_and_explorer_state() {
-    use super::{VK_DOWN, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP, WIN_ARROW, WIN_MIN};
-    use super::hook_match::match_window_mgmt_hook;
-    use crate::i18n::shortcuts::{defaults, Action, Shortcut, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, NONE};
-    let t = defaults();
-    let cases = [
-        (Action::BarSnapLeft, MOD_WIN, VK_LEFT as u32, (WIN_ARROW, 0, 0)),
-        (Action::BarSnapRight, MOD_WIN, VK_RIGHT as u32, (WIN_ARROW, 1, 0)),
-        (Action::BarSnapUp, MOD_WIN, VK_UP as u32, (WIN_ARROW, 2, 0)),
-        (Action::BarSnapDown, MOD_WIN, VK_DOWN as u32, (WIN_ARROW, 3, 0)),
-        (Action::BarMoveLeftMonitor, MOD_WIN | MOD_SHIFT, VK_LEFT as u32, (WIN_ARROW, 0, 1)),
-        (Action::BarMoveRightMonitor, MOD_WIN | MOD_SHIFT, VK_RIGHT as u32, (WIN_ARROW, 1, 1)),
-        (Action::BarMinimizeAll, MOD_WIN, 0x4D, (WIN_MIN, 0, 0)),
-        (Action::BarRestoreAll, MOD_WIN | MOD_SHIFT, 0x4D, (WIN_MIN, 1, 0)),
-        (Action::BarMinimizeOthers, MOD_WIN, VK_HOME as u32, (WIN_MIN, 2, 0)),
-    ];
-    // All 9 defaults fire when Explorer is down and defer when Explorer is up
-    for (act, mods, vk, expected) in cases {
-        assert_eq!(match_window_mgmt_hook(&t, mods, vk, false), Some(expected), "{}", act.id());
-        assert_eq!(match_window_mgmt_hook(&t, mods, vk, true), None, "{}", act.id());
-    }
-    // Ctrl+Win+Left/Right never match (preserved for Windows virtual desktops)
-    assert_eq!(match_window_mgmt_hook(&t, MOD_WIN | MOD_CONTROL, VK_LEFT as u32, false), None);
-    assert_eq!(match_window_mgmt_hook(&t, MOD_WIN | MOD_CONTROL, VK_RIGHT as u32, false), None);
-
-    // Custom remap takes effect even when Explorer is up, and old default stops matching
-    let mut custom = t;
-    custom[Action::BarSnapLeft as usize] = Shortcut::new(MOD_ALT | MOD_WIN, 0x48); // Win+Alt+H
-    assert_eq!(match_window_mgmt_hook(&custom, MOD_ALT | MOD_WIN, 0x48, true), Some((WIN_ARROW, 0, 0)));
-    assert_eq!(match_window_mgmt_hook(&custom, MOD_WIN, VK_LEFT as u32, false), None);
-
-    // NONE disables the shortcut even when Explorer is down
-    let mut off = t;
-    off[Action::BarMinimizeAll as usize] = NONE;
-    assert_eq!(match_window_mgmt_hook(&off, MOD_WIN, 0x4D, false), None);
-}
-
-#[test]
 fn shell_hotkeys_follow_config_including_terminal() {
     use super::hook_match::{ShellHook, match_shell_hook};
     use crate::i18n::shortcuts::{defaults, Action, Shortcut, MOD_ALT, MOD_CONTROL, MOD_WIN, NONE};
@@ -463,11 +377,10 @@ fn shell_hotkeys_follow_config_including_terminal() {
     assert_eq!(match_shell_hook(&off, MOD_WIN, b'T' as u32), None);
 
     use super::hook_match::owns_shell_hook;
-    assert!(owns_shell_hook(ShellHook::Files, false, false)); // a remapped shortcut is still ours
-    assert!(owns_shell_hook(ShellHook::Files, true, true)); // WinRust's file manager handles it
-    assert!(!owns_shell_hook(ShellHook::Files, true, false)); // default Win+E goes to Windows / Arke
-    assert!(owns_shell_hook(ShellHook::Desktop, true, false));
-    assert!(owns_shell_hook(ShellHook::Terminal, true, false));
+    assert!(owns_shell_hook(ShellHook::Files, false)); // a remapped shortcut is still ours
+    assert!(!owns_shell_hook(ShellHook::Files, true)); // default Win+E goes to Windows / another file manager
+    assert!(owns_shell_hook(ShellHook::Desktop, true));
+    assert!(owns_shell_hook(ShellHook::Terminal, true));
 }
 
 #[test]
@@ -484,7 +397,7 @@ fn show_desktop_shortcut_picks_primary_only_when_opted_in() {
     for (table, cur, vk) in [(&t, MOD_WIN, b'D' as u32), (&remap, MOD_CONTROL | MOD_SHIFT, b'M' as u32)] {
         let hook = match_shell_hook(table, cur, vk);
         assert_eq!(hook, Some(ShellHook::Desktop));
-        assert!(owns_shell_hook(hook.unwrap(), true, false));
+        assert!(owns_shell_hook(hook.unwrap(), true));
     }
     assert_eq!(match_shell_hook(&remap, MOD_WIN, b'D' as u32), None); // remapped away: Win+D is not ours
     let mut off = t;
@@ -495,20 +408,6 @@ fn show_desktop_shortcut_picks_primary_only_when_opted_in() {
     assert!(std::ptr::fn_addr_eq(shortcut_action(true), primary));
     assert!(!std::ptr::fn_addr_eq(shortcut_action(false), primary));
     assert!(!std::ptr::fn_addr_eq(shortcut_action(true), all));
-}
-
-#[test]
-fn lock_key_repeat_and_release_do_not_retrigger() {
-    let num = AtomicBool::new(false);
-    let caps = AtomicBool::new(false);
-    assert!(lock_pressed(&num, true));
-    assert!(!lock_pressed(&num, true));
-    assert!(lock_pressed(&caps, true));
-    let scroll = AtomicBool::new(false);
-    assert!(lock_pressed(&scroll, true));
-    assert!(!lock_pressed(&scroll, true));
-    assert!(!lock_pressed(&num, false));
-    assert!(lock_pressed(&num, true));
 }
 
 #[test]
@@ -539,9 +438,9 @@ fn panel_keys_include_game_bar_and_yield_to_explorer_and_remaps() {
         assert!(!panel_key(&table, sc::MOD_WIN | sc::MOD_ALT, key, false));
         assert!(!panel_key(&table, sc::MOD_WIN | sc::MOD_CONTROL, key, false));
     }
-    table[Action::BarClip as usize] = Shortcut::new(sc::MOD_WIN, 0x41);
+    table[Action::BarHdr as usize] = Shortcut::new(sc::MOD_WIN, 0x41);
     assert!(!panel_key(&table, sc::MOD_WIN, 0x41, false));
-    table[Action::BarEmoji as usize] = Shortcut::new(sc::MOD_WIN, 0x47);
+    table[Action::BarToggle as usize] = Shortcut::new(sc::MOD_WIN, 0x47);
     assert!(!panel_key(&table, sc::MOD_WIN, 0x47, false));
 }
 

@@ -1,5 +1,4 @@
 mod actions;
-mod art;
 mod boxes;
 mod desk;
 mod draw;
@@ -8,8 +7,6 @@ mod lang;
 mod layout;
 mod paint;
 mod state;
-mod wintools_panel;
-mod wintools_state;
 
 pub(crate) use actions::*;
 pub(crate) use boxes::*;
@@ -18,11 +15,8 @@ pub(crate) use input::*;
 pub(crate) use lang::*;
 pub(crate) use paint::*;
 pub(crate) use state::*;
-pub(crate) use wintools_panel::*;
-pub(crate) use wintools_state::{WtAction, WtUiState};
 pub(crate) use draw::ACCENT;
 pub(crate) use paint::paint;
 use crate::*;
-use art::*;
 use desk::*;
 use layout::*;

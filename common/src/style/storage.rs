@@ -9,8 +9,8 @@ use std::{
 pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
-    "lang.txt", "glass.txt", "glass-screens.txt", "dock-apps.txt", "oxid-welcome.txt", "icons.txt",
-    "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "ui-font.txt", "corners.txt",
+    "lang.txt", "icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt",
+    "ui-font.txt", "corners.txt",
 ];
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
@@ -117,13 +117,6 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let tmp = write_tmp(dir, name, bytes)?;
     rename_or_cleanup(&tmp, path)
-}
-
-/// Writes `text` to `dir/name` via a unique sibling temp file and replaces it atomically with `rename`.
-pub(crate) fn write_atomic(dir: &Path, name: &str, text: &str) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = write_tmp(dir, std::ffi::OsStr::new(name), text.as_bytes())?;
-    rename_or_cleanup(&tmp, &dir.join(name))
 }
 
 pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::Result<()> {

@@ -105,8 +105,8 @@ pub(crate) fn forget_closed() {
     ALL.with_borrow_mut(|all| all.retain(|&(w, _)| unsafe { IsWindow(w) } != 0));
 }
 
-/// The line over the lower edge of an icon at `x`, `y`; `glass`: on the Oxid dock, whose shapes let the glass through.
-pub(crate) unsafe fn paint(dc: HDC, x: i32, y: i32, size: i32, wins: &[HWND], glass: bool) {
+/// The line over the lower edge of an icon at `x`, `y`.
+pub(crate) unsafe fn paint(dc: HDC, x: i32, y: i32, size: i32, wins: &[HWND], _glass: bool) {
     let Some(p) = ALL.with_borrow(|all| pick(all, wins)) else { return };
     let step = if winrust_common::motion::enabled() { GetTickCount64() / STEP_MS as u64 } else { STEPS / 2 };
     let Some((at, len)) = piece(p, size, step) else { return };
@@ -114,12 +114,6 @@ pub(crate) unsafe fn paint(dc: HDC, x: i32, y: i32, size: i32, wins: &[HWND], gl
     let h = (size / 6).max(sc(3));
     let (top, len) = (y + size - h, len.max(h.min(size)));
     let left = x + at.min(size - len);
-    if glass {
-        let r = h as f32 / 2.0;
-        mac::fill_round(dc, x as f32, top as f32, size as f32, h as f32, r, 0, 0.5);
-        mac::fill_round(dc, left as f32, top as f32, len as f32, h as f32, r, col, 1.0);
-        return;
-    }
     let part = |l: i32, len: i32, rim: i32| RECT { left: l - rim, top: top - rim, right: l + len + rim, bottom: top + h + rim };
     let rim = sc(1);
     fill(dc, part(x, size, rim), pal().bg, h + 2 * rim);

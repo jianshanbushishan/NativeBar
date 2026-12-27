@@ -9,16 +9,14 @@ pub(super) unsafe fn rows(s: usize) -> Vec<Row> {
         2 => rows_bar::position_rows(),
         3 => rows_bar::buttons_rows(),
         4 => rows_extra::windows_rows(),
-        5 => rows_extra::island_rows(),
-        6 => shot_rows(),
-        7 => rows_extra::language_rows(),
-        9 => rows_extra::barmenu_rows(),
-        10 => clock_format::rows(),
+        5 => rows_extra::language_rows(),
+        7 => rows_extra::barmenu_rows(),
+        8 => clock_format::rows(),
         about::SECTION => about::rows(),
         _ => rows_extra::reset_rows(),
     };
-    if s == 8 { v.splice(..0, snapshot::rows()); }
-    if bar_settings_locked() && s != 7 && s != about::SECTION {
+    if s == 6 { v.splice(..0, snapshot::rows()); }
+    if bar_settings_locked() && s != 5 && s != about::SECTION {
         v.insert(0, Row::new(t!("Настройки панели заблокированы политикой (NoSetTaskbar)", "Bar settings are locked by policy (NoSetTaskbar)", ar: "إعدادات الشريط مقفلة بموجب السياسة (NoSetTaskbar)", ja: "ポリシー (NoSetTaskbar) によりバー設定はロックされています", pt: "Configurações da barra bloqueadas pela política (NoSetTaskbar)", zh: "任务栏设置已被策略 (NoSetTaskbar) 锁定", es: "La configuración de la barra está bloqueada por directiva (NoSetTaskbar)", tw: "工作列設定已由原則 (NoSetTaskbar) 鎖定", uk: "Налаштування панелі заблоковано політикою (NoSetTaskbar)", fr: "Réglages de la barre verrouillés par une stratégie (NoSetTaskbar)", de: "Leisteneinstellungen sind per Richtlinie gesperrt (NoSetTaskbar)", tr: "Çubuk ayarları ilkeyle kilitli (NoSetTaskbar)", pl: "Ustawienia paska są zablokowane przez zasady (NoSetTaskbar)"), Kind::Note, |_| {}));
     }
     v
@@ -71,4 +69,14 @@ pub(super) unsafe fn start_logo_row() -> Row {
             relook(false);
         },
     )
+}
+
+/// Opens the tray hide list (one exe name or icon GUID per line) in Notepad, writing a template on first use.
+pub(super) unsafe fn edit_hide_file() {
+    let file = appdata_file("topbar-hide-tray-icons.txt");
+    if !file.is_file() {
+        let _ = std::fs::write(&file, "# Tray icons to hide, one per line: an exe name (steam.exe) or a GUID as 32 hex digits.\n# Restart the bar to apply.\n");
+    }
+    let notepad = std::path::PathBuf::from(winrust_common::launch::system_program("notepad.exe"));
+    i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
 }

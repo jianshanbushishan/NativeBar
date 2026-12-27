@@ -7,19 +7,13 @@ const NO_PANEL_BACKOFF_MS: u64 = 30_000;
 const NO_PANEL_WP: usize = usize::MAX;
 
 /// Whether the standalone desktop brightness OSD should poll and show.
-/// Active only when Explorer is absent, Do Not Disturb is off, alerts are not muted (`IslandQuiet != 1`),
-/// and Dynamic Island alerts are not already handling brightness changes.
-pub(super) fn brightness_osd_enabled(explorer_up: bool, island_on: bool, island_quiet: u32, dnd: bool) -> bool {
-    !explorer_up && !dnd && island_quiet != 1 && !crate::island::alerts_enabled(island_quiet, island_on)
+/// Active only when Explorer is absent and Do Not Disturb is off.
+pub(super) fn brightness_osd_enabled(explorer_up: bool, dnd: bool) -> bool {
+    !explorer_up && !dnd
 }
 
 fn enabled_now() -> bool {
-    brightness_osd_enabled(
-        EXPLORER_UP.load(Relaxed),
-        crate::opt(Opt::Island) != 0,
-        crate::opt(Opt::IslandQuiet),
-        crate::quiet::on(),
-    )
+    brightness_osd_enabled(EXPLORER_UP.load(Relaxed), crate::quiet::on())
 }
 
 pub(super) struct BrightWatch {
@@ -154,17 +148,13 @@ mod tests {
     #[test]
     fn policy_truth_table() {
         for explorer_up in [false, true] {
-            for island_on in [false, true] {
-                for island_quiet in 0..=2 {
-                    for dnd in [false, true] {
-                        let expected = !explorer_up && !dnd && island_quiet == 0 && !island_on;
-                        assert_eq!(
-                            brightness_osd_enabled(explorer_up, island_on, island_quiet, dnd),
-                            expected,
-                            "explorer_up={explorer_up} island_on={island_on} island_quiet={island_quiet} dnd={dnd}",
-                        );
-                    }
-                }
+            for dnd in [false, true] {
+                let expected = !explorer_up && !dnd;
+                assert_eq!(
+                    brightness_osd_enabled(explorer_up, dnd),
+                    expected,
+                    "explorer_up={explorer_up} dnd={dnd}",
+                );
             }
         }
     }

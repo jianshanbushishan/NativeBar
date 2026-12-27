@@ -1,7 +1,6 @@
-//! A style of its own for one program (#1426): rust-explorer can be light while the bar stays dark. The program keeps the
-//! choice and hands it over here; the others never call this and go on with the shared style.
+//! A per-process style override (used by tests or windows that override the shared bar style).
 use super::{ALL, Style, windows_looks::windows_is_light};
-use std::{io, path::PathBuf, sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OwnStyle {
@@ -33,22 +32,6 @@ impl OwnStyle {
             OwnStyle::Fixed(s) => Some(s),
         }
     }
-}
-
-/// %APPDATA%\WinRust\tools-style.txt: the look of Notepad and the other wintools, picked in rust-settings (#2698).
-fn tools_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join(r"WinRust\tools-style.txt"))
-}
-
-/// The saved look of the tools, the shared one until the user picks another.
-pub fn tools_style() -> OwnStyle {
-    OwnStyle::parse(&tools_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
-}
-
-/// Saves the look of the tools; telling the open ones (`broadcast`) is up to the caller.
-pub fn try_set_tools_style(own: OwnStyle) -> io::Result<()> {
-    let file = tools_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA"))?;
-    super::write_atomic_bytes(&file, own.name().as_bytes())
 }
 
 static SHOWN: AtomicU8 = AtomicU8::new(u8::MAX); // index into ALL; MAX = the shared style
@@ -84,7 +67,7 @@ mod tests {
             assert_eq!(OwnStyle::parse(own.name()), own);
         }
         assert_eq!(OwnStyle::parse(" Windows\r\n"), OwnStyle::Windows);
-        assert_eq!(OwnStyle::parse("WIN98"), OwnStyle::Fixed(Style::Win98));
+        assert_eq!(OwnStyle::parse("DOCK"), OwnStyle::Fixed(Style::Dock));
         assert_eq!(OwnStyle::parse(""), OwnStyle::Bar);
         assert_eq!(OwnStyle::parse("neon"), OwnStyle::Bar);
     }
@@ -94,6 +77,6 @@ mod tests {
         assert_eq!(OwnStyle::Windows.shown(|| true), Some(Style::Win11Light));
         assert_eq!(OwnStyle::Windows.shown(|| false), Some(Style::Win11Dark));
         assert_eq!(OwnStyle::Bar.shown(|| unreachable!()), None);
-        assert_eq!(OwnStyle::Fixed(Style::Road).shown(|| unreachable!()), Some(Style::Road));
+        assert_eq!(OwnStyle::Fixed(Style::Dock).shown(|| unreachable!()), Some(Style::Dock));
     }
 }

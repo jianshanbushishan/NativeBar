@@ -89,8 +89,6 @@ pub(crate) unsafe fn expect(program: &str) {
     }
     let Some(to) = target() else { return };
     let exe = if program.to_lowercase().ends_with(".lnk") { lnk_target(&wide(program)) } else { program.to_string() };
-    // a folder is opened by the file manager
-    let exe = file_manager::replacement().filter(|_| !exe.to_lowercase().ends_with(".exe")).map_or(exe, |f| f.to_string_lossy().into_owned());
     let mut now: FILETIME = zeroed();
     windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now);
     WAIT.set(Some(Wait { to, until: now_ms() + WAIT_MS, since: ticks(now), exe: file_name(&exe), seen: windows().iter().map(|&w| w as isize).collect(), moved: Vec::new() }));

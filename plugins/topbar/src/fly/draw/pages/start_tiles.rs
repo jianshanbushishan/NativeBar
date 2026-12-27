@@ -65,25 +65,6 @@ pub(super) unsafe fn draw_list_row_text(dc: HDC, rc: RECT, text_left: i32, name:
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn draw_store_banner(dc: HDC, w: i32, card: u32, hot: bool, f_glyph: HFONT, f_txt: HFONT, f_small: HFONT) {
-    let sr = r(20, start_top(), w - 20, start_top() + 52);
-    if RectVisible(dc, &sr) == 0 {
-        return;
-    }
-    let tint = mix(card, pal().accent, 0.16);
-    glow(dc, sr.top * 4096 + sr.left + 1_000_000, hot, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
-    fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
-    SelectObject(dc, f_txt);
-    text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店", uk: "Магазин модів", pl: "Sklep z modami"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
-    SelectObject(dc, f_small);
-    text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查", uk: "Фішки від спільноти, перевірені модератором", pl: "Funkcje od społeczności, sprawdzone przez moderatora"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
-    SelectObject(dc, f_txt);
-    text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
-}
-
 pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     match item {
         crate::start_pins::StartItem::App(path) => {
@@ -91,7 +72,7 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
             let ic = cached_icon(&wpath, px);
             let icon_top = rc.top + sc(10);
             if !ic.is_null() {
-                crate::mac::draw_icon(dc, ic, ((rc.left + rc.right - px) / 2) as f32, icon_top as f32, px as f32, 0.0);
+                DrawIconEx(dc, (rc.left + rc.right - px) / 2, icon_top, ic, px, px, 0, null_mut(), DI_NORMAL);
             }
             SelectObject(dc, f_small);
             draw_tile_label(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(4), top: icon_top + px + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) });
@@ -113,7 +94,7 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
                     let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
                     let mx = box_rc.left + pad + mc * (mini + gap);
                     let my = box_rc.top + pad + mr * (mini + gap);
-                    crate::mac::draw_icon(dc, ic, mx as f32, my as f32, mini as f32, 0.0);
+                    DrawIconEx(dc, mx, my, ic, mini, mini, 0, null_mut(), DI_NORMAL);
                 }
             }
             SelectObject(dc, f_small);
@@ -178,19 +159,7 @@ pub(super) unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, 
     let note = NOTE.with_borrow(|n| n.clone());
     let hint = power_hint(over, CONFIRM.get(), &note, || std::env::var("USERNAME").unwrap_or_default());
     let (room, ink) = if asks_power() { (274, pal().text) } else { (16 + 44 * n + 8, pal().dim) }; // what the buttons take
-    let mut label = r(24, h - 52, w - room, h - 12);
-    if !asks_power() && i18n::style::atmos::current().is_some() && i18n::style::atmos::config().scenery {
-        // The illustration uses only spare room in the footer. A long user
-        // name, power hint or translated message has priority over the art.
-        let mut size: SIZE = zeroed();
-        let name = wide(&hint);
-        let x = label.right - sc(90);
-        if GetTextExtentPoint32W(dc, name.as_ptr(), name.len() as i32 - 1, &mut size) != 0
-            && label.left + size.cx + sc(18) <= x {
-            i18n::style::atmos::scene(dc, x, sc(h - 49), sc(90), sc(33));
-            label.right = x - sc(8);
-        }
-    }
+    let label = r(24, h - 52, w - room, h - 12);
     text(dc, &hint, label, ink, DT_LEFT);
 }
 

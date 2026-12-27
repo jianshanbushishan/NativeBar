@@ -39,7 +39,7 @@ pub(crate) fn let_users_write() {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt};
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle};
     let Some(dir) = winrust_common::style::data_dir() else { return };
-    let icacls = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\icacls.exe");
+    let icacls = winrust_common::launch::system_program("icacls.exe");
     spawn(move || {
         for name in winrust_common::style::SHARED_FILES {
             let f = dir.join(name);
@@ -53,4 +53,50 @@ pub(crate) fn let_users_write() {
             }
         }
     });
+}
+
+const CF_UNICODETEXT: u32 = 13;
+
+/// Copies UTF-8 text onto the system clipboard as `CF_UNICODETEXT`.
+pub(crate) unsafe fn set_clip_text(owner: windows_sys::Win32::Foundation::HWND, text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    if OpenClipboard(owner) == 0 { return false; }
+    EmptyClipboard();
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+    let mut ok = false;
+    if !mem.is_null() {
+        let p = GlobalLock(mem) as *mut u16;
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+            GlobalUnlock(mem);
+            ok = !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+        }
+        if !ok { GlobalFree(mem); }
+    }
+    CloseClipboard();
+    ok
+}
+
+/// Reads at most `max_chars` UTF-16 code units of text from the clipboard (None if absent or busy).
+pub(crate) unsafe fn get_clip_text_capped(owner: windows_sys::Win32::Foundation::HWND, max_chars: usize) -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    if OpenClipboard(owner) == 0 { return None; }
+    let mut out = None;
+    let h = GetClipboardData(CF_UNICODETEXT);
+    if !h.is_null() {
+        let cap = (GlobalSize(h) / 2).min(max_chars.saturating_add(1));
+        let p = GlobalLock(h) as *const u16;
+        if !p.is_null() && cap > 0 {
+            let s = std::slice::from_raw_parts(p, cap);
+            let n = s.iter().position(|&c| c == 0).unwrap_or(s.len()).min(max_chars);
+            out = Some(String::from_utf16_lossy(&s[..n]));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    out
 }

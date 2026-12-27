@@ -5,9 +5,6 @@ use super::HOT;
 use super::layout::*;
 
 pub(super) unsafe fn paint(hwnd: HWND) {
-    if crate::mac_dock() {
-        return dock::paint(hwnd);
-    }
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
@@ -32,32 +29,24 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
     let p = pal();
-    if crate::win7() {
-        crate::paint::win7_layer(dc, cr); // the same Windows 7 pane as the main bar's, hairline included
-    } else {
-        if i18n::style::atmos::current().is_some() {
-            i18n::style::atmos::fill(dc, 0, 0, cr.right, cr.bottom, p.bg);
-        } else {
-            fill(dc, cr, p.bg, 0);
-        }
-        if crate::opt(crate::Opt::FlatBar) == 0 {
-            let line = match current_edge() {
-                workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
-                workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
-                workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
-                workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
-            };
-            fill(dc, line, p.line, 0);
-        }
+    fill(dc, cr, p.bg, 0);
+    if crate::opt(crate::Opt::FlatBar) == 0 {
+        let line = match current_edge() {
+            workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
+            workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
+            workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
+            workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
+        };
+        fill(dc, line, p.line, 0);
     }
     winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
     let bg = if per_pixel { take_background(bits, cr.right, cr.bottom) } else { Vec::new() };
 
-    fades::with(hwnd, || if vert() {
+    if vert() {
         vertical::paint_vert(hwnd, dc, cr, [f_txt, f_small, f_glyph, f_bold]);
     } else {
         paint_horiz(hwnd, dc, cr, [f_txt, f_small, f_glyph, f_bold]);
-    });
+    }
 
     winrust_common::dwrite::finish_text_frame();
     if per_pixel {
@@ -87,7 +76,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (x, bw) = slots[slot];
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
-            let labeled = (crate::uncombine() || crate::win7()) && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
+            let labeled = crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
             let act = !away && b.wins.contains(&fg);
             let att = !act && flash_phase() && flashing_in(&b.wins);
             if att {

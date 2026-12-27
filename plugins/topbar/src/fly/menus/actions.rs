@@ -63,10 +63,11 @@ unsafe fn app_menu_path_inner(hw: HWND, path: &str, app_idx: Option<usize>, x: i
     DestroyMenu(m);
     match cmd {
         1 => {
-            // by path: the app list may have been reloaded while the menu was open, so the old index can be another app
-            let at = app_idx.and_then(|_| lock_apps().iter().position(|a| a.path_str.eq_ignore_ascii_case(path)));
-            if let Some(ai) = at {
-                run_act(Act::Fav(ai), zeroed(), 0); // opens it and closes Start
+            let app = app_idx.and_then(|_| lock_apps().iter().find(|a| a.path_str.eq_ignore_ascii_case(path)).cloned());
+            if let Some(app) = app {
+                note_windows_recent_launch(&app);
+                if app.is_store { bump_name(&app.name); }
+                launch_from_start(&app.path);
             } else {
                 launch_path(path);
             }
@@ -146,10 +147,9 @@ pub(crate) unsafe fn output_menu(back: bool) {
 
 /// SndVol can leave an existing mixer minimized when launched again.
 pub(in crate::fly) unsafe fn open_mixer() {
-    let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
-    let mixer = windows.join(r"System32\SndVol.exe");
+    let mixer = winrust_common::launch::system_program("SndVol.exe");
     let existing = BTNS.with_borrow(|buttons| buttons.iter().flat_map(|b| &b.wins).copied().find(|&w| {
-        IsWindowVisible(w) != 0 && GetWindow(w, GW_OWNER).is_null() && exe_of(w).eq_ignore_ascii_case(&mixer.to_string_lossy())
+        IsWindowVisible(w) != 0 && GetWindow(w, GW_OWNER).is_null() && exe_of(w).eq_ignore_ascii_case(&mixer)
     }));
     if let Some(w) = existing {
         bring(w);
@@ -190,7 +190,10 @@ unsafe fn place_mixer(mut child: std::process::Child) {
 
 /// Over the pointer and centered on it, inside the work area: next to the bar on whichever side it is.
 fn mixer_origin(pt: POINT, w: i32, h: i32, work: RECT) -> (i32, i32) {
-    crate::hist::clamp_to_work(pt.x - w / 2, pt.y - h, w, h, work)
+    let margin = 8;
+    let x = (pt.x - w / 2).min(work.right - w - margin).max(work.left + margin);
+    let y = (pt.y - h).min(work.bottom - h - margin).max(work.top + margin);
+    (x, y)
 }
 
 #[test]

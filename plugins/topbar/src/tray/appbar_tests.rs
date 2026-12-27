@@ -48,7 +48,7 @@ struct SharedBuf {
 
 impl SharedBuf {
     unsafe fn new() -> Self {
-        let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+        let lib = LoadLibraryExW(wide("shlwapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         assert!(!lib.is_null());
         let alloc: unsafe extern "system" fn(*const core::ffi::c_void, u32, u32) -> HANDLE =
             std::mem::transmute(GetProcAddress(lib, c"SHAllocShared".as_ptr().cast()).expect("SHAllocShared"));

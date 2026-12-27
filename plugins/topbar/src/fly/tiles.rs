@@ -5,16 +5,13 @@ use super::*;
 
 pub(super) fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick if crate::mac() => (QW, sl_top() + 44 * sliders() + Q_OUT + 6 + 60 + 10 + 36 + QM),
         Kind::Quick => (360, sl_top() + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
         Kind::Volume => draw::volume_size(),
-        Kind::Cal if CAL_MINI.get() => (mz(CAL_W), mz(CAL_H)), // the month alone, from the island's date
         Kind::Cal => (CAL_W, cal_metrics().total_h),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Bt => (360, bt_rows().2),
         Kind::Start => (start_w(), start_h()),
         Kind::Menu => (mw(), menu_rows().1),
-        Kind::Tools => crate::fly::draw::tools_size(),
     }
 }
 
@@ -33,8 +30,7 @@ pub(super) fn tile_caps() -> TileCaps {
         bluetooth: crate::quick::has_bluetooth(),
         airplane: crate::quick::has_airplane(),
         hotspot: crate::quick::has_hotspot(),
-        // not on the glass panel: its row of round switches has room for five
-        vpn: crate::quick::has_vpn() && !crate::mac(),
+        vpn: crate::quick::has_vpn(),
     }
 }
 
@@ -76,55 +72,23 @@ pub(super) unsafe fn spinner(dc: HDC, b: RECT, color: u32, angle: f32) {
 }
 
 pub(super) fn order_file() -> std::path::PathBuf {
-    // the glass style's panel has places of two kinds, so its order is its own
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(if crate::mac() { r"WinRust\tiles-oxid.txt" } else { r"WinRust\tiles.txt" })
-}
-
-// ---------- the Control Center of the glass style ----------
-//
-// Switches in two kinds of places. The first four are wide: an icon, the name and what it is set to (the Wi-Fi
-// network), and an arrow to its list where it has one. The others are round buttons with the name under them, five a row.
-// Under them one slider a row, the player, and the battery beside the gear. Everything is a lighter patch of the
-// same glass, never a solid slab. Any switch can be dragged to any place and takes that place's shape.
-pub(super) const QW: i32 = 408; // the panel's width
-pub(super) const QM: i32 = 14; // its margin
-const Q_WIDE: (i32, i32) = (186, 60); // room for "Mobile hotspot" beside the icon and the arrow
-const Q_ROUND: (i32, i32) = (76, 80);
-const Q_ROUND_Y: i32 = QM + 2 * (60 + 8) + 2;
-const Q_OUT: i32 = 40; // the sound output's row under the volume slider
-/// The order when nothing was moved: Wi-Fi, Bluetooth, the hotspot and airplane mode wide; then energy saver, night
-/// light, accessibility, live captions and projecting.
-const Q_ORDER: [u8; TILES as usize] = [0, 1, 6, 2, 4, 7, 3, 5, 8, 9, 10, 11];
-
-/// The sound output's capsule in the glass panel: `y` is the top of its row, right under the volume slider.
-pub(super) fn out_row(w: i32, y: i32) -> RECT {
-    r(QM, y + 2, w - QM, y + 2 + 32)
-}
-
-/// Rows of round buttons on the glass panel.
-pub(super) fn round_rows(visible_count: usize) -> i32 {
-    visible_count.saturating_sub(4).div_ceil(5).max(1) as i32
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\tiles.txt")
 }
 
 /// The first slider's row.
 pub(super) fn sl_top() -> i32 {
-    if crate::mac() { Q_ROUND_Y + Q_ROUND.1 * round_rows(visible_tiles().len()) + 6 } else { 16 + TILE_DY * tile_rows_for(visible_tiles().len()) + 4 }
+    16 + TILE_DY * tile_rows_for(visible_tiles().len()) + 4
 }
 
-/// Width and height of the tile in grid place `p`, unscaled.
-pub(super) fn slot_size(p: usize) -> (i32, i32) {
-    if !crate::mac() { (TILE_W, TILE_H) } else if p < 4 { Q_WIDE } else { Q_ROUND }
+/// Width and height of a tile in the grid, unscaled.
+pub(super) fn slot_size(_p: usize) -> (i32, i32) {
+    (TILE_W, TILE_H)
 }
 
-/// Non-Oxid tile sub-rectangles at logical top-left `(l, t)`: icon badge, corner button and VPN quit cross.
+/// Tile sub-rectangles at logical top-left `(l, t)`: icon badge, corner button and VPN quit cross.
 pub(super) fn tile_badge_rect(l: i32, t: i32) -> RECT { r(l + 10, t + 10, l + 44, t + 44) }
 pub(super) fn tile_more_rect(l: i32, t: i32) -> RECT { r(l + 66, t + 8, l + 96, t + 38) }
 pub(super) fn tile_vpn_quit_rect(l: i32, t: i32) -> RECT { r(l + 44, t + 12, l + 66, t + 34) }
-
-/// The grid place of a visible tile.
-pub(super) fn place_of(id: u8) -> usize {
-    visible_tiles().iter().position(|&x| x == id).unwrap_or(0)
-}
 
 /// The tile as it lies in the grid, scaled; `None` when hidden on this PC.
 pub(super) fn tile_rect(id: u8) -> Option<RECT> {
@@ -138,15 +102,12 @@ pub(super) fn more_rect(id: u8) -> Option<(RECT, Act)> {
     let a = more(id)?;
     let p = visible_tiles().iter().position(|&x| x == id)?;
     let (l, t) = slot(p);
-    if !crate::mac() {
-        return Some((tile_more_rect(l, t), a));
-    }
-    (p < 4).then(|| (r(l + Q_WIDE.0 - 36, t + 15, l + Q_WIDE.0 - 6, t + 45), a))
+    Some((tile_more_rect(l, t), a))
 }
 
 /// The VPN tile's cross, while Mullvad is left running with the VPN off.
 pub(super) fn vpn_quit_rect(id: u8) -> Option<(RECT, Act)> {
-    let (l, t) = tile_at(id).filter(|_| id == 9 && !crate::mac() && crate::quick::vpn_left_open())?;
+    let (l, t) = tile_at(id).filter(|_| id == 9 && crate::quick::vpn_left_open())?;
     Some((tile_vpn_quit_rect(l, t), Act::VpnQuit))
 }
 
@@ -175,27 +136,18 @@ pub(super) fn moved(mut o: [u8; TILES as usize], tile: u8, onto: u8) -> [u8; TIL
     o
 }
 
-thread_local! {
-    static ORDER_OXID: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
 pub(super) fn order() -> [u8; TILES as usize] {
-    let oxid = crate::mac();
-    if ORDER_OXID.get() == Some(oxid) {
-        if let Some(o) = ORDER.get() {
-            return o;
-        }
+    if let Some(o) = ORDER.get() {
+        return o;
     }
     let saved = std::fs::read_to_string(order_file()).unwrap_or_default();
-    let o = if oxid { order_from(&saved, Q_ORDER) } else { parse_order(&saved) };
+    let o = parse_order(&saved);
     ORDER.set(Some(o));
-    ORDER_OXID.set(Some(oxid));
     o
 }
 
 pub(super) fn set_order(o: [u8; TILES as usize]) {
     ORDER.set(Some(o));
-    ORDER_OXID.set(Some(crate::mac()));
     let f = order_file();
     let _ = f.parent().map(std::fs::create_dir_all);
     let _ = std::fs::write(f, o.map(|i| i.to_string()).join(" "));
@@ -203,13 +155,7 @@ pub(super) fn set_order(o: [u8; TILES as usize]) {
 
 /// Top left of grid place `p`, in unscaled pixels.
 pub(super) fn slot(p: usize) -> (i32, i32) {
-    if !crate::mac() {
-        (16 + TILE_DX * (p % 3) as i32, 16 + TILE_DY * (p / 3) as i32)
-    } else if p < 4 {
-        (QM + (Q_WIDE.0 + 8) * (p % 2) as i32, QM + (Q_WIDE.1 + 8) * (p / 2) as i32)
-    } else {
-        (QM + Q_ROUND.0 * ((p as i32 - 4) % 5), Q_ROUND_Y + Q_ROUND.1 * ((p as i32 - 4) / 5))
-    }
+    (16 + TILE_DX * (p % 3) as i32, 16 + TILE_DY * (p / 3) as i32)
 }
 
 /// Top left of a visible tile, in unscaled pixels; `None` when hidden on this PC.
@@ -281,10 +227,6 @@ pub(super) unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
 
 /// The player card: under the sliders, above the footer.
 pub(super) fn media_card(w: i32) -> RECT {
-    if crate::mac() {
-        let t = sl_top() + 44 * sliders() + Q_OUT + 6;
-        return r(QM, t, w - QM, t + 60);
-    }
     let t = sl_top() + 44 * sliders() + OUTPUT_H + 12;
     r(16, t, w - 16, t + MEDIA_H - 8)
 }

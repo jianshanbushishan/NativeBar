@@ -148,7 +148,7 @@ mod tests {
         let names = WindowsLooks::parse(&format!("light={day}\ndark={night}\n"));
         let pair = find_pair(&names, &[]).unwrap();
         assert!(pair[0].style == Style::Win11Light && pair[1].style == Style::Win11Dark);
-        let saved = Theme { name: "night".into(), style: Style::Road, colors: [42; 8], opacity: 74 };
+        let saved = Theme { name: "night".into(), style: Style::Dock, colors: [42; 8], opacity: 74 };
         let mixed = WindowsLooks { dark: saved.name.clone(), ..names };
         let pair = find_pair(&mixed, &[saved]).unwrap();
         assert_eq!(pair[1].opacity, 74);
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn switches_between_named_looks_and_requires_both_to_exist() {
         let themes = [
-            Theme { name: "Day = ivory".into(), style: Style::Road, colors: [1; 8], opacity: 100 },
+            Theme { name: "Day = ivory".into(), style: Style::Win11Light, colors: [1; 8], opacity: 100 },
             Theme { name: "Night = ink".into(), style: Style::Dock, colors: [2; 8], opacity: 85 },
         ];
         let names = WindowsLooks::parse("light=Day = ivory\r\ndark=Night = ink\r\n");

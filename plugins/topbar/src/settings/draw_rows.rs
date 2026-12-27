@@ -228,7 +228,7 @@ unsafe fn paint_menu_list(dc: HDC, rc: RECT, cl: i32, crt: i32, ml_i: usize, f_m
             cx += cw + gap;
         }
         // the check of Lock the taskbar, where the menu draws its own
-        if matches!(item, crate::barmenu::Item::Lock) && crate::arrange::locked() {
+        if matches!(item, crate::barmenu::Item::Lock) && crate::locked() {
             let d = sc(4);
             fill(dc, RECT { left: chip_x0 - sc(8) - 2 * d, top: cy - d, right: chip_x0 - sc(8), bottom: cy + d }, p.accent, 2 * d);
         }

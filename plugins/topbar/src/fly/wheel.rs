@@ -73,37 +73,12 @@ fn apply_scroll_y(cur: i32, px: i32, max_y: i32) -> i32 {
 }
 
 /// Handles `WM_MOUSEWHEEL` for `Kind::Start`: smooth proportional pixel scrolling on the app list,
-/// and accumulated 120-unit discrete steps on macOS Launchpad rows and open Pinned Group cards.
+/// and accumulated 120-unit discrete steps on open Pinned Group cards.
 pub(super) unsafe fn wheel_start(hw: HWND, delta: i16) {
     if delta == 0 {
         return;
     }
-    if crate::start_mac() {
-        let steps = start_wheel_steps(delta);
-        if steps == 0 {
-            return;
-        }
-        let st = (if grid() { GRID_COLS } else { 2 }).saturating_mul(steps.unsigned_abs() as usize);
-        let cur = SCROLL.get();
-        let next = if steps > 0 { cur.saturating_sub(st) } else { cur.saturating_add(st).min(scroll_max()) };
-        if next != cur {
-            SCROLL.set(next);
-            InvalidateRect(hw, null(), 0);
-        }
-    } else if crate::start_win7() && !(OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty())) {
-        let px = start_wheel_px(delta);
-        if px == 0 {
-            return;
-        }
-        let max_y = win7_max_scroll();
-        let cur = SCROLL_Y.get();
-        let next = apply_scroll_y(cur, px, max_y);
-        if next != cur {
-            SCROLL_Y.set(next);
-            clear_tile_glide();
-            InvalidateRect(hw, null(), 0);
-        }
-    } else if OPEN_PIN_GROUP.get().is_some() {
+    if OPEN_PIN_GROUP.get().is_some() {
         let steps = start_wheel_steps(delta);
         let mut changed = false;
         for _ in 0..steps.unsigned_abs().min(32) {

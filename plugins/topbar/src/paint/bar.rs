@@ -6,7 +6,6 @@ use super::surface::{bg_layer, frame_buffer, layer_matches};
 use super::vertical::paint_vert;
 
 pub(crate) unsafe fn paint(hwnd: HWND) {
-    let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
@@ -15,30 +14,17 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     if cr.right <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
     let alpha = bar_alpha();
     let per_pixel = alpha < 255;
-    let dib = style().glass() || per_pixel || crate::dim::enabled();
+    let dib = per_pixel || crate::dim::enabled();
     let previous = FRAME.get().bmp;
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() { EndPaint(hwnd, &ps); return; }
     // Keep the other pixels and the animation timers from the last full frame.
-    if previous == FRAME.get().bmp && !vert() && layer_matches(hwnd, style().glass() || per_pixel) && super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha) { EndPaint(hwnd, &ps); return; }
+    if previous == FRAME.get().bmp && !vert() && layer_matches(hwnd, per_pixel) && super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha) { EndPaint(hwnd, &ps); return; }
     BUSY.set(false); super::strip::note_frame(cr, alpha);
-    if style().glass() && !bits.is_null() {
-        std::slice::from_raw_parts_mut(bits, (cr.right * h) as usize).fill(0);
-    }
-    let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
-    let mut bg = Vec::new();
-    if style().glass() {
-        let _b = liquid::Span::new("  bar-base");
-        // the glass is made for where the bar stands, also while it slides in or out
-        liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
-        liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
-        liquid::home(None);
-    } else {
-        // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
-        BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
-        if per_pixel { bg = take_background(bits, cr.right, h); }
-    }
-    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
+    // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
+    BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+    let bg = if per_pixel { take_background(bits, cr.right, h) } else { Vec::new() };
+    let _pm = winrust_common::dwrite::premultiplied_scope(alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -49,16 +35,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
         break 'horiz;
     }
-    if mac_dock() {
-        {
-            let _c = liquid::Span::new("  bar-content");
-            mac::paint(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
-        }
-        let _w = liquid::Span::new("  bar-follow");
-        mac::follow_width(hwnd);
-        break 'horiz;
-    }
-    winrust_common::dwrite::begin_text_frame(dc, cr.right, h); // the dock and the vertical bar see to their own
+    winrust_common::dwrite::begin_text_frame(dc, cr.right, h); // the vertical bar sees to its own
     let l = layout(cr.right);
     let fg = GetForegroundWindow();
     let inset = bar_btn_inset();
@@ -70,7 +47,6 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let hot = if dragging.is_some() { -1 } else { HOT.get() };
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
     let rad = bar_btn_rad();
-    let win98 = style() == i18n::style::Style::Win98;
     let mark_gap = bar_mark_gap();
 
     paint_lead(dc, &l, hot, f_glyph, cell);
@@ -105,10 +81,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
                 fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
-            } else if labeled || win98 || (win7_aero() && !b.wins.is_empty()) {
-                // 98 buttons are always raised; 7 puts a glass tile under every running app
-                let base = if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) };
-                fill(dc, r, base, rad);
+            } else if labeled {
+                fill(dc, r, mix(pal().bg, pal().text, 0.05), rad);
             }
             if att {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
@@ -161,10 +135,6 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     // a hairline between the app buttons and the tray side
     fill(dc, RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) }, pal().line, 0);
 
-    if win98 { // the notification area is one sunken field
-        fill(dc, RECT { left: l.apps.0 - sc(2), top, right: l.clock.1, bottom: bot }, mix(pal().bg, 0, 0.06), rad);
-    }
-
     // tray apps
     let has_chevron = tray::chevron_shown();
     if has_chevron {
@@ -192,18 +162,17 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     });
 
     draw_widgets(dc, &l, top, bot);
-    argus::place_tray(l.sys.0, l.sys.1, top, bot); // the tray stand-in Argus measures its strip's place from
-    tray::note_notify_span(argus::tray_start(l.apps.0, l.sys.0), l.clock.1, cr.right, false);
+    tray::note_notify_span(l.apps.0, l.clock.1, cr.right, false);
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
     if lang_slot() > 0 {
         glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
     }
-    let (x, devs) = (tb.left + sc(lang_slot()), crate::devbat::list());
-    let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0 || !devs.is_empty();
+    let x = tb.left + sc(lang_slot());
+    let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0;
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if has_grp && (tg > 0.01 || pg > 0.0) { fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8)); }
     SelectObject(dc, f_bold);
     if lang_slot() > 0 { paint_language(dc, cell(tb.left, sc(lang_slot())), pal().text); }
@@ -219,7 +188,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let x = xv + sc(vol_slot());
-        let col = atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), icon_ink()));
+        let col = battery_color(pct, ac, SAVER.load(Relaxed), icon_ink());
         let (bw, bh) = (status_sc(SYS_BAT_W).min(sc(SYS_BAT_W)), status_sc(11).min(sc(11)));
         let by = mid - bh / 2;
         if !crate::status::themes::battery(dc, x + (bw + sc(3))/2, mid, bw + sc(1), col) {
@@ -231,44 +200,21 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         SelectObject(dc, f_txt);
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
-    // the connected devices' batteries (mouse, headset, controller) after the PC's own
-    let mut xd = xv + sc(vol_slot()) + if pct >= 0 { sc(SYS_BAT) } else { 0 };
-    for d in devs {
-        SelectObject(dc, f_stat);
-        text(dc, d.glyph, cell(xd, sc(22)), icon_ink(), DT_CENTER);
-        SelectObject(dc, f_txt);
-        text(dc, &format!("{}%", d.pct), cell(xd + sc(24), sc(SYS_DEV - 24)), if d.pct <= 15 { BAD } else { pal().text }, DT_LEFT);
-        xd += sc(SYS_DEV);
-    }
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     if l.clock.1 > l.clock.0 {
         let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-        glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal) && !fly::month_only(), cb, pal().bg, pal().hover, sc(8));
+        glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
         let (tm, dt) = clock_texts();
         SelectObject(dc, f_bold);
         text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: if dt.is_empty() { cb.bottom } else { mid + sc(1) } }, pal().text, DT_CENTER);
         SelectObject(dc, f_small);
         text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
-    // Windows 7: the show-desktop strip at the bar's right end — layout() reserves sc(showdesk_w()) right of the
-    // clock, and hit() sends a click there to SHOWDESK (#87's sliver, now wide enough to aim at)
-    if win7() && !vert() {
-        let sd = RECT { left: l.showdesk_x, top, right: cr.right, bottom: bot };
-        let t = hv(SHOWDESK, hot == SHOWDESK);
-        let p = pal();
-        if t > 0.01 {
-            fill(dc, sd, mix(mix(p.bg, p.text, 0.06), p.hover, t), 0);
-        }
-        let (hw, hx) = (sc(1).max(1), sd.left - sc(1).max(1));
-        fill(dc, RECT { left: hx, top, right: hx + hw, bottom: bot }, mix(p.bg, p.line, 0.6 + 0.4 * t), 0);
-    }
     winrust_common::dwrite::finish_text_frame();
     }
 
-    if style().glass() {
-        liquid::present(hwnd, dc, bits, cr.right, h);
-    } else if per_pixel {
+    if per_pixel {
         present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd)); BG_SNAP.set(bg);
     } else {
         present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd));

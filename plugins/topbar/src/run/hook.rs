@@ -1,7 +1,6 @@
 //! Low-level keyboard hook (`WH_KEYBOARD_LL`): lock keys, volume/touchpad, remote desktop, Alt+Tab, and lone Win key.
 
 use super::*;
-use super::desktops::lock_pressed;
 use super::hook_match::{
     InjectedAction, chord_needs_masked_release, held_after, match_touchpad_gesture, should_swallow_win_down,
     step_injected_gesture, volume_key,
@@ -17,43 +16,19 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
-        // the settings window waits for the new screenshot hotkey
-        if down0 && settings::record_key(k.vkCode) {
-            WIN_ALONE.store(false, Relaxed); // Win+something: letting Win go must not open Start
-            return 1;
-        }
         if k.vkCode == VK_F1 as u32 {
             let modified = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&v| GetAsyncKeyState(v as i32) < 0);
             if suppress_help(w == WM_KEYDOWN as usize, modified, HELP_ENABLED.load(Relaxed), BLOCK_F1.load(Relaxed)) {
                 return 1;
             }
         }
-        // Auto-repeat must not flash a second state. Each lock is independent.
-        if matches!(k.vkCode as u16, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL) {
-            static CAPS: AtomicBool = AtomicBool::new(false);
-            static NUM: AtomicBool = AtomicBool::new(false);
-            static SCROLL: AtomicBool = AtomicBool::new(false);
-            let held = match k.vkCode as u16 { VK_NUMLOCK => &NUM, VK_SCROLL => &SCROLL, _ => &CAPS };
-            if lock_pressed(held, down0) { island::keys(k.vkCode as usize); }
-        } else if down0 && [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().any(|&vk| k.vkCode == vk as u32) {
-            island::keys(0);
-        }
-        // without explorer nobody handles the volume keys, and Surface's power + volume-up arrives as an injected Win+PrtSc
-        // (the injected events are skipped below, so these two are taken before that check)
+        // without explorer nobody handles the volume keys (injected events are skipped below, so take them before that check)
         if !EXPLORER_UP.load(Relaxed) {
             // let through, a key nobody took comes back as a shell APPCOMMAND and still changes the volume (`handle_appcommand`)
             if let Some(v) = volume_key(k.vkCode, opt(Opt::NoVolKeys) != 0) {
                 if down0 {
                     crate::popups::request_vol_osd();
                     PostMessageW(BAR.load(Relaxed) as HWND, VOLKEY, v, 0);
-                }
-                return 1;
-            }
-            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && !crate::snip::external_capture_running() {
-                static PRINT: AtomicBool = AtomicBool::new(false);
-                if lock_pressed(&PRINT, down0) {
-                    let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
-                    PostMessageW(BAR.load(Relaxed) as HWND, SNIP, if alt { 3 } else { 1 }, k.vkCode as LPARAM);
                 }
                 return 1;
             }
@@ -114,39 +89,6 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
                 return r;
-            }
-            // The clipboard panel is WS_EX_NOACTIVATE: it never owns the focus, so its navigation keys and the letters of its search
-            // must be routed here instead of arriving as WM_KEYDOWN. Eat them so the window behind it
-            // (Start's search box, an input field) does not act on the same press.
-            if down0
-                && crate::hist::is_open()
-                && GetAsyncKeyState(VK_LWIN as i32) >= 0
-                && GetAsyncKeyState(VK_RWIN as i32) >= 0
-                && crate::hist::hook_key(k.vkCode as u16, k.scanCode as u16)
-            {
-                return 1;
-            }
-            if down0
-                && crate::emoji::is_open()
-                && GetAsyncKeyState(VK_LWIN as i32) >= 0
-                && GetAsyncKeyState(VK_RWIN as i32) >= 0
-                && WIN_DOWN.load(Relaxed) == 0
-            {
-                let lalt = GetAsyncKeyState(VK_LMENU as i32) < 0;
-                let ralt = GetAsyncKeyState(VK_RMENU as i32) < 0;
-                let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
-                let altgr = ctrl && ralt && !lalt;
-                let alt_only = (lalt || ralt || k.flags & LLKHF_ALTDOWN != 0) && !altgr;
-                let eff_ctrl = ctrl && !altgr;
-                if !alt_only && crate::emoji::wants_key(k.vkCode as u16, eff_ctrl) {
-                    let shift = GetAsyncKeyState(VK_SHIFT as i32) < 0;
-                    if crate::emoji::forward_key(k.vkCode as u16, k.scanCode as u16, eff_ctrl, shift, altgr) {
-                        SWALLOWED_KEYS.with_borrow_mut(|keys| {
-                            if !keys.contains(&k.vkCode) { keys.push(k.vkCode); }
-                        });
-                        return 1;
-                    }
-                }
             }
             if handle_shortcuts(k, down0) {
                 return 1;

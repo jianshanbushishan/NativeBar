@@ -45,12 +45,12 @@ unsafe fn font_id(f: HFONT) -> Option<FontId> {
     (got >= size_of::<LOGFONTW>() as i32).then_some((lf.lfHeight, lf.lfWeight, lf.lfItalic, lf.lfFaceName))
 }
 
-/// `clock_width_for(false)` at the scale in effect: the two-line clock in the bar's fonts, measured as that does it.
+/// `clock_width_for()` at the scale in effect: the two-line clock in the bar's fonts, measured as that does it.
 pub(super) fn clock_cell() -> i32 {
     unsafe {
         let [_, f_small, _, f_bold] = bar_fonts();
         let (Some(bold), Some(small)) = (font_id(f_bold), font_id(f_small)) else {
-            return clock_width_for(false); // a font that cannot be read: no key, measured as before
+            return clock_width_for(); // a font that cannot be read: no key, measured as before
         };
         let key = Key { scale: SCALE.get().to_bits(), fonts: [bold, small], texts: clock_texts() };
         WIDTH.with_borrow_mut(|c| {

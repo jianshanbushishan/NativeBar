@@ -12,17 +12,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const art = readFileSync(join(root, "scripts/icons/art.js"), "utf8").replace(/^module\.exports.*$/m, "");
 
 // [id in art.js, exe icon file, .rc file, resource id of the program's icon (0: exe icon only)]
-const tool = (id, n) => [id, `plugins/wintools/icons/${id}.ico`, "plugins/wintools/app.rc", n];
 const app = (id, dir, n = 1) => [id, `${dir}app.ico`, `${dir}app.rc`, n];
 const APPS = [
-  app("app", ""), app("explorer", "plugins/rust-explorer/"), app("settings", "plugins/rust-settings/"),
-  app("topbar", "plugins/topbar/"), app("wiztree", "plugins/wiztree/"), app("photoview", "plugins/photoview/"),
-  app("rtaskmgr", "plugins/rtaskmgr-win32/"), app("rust-search", "plugins/rust-search/"),
-  tool("notepad", 1), tool("calc", 2), tool("regedit", 3), tool("events", 4), tool("devices", 5), tool("disks", 6),
-  tool("player", 7), tool("notify", 8),
-  app("reshell", "ReShell/", 0), app("debloat", "plugins/debloat/", 0),
-  app("purge", "plugins/purge/", 0), app("rs-du", "plugins/rs-du/", 0), app("rs-shell", "plugins/rs-shell/", 0),
-  ["oxid-settings", "plugins/oxid-settings/oxid.ico", "plugins/oxid-settings/app.rc", 0],
+  app("app", ""),
+  app("topbar", "plugins/topbar/"),
+  app("reshell", "ReShell/", 0),
 ];
 
 // The looks, in the order of common/src/icons.rs: the styles' palettes (common/src/style.rs). `own`: the style is
@@ -31,12 +25,6 @@ const P = (light, own, bg, line, hover, active, accent, text, dim) => ({ light, 
 const LOOKS = [
   P(false, true, "#161618", "#2E2E32", "#242428", "#2C2C31", "#0A84FF", "#F5F5F7", "#8E8E93"), // dark
   P(true, true, "#F3F3F3", "#C9C9C9", "#EAEAEA", "#D6D6D6", "#0067C0", "#1A1A1A", "#616161"), // light
-  P(false, false, "#080B09", "#1E3023", "#101C14", "#16261B", "#4ADE80", "#CCE8D4", "#62846C"), // terminal
-  P(false, false, "#101114", "#26282E", "#1B1D22", "#23252B", "#F5B652", "#E0E2E7", "#787D8A"), // tiling
-  P(true, false, "#F7F5F0", "#E2DCCF", "#EEE9DE", "#E8E1D2", "#B08634", "#1C1A16", "#7C7568"), // road
-  P(false, false, "#1A070D", "#481624", "#2E0D18", "#3C111F", "#E83454", "#FCEEF1", "#B27E8B"), // ruby
-  P(true, false, "#C0C0C0", "#808080", "#D4D0C8", "#A0A0A0", "#000080", "#000000", "#404040"), // win98
-  P(false, false, "#1F3A60", "#486C9A", "#3A5C8A", "#4A70A0", "#78BEFF", "#FFFFFF", "#B0C6E2"), // win7
 ];
 // the prototype's "light" theme: what the exe icons are drawn in
 const PAGE_LIGHT = P(true, true, "#EEF2F7", "#C2CDD9", "#E3EAF3", "#D4E0EE", "#0F62FE", "#141D29", "#506074");
@@ -106,8 +94,6 @@ jobs.forEach((j, i) => {
   const path = join(root, j.file);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, Buffer.concat([head, ...pngs]));
-  // Oxid's window and header logo is a picture of its own
-  if (j.id === "oxid-settings") writeFileSync(join(dirname(path), "oxid.png"), pngs.at(-1));
 });
 
 const MARK = "// window icons by style and variant (scripts/make-icons.mjs): id * 100 + variant * 10 + look";

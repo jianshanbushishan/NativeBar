@@ -78,7 +78,7 @@ pub(crate) unsafe fn pin_relaunch(r: &Relaunch) {
     let lnk = wide(&file.to_string_lossy());
     forget_unpinned(&pin_key(&lnk));
     let target = lnk_target(&lnk);
-    let pin = new_pin(lnk, &target, r.args.clone(), false);
+    let pin = new_pin(lnk, &target, r.args.clone());
     PINS.with_borrow_mut(|p| p.push(pin));
 }
 
@@ -148,7 +148,7 @@ mod tests {
             sl.GetIconLocation(&mut b, &mut index).unwrap();
             assert_eq!((expand_env(&wstr_of(&b)).to_lowercase(), index), (icon.to_lowercase(), 1));
             assert_eq!(pin_key(&lnk), (exe.to_lowercase(), args.to_lowercase()));
-            let pins = load_pin_files(vec![file.clone()], None, false);
+            let pins = load_pin_files(vec![file.clone()]);
             let p = &pins[0];
             assert_eq!((pins.len(), p.aumid.as_str(), &p.target, p.args.as_str()), (1, "netflix.webapp", &exe.to_lowercase(), args));
             DestroyIcon(p.icon);

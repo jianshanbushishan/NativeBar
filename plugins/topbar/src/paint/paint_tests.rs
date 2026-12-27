@@ -100,7 +100,7 @@ fn settled_row_requires_exact_positions_and_current_button_identities() {
     use crate::{Btn, DragButton, Pin};
     let pins = [Pin {
         lnk: vec![65, 0], target: String::new(), args: String::new(), aumid: String::new(),
-        icon: null_mut(), file_manager: false,
+        icon: null_mut(),
     }];
     let button = |pin, wins| Btn { pin, wins, icon: null_mut(), mon: 0, title: String::new() };
     let btns = [button(None, vec![]), button(Some(0), vec![]), button(None, vec![null_mut()])];
@@ -215,12 +215,12 @@ fn power_buttons_at_rest_keep_translucent_bar_background() {
 }
 
 #[test]
-fn widget_pills_respect_bar_opacity_and_glass() {
+fn widget_pills_respect_bar_opacity() {
     const CHILD: &str = "WINRUST_WIDGET_OPACITY_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let profile = std::env::temp_dir().join(format!("winrust-widget-opacity-{}", std::process::id()));
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "paint::paint_tests::widget_pills_respect_bar_opacity_and_glass", "--nocapture"])
+            .args(["--exact", "paint::paint_tests::widget_pills_respect_bar_opacity", "--nocapture"])
             .env(CHILD, "1").env("APPDATA", &profile).env_remove("WINRUST_STYLE").output().unwrap();
         let _ = std::fs::remove_dir_all(&profile);
         assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
@@ -231,7 +231,7 @@ fn widget_pills_respect_bar_opacity_and_glass() {
         use super::icons::fill;
         use super::surface::{back_buffer, background, composite_pixel};
         use crate::i18n::style::{OwnStyle, Style, set_own_style};
-        use crate::{GdiplusStartup, GdiplusStartupInput, Opt, RECT, liquid, opt_vals, pal, sc, widgets};
+        use crate::{GdiplusStartup, GdiplusStartupInput, Opt, RECT, opt_vals, pal, sc, widgets};
         use std::sync::atomic::Ordering::Relaxed;
         use windows_sys::Win32::Graphics::Gdi::{GdiFlush, SetBkMode, TRANSPARENT};
 
@@ -258,7 +258,7 @@ fn widget_pills_respect_bar_opacity_and_glass() {
         let mut bg = Vec::new();
         background(bits, w, h, &mut bg);
         let _pm = winrust_common::dwrite::premultiplied_scope(true);
-        widgets::paint_for(dc, 8, 4, 44, false, 128);
+        widgets::paint_for(dc, 8, 4, 44, 128);
         GdiFlush();
         let px = std::slice::from_raw_parts(bits, (w * h) as usize);
         let corner = (8 * w + 8 + sc(4) + 2) as usize;
@@ -273,24 +273,11 @@ fn widget_pills_respect_bar_opacity_and_glass() {
         fill(dc, cr, pal().bg, 0);
         let mut bg_opaque = Vec::new();
         background(bits, w, h, &mut bg_opaque);
-        widgets::paint_for(dc, 8, 4, 44, false, 255);
+        widgets::paint_for(dc, 8, 4, 44, 255);
         GdiFlush();
         let px_opaque = std::slice::from_raw_parts(bits, (w * h) as usize);
         let pill_inside = (12 * w + 8 + sc(4) + 3) as usize;
         assert_ne!(px_opaque[pill_inside], bg_opaque[pill_inside], "opaque bar widget should keep its pill backdrop");
-
-        // Oxid glass dock: soft translucent wash lets the underlying glass tint show through instead of a solid pill.
-        set_own_style(OwnStyle::Fixed(Style::Mac));
-        let glass_base = 0xFF20_60A0u32;
-        std::slice::from_raw_parts_mut(bits, (w * h) as usize).fill(glass_base);
-        let _frame = liquid::frame(dc, bits, w, h);
-        widgets::paint_for(dc, 8, 4, 44, true, 255);
-        GdiFlush();
-        let px_glass = std::slice::from_raw_parts(bits, (w * h) as usize);
-        let wash_px = px_glass[pill_inside];
-        assert_ne!(wash_px, glass_base, "glass widget should draw a soft wash");
-        let (r, g, b) = (wash_px >> 16 & 255, wash_px >> 8 & 255, wash_px & 255);
-        assert!(b > g + 20 && g > r + 20, "glass widget wash must preserve underlying glass tint, got 0x{wash_px:08X}");
 
         SelectObject(dc, old);
         DeleteObject(bmp);

@@ -57,7 +57,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
             if DRAG.get() != 0 {
                 let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
-                let changed = rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc));
+                let changed = rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(a, x, rc));
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
@@ -81,10 +81,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         }
         WM_LBUTTONDOWN => {
             let hit = act_at(k, x, y);
-            if k == Kind::Cal && hit.is_none() && quick_time::dismiss() {
-                InvalidateRect(hw, null(), 0);
-                return 0;
-            }
             if k == Kind::Start && start_letters_active() && !matches!(hit, Some((_, Act::JumpLetter(_)))) {
                 close_start_letters(); // a click beside the letter grid closes it
             }
@@ -98,11 +94,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 } else if a == Act::StartScroll {
                     start_bar::press(hw, y);
                 } else if let Act::PinItem(idx) = a {
-                    if crate::start_win7() {
-                        run_act(a, rc, x);
-                    } else {
-                        PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
-                    }
+                    PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
                 } else if let Act::PinGroupMember(member) = a {
                     commit_group_rename(hw);
                     if let Some(og) = OPEN_PIN_GROUP.get() {
@@ -123,7 +115,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
-                (Kind::Start, Some((_, Act::Fav(ai)))) => app_menu_of(hw, ai, x, y), // a tile has the menu of its app
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
                     let path = lock_pins().items.get(idx).and_then(|it| match it {
                         crate::start_pins::StartItem::App(p) => Some(p.clone()),
@@ -148,15 +139,15 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                         app_menu_path(hw, &path, x, y);
                     }
                 }
-                (Kind::Start, Some((_, Act::Power(1)))) if !crate::start_win7() => {
+                (Kind::Start, Some((_, Act::Power(1)))) => {
                     power_menu_at(hw, POINT { x, y }, |x| crate::sleep_menu(x));
                     return 0;
                 }
-                (Kind::Start, Some((_, Act::Power(2)))) if !crate::start_win7() => {
+                (Kind::Start, Some((_, Act::Power(2)))) => {
                     power_menu_at(hw, POINT { x, y }, |x| crate::restart_menu(x));
                     return 0;
                 }
-                (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff(_) | Act::Portal))) if PASS.with_borrow(|p| p.is_none()) => {
+                (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff(_)))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     open_ctx(i, x, y);
                 }
@@ -231,32 +222,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         }
         winrust_common::touch::WM_GESTURE if k == Kind::Start => {
             let step = crate::sc(28).max(1);
-            if crate::start_mac() {
-                if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, step) {
-                    if steps != 0 {
-                        let st = if grid() { GRID_COLS } else { 2 };
-                        let cur = SCROLL.get();
-                        let next = if steps < 0 {
-                            cur.saturating_sub(steps.unsigned_abs() as usize * st)
-                        } else {
-                            (cur + steps as usize * st).min(scroll_max())
-                        };
-                        SCROLL.set(next);
-                        InvalidateRect(hw, null(), 0);
-                    }
-                    return 0;
-                }
-            } else if crate::start_win7() && !(OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty())) {
-                if let Some(dy) = winrust_common::touch::vertical_pan_logical(hw, lp, crate::sc(96).max(96) as u32) {
-                    if dy != 0 {
-                        let max_y = win7_max_scroll();
-                        SCROLL_Y.set(SCROLL_Y.get().saturating_add(dy).clamp(0, max_y));
-                        clear_tile_glide();
-                        InvalidateRect(hw, null(), 0);
-                    }
-                    return 0;
-                }
-            } else if OPEN_PIN_GROUP.get().is_some() {
+            if OPEN_PIN_GROUP.get().is_some() {
                 if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, step) {
                     let mut changed = false;
                     for _ in 0..steps.unsigned_abs().min(32) {

@@ -9,12 +9,12 @@ mod floating_bar_tests {
     #[test]
     fn floating_bar_is_gated_by_autohide_and_bottom_edge() {
         assert!(super::floats(Style::Dock, Side::Bottom, false, false, false));
-        assert!(super::floats(Style::Mac, Side::Bottom, false, false, false));
+        assert!(!super::floats(Style::Win11Dark, Side::Bottom, false, false, false));
         assert!(!super::floats(Style::Dock, Side::Top, true, true, false));
         assert!(!super::floats(Style::Normal, Side::Bottom, false, true, false));
         assert!(!super::floats(Style::Normal, Side::Bottom, true, false, false));
         assert!(super::floats(Style::Normal, Side::Bottom, true, true, false));
-        assert!(super::floats(Style::Tiling, Side::Bottom, true, true, false));
+        assert!(super::floats(Style::Win11Light, Side::Bottom, true, true, false));
         assert!(!super::floats(Style::Normal, Side::Top, true, true, false));
         assert!(!super::floats(Style::Normal, Side::Left, true, true, false));
         assert!(!super::floats(Style::Normal, Side::Right, true, true, false));
@@ -24,7 +24,7 @@ mod floating_bar_tests {
     fn the_floating_dock_option_floats_over_full_screen_windows() {
         // the separate option floats the bar without auto-hide: windows keep the whole screen, the bar lies over them
         assert!(super::floats(Style::Normal, Side::Bottom, false, false, true));
-        assert!(super::floats(Style::Tiling, Side::Bottom, true, false, true));
+        assert!(super::floats(Style::Win11Light, Side::Bottom, true, false, true));
         // sides other than the bottom edge never float, with or without the option
         assert!(!super::floats(Style::Normal, Side::Top, false, false, true));
         assert!(!super::floats(Style::Normal, Side::Left, false, false, true));
@@ -458,15 +458,6 @@ mod bar_tests {
     }
 
     #[test]
-    fn magnet_picks_the_nearest_edge_within_reach() {
-        let r = windows_sys::Win32::Foundation::RECT { left: 105, top: 50, right: 505, bottom: 350 };
-        assert_eq!(super::magnet(r, &[100, 900], &[0, 1000], 14), (-5, 0)); // left edge to 100
-        assert_eq!(super::magnet(r, &[512, 100], &[], 14), (-5, 0)); // 105->100 (5) beats 505->512 (7)
-        assert_eq!(super::magnet(r, &[515], &[340], 14), (10, -10)); // right edge to 515, bottom to 340
-        assert_eq!(super::magnet(r, &[130, 0], &[80], 14), (0, 0)); // nothing close enough
-    }
-
-    #[test]
     fn a_far_off_appbar_edge_goes_back_to_the_screen_edge() {
         assert_eq!(super::sane_edge(48, 1080), 48); // another bar below ours: stack above it
         assert_eq!(super::sane_edge(540, 1080), 0); // half the screen (#106)
@@ -512,9 +503,6 @@ mod bar_tests {
     #[test]
     fn system_group_is_as_wide_as_it_draws() {
         use crate::*;
-        if mac_dock() {
-            return; // this PC runs the Oxid dock, which lays the group out by its symbols' ink (mac::status)
-        }
         set_opt(Opt::NoLang, 0);
         set_opt(Opt::NoNet, 0);
         BAT.set((-1, false)); // a desktop: no battery in the group

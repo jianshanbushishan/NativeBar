@@ -6,15 +6,10 @@ pub struct Media {
     pub artist: String,
     pub playing: bool,
     pub app_id: String,
-    /// Where the track is and how long it is, in ms (0 and 0: the player does not say). `pos` was true at `at`
-    /// (ms of wall clock, see wall_ms): a playing track has moved on since.
-    pub pos: i64,
-    pub len: i64,
-    pub at: u64,
 }
 
 /// Milliseconds since 1970: the clock the track's position is kept against.
-pub fn wall_ms() -> u64 {
+fn wall_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -122,7 +117,7 @@ pub(crate) fn read_media() {
             return None;
         }
         let app_id = s.SourceAppUserModelId().map(|a| a.to_string()).unwrap_or_default();
-        Some((Media { title: p.Title().map(|t| t.to_string()).unwrap_or_default(), artist: p.Artist().map(|t| t.to_string()).unwrap_or_default(), playing, app_id, pos, len, at }, s))
+        Some((Media { title: p.Title().map(|t| t.to_string()).unwrap_or_default(), artist: p.Artist().map(|t| t.to_string()).unwrap_or_default(), playing, app_id }, s))
     });
     let (media, session) = match m {
         Some((media, s)) => (Some(media), Some(s)),
@@ -176,24 +171,6 @@ pub fn media(cmd: u8) {
                 _ => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             };
             std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track
-        }
-        read_media();
-    });
-}
-
-/// Jumps to this part of the track (0 = its start, 1 = its end), if the player lets us.
-pub fn seek(part: f32) {
-    let len = {
-        let mut m = MEDIA.lock().unwrap();
-        let Some(m) = m.as_mut().filter(|m| m.len > 0) else { return };
-        (m.pos, m.at) = ((m.len as f32 * part) as i64, wall_ms()); // the line follows the click at once
-        m.len
-    };
-    crate::shared::spawn(move || {
-        if let Some(s) = session() {
-            let start = s.GetTimelineProperties().and_then(|t| t.StartTime()).map_or(0, |t| t.Duration);
-            let _ = s.TryChangePlaybackPositionAsync(start + (len as f64 * part as f64) as i64 * 10_000).and_then(|a| a.join());
-            std::thread::sleep(std::time::Duration::from_millis(300));
         }
         read_media();
     });

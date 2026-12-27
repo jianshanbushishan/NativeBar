@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}},
+    atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}},
     mpsc::SyncSender,
 };
 use windows::core::GUID;
@@ -21,18 +21,12 @@ const TOPBAR_EVENT_CTX: GUID = GUID::from_u128(0x6b94_d5f2_4e1a_4c8b_9a31_7d0e_3
 /// Moves on with every volume this thread read or set itself: an answer asked for before that is out of date.
 static TURN: AtomicU32 = AtomicU32::new(0);
 static HUB: Mutex<VolumeSync> = Mutex::new(VolumeSync::new());
-static CALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn post_volume_read() {
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() {
         unsafe { PostMessageW(bar, VOLUME_READ, 0, 0) };
     }
-}
-
-/// Whether `IAudioEndpointVolumeCallback` is currently registered on the default render endpoint.
-pub(crate) fn volume_callback_active() -> bool {
-    CALLBACK_ACTIVE.load(Relaxed)
 }
 
 pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
@@ -119,7 +113,6 @@ pub(crate) unsafe fn handle_volume_read(hwnd: HWND) {
     if popups::tip_is_osd() {
         popups::repaint_tip();
     }
-    island::volume_changed();
 }
 
 pub(crate) unsafe fn set_volume(v: i32) {

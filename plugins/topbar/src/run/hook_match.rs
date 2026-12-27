@@ -87,7 +87,7 @@ fn ctrl_esc_opens_start_and_its_neighbours_stay_windows_own() {
         assert!(!ctrl_esc_start(&table, mods, ESC));
     }
     assert!(!ctrl_esc_start(&table, sc::MOD_CONTROL, VK_TAB as u32));
-    table[Action::BarClip as usize] = sc::Shortcut::new(sc::MOD_CONTROL, ESC);
+    table[Action::BarHdr as usize] = sc::Shortcut::new(sc::MOD_CONTROL, ESC);
     assert!(!ctrl_esc_start(&table, sc::MOD_CONTROL, ESC));
 }
 
@@ -105,39 +105,9 @@ pub(super) fn match_shell_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32
     .find_map(|(act, hook)| table[act as usize].matches(cur, vk).then_some(hook))
 }
 
-/// Default Win+E belongs to WinRust only while its file manager replaces Explorer. Otherwise leave the key
-/// to Windows or to another file manager's integration (e.g. Arke, #1070); a user's own remap is still ours.
-pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool, has_file_manager: bool) -> bool {
-    act != ShellHook::Files || !files_default || has_file_manager
-}
-
-pub(super) fn match_window_mgmt_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explorer_up: bool) -> Option<(u32, usize, isize)> {
-    use i18n::shortcuts::Action;
-    for (act, msg, wp, lp) in [
-        (Action::BarSnapLeft, WIN_ARROW, 0, 0),
-        (Action::BarSnapRight, WIN_ARROW, 1, 0),
-        (Action::BarSnapUp, WIN_ARROW, 2, 0),
-        (Action::BarSnapDown, WIN_ARROW, 3, 0),
-        (Action::BarMoveLeftMonitor, WIN_ARROW, 0, 1),
-        (Action::BarMoveRightMonitor, WIN_ARROW, 1, 1),
-        (Action::BarMinimizeAll, WIN_MIN, 0, 0),
-        (Action::BarRestoreAll, WIN_MIN, 1, 0),
-        (Action::BarMinimizeOthers, WIN_MIN, 2, 0),
-    ] {
-        let configured = table[act as usize];
-        if (!explorer_up || configured != act.default()) && configured.matches(cur, vk) {
-            return Some((msg, wp, lp));
-        }
-    }
-    None
-}
-
-pub(super) fn matches_win_q_fallback(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {
-    use i18n::shortcuts::{self as sc, Action};
-    vk == 0x51
-        && cur == sc::MOD_WIN
-        && table[Action::SearchWinS as usize] == Action::SearchWinS.default()
-        && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(sc::MOD_WIN, 0x51))
+/// Default Win+E stays with Windows (or another file manager); a user's own remap is still ours.
+pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool) -> bool {
+    act != ShellHook::Files || !files_default
 }
 
 /// The app button (`WIN_NUM`'s wParam) that Win and a digit alone stand for; None leaves the key to other programs.
@@ -149,23 +119,6 @@ pub(super) fn win_digit(mods: u32, vk: u32, disabled: bool) -> Option<usize> {
 pub(super) fn volume_key(vk: u32, disabled: bool) -> Option<usize> {
     if disabled { return None; }
     [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().position(|&v| v as u32 == vk)
-}
-
-pub(super) fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explorer_up: bool, disabled: bool) -> bool {
-    if disabled {
-        return false;
-    }
-    use i18n::shortcuts::{self as sc, Action};
-    let configured = table[Action::BarEmoji as usize];
-    let is_default = configured == Action::BarEmoji.default();
-    if (!explorer_up || !is_default) && configured.matches(cur, vk) {
-        return true;
-    }
-    !explorer_up
-        && is_default
-        && cur == sc::MOD_WIN
-        && vk == VK_OEM_1 as u32
-        && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(sc::MOD_WIN, VK_OEM_1 as u32))
 }
 
 pub(super) fn matches_bar_toggle(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {

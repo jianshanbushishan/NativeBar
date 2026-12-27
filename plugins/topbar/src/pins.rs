@@ -55,10 +55,10 @@ pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str,
 /// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app,
 /// else, when the user asked for it (`Opt::JoinCopies`), one of another copy of the same program.
 pub(super) fn pin_for_other_exe(p: &[Pin], exe: &str, id: &str) -> Option<usize> {
-    let find = |of: &dyn Fn(&Pin) -> bool| (0..p.len()).find(|&i| !p[i].file_manager && of(&p[i]));
+    let find = |of: &dyn Fn(&Pin) -> bool| (0..p.len()).find(|&i| of(&p[i]));
     find(&|p| pin_of_other_exe(&p.target, &p.args, &p.aumid, exe, id)).or_else(|| {
         // two different app ids are two apps, whatever their files say
-        let copy = |p: &Pin| (id.is_empty() || p.aumid.is_empty()) && pin_of_a_copy(&p.target, exe, |f| unsafe { crate::mac::app_name(f) });
+        let copy = |p: &Pin| (id.is_empty() || p.aumid.is_empty()) && pin_of_a_copy(&p.target, exe, |f| unsafe { exe_names(f).into_iter().next().unwrap_or_default() });
         if opt(Opt::JoinCopies) != 0 { find(&copy) } else { None }
     })
 }
@@ -80,22 +80,6 @@ pub(super) fn pin_dir() -> PathBuf {
     appdata_file(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
 }
 
-pub(super) fn set_manager_unpinned(unpin: bool) -> bool {
-    list_manager(&unpinned_file(), unpin)
-}
-
-/// Puts the file manager on the unpinned list or takes it off. False when nothing was written: it is so already, or the
-/// list cannot be read (writing it would forget every other unpinned app).
-fn list_manager(file: &std::path::Path, unpin: bool) -> bool {
-    let Ok(text) = winrust_common::style::read_or_missing(file) else { return false };
-    if text.lines().any(|l| l == file_manager::UNPINNED) == unpin {
-        return false;
-    }
-    let mut text: String = text.lines().filter(|l| *l != file_manager::UNPINNED).map(|l| format!("{l}\n")).collect();
-    if unpin { text.push_str(file_manager::UNPINNED); text.push('\n'); }
-    file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(file, text).is_ok()
-}
-
 /// Adds an app to the unpinned list, unless the list cannot be read: writing it would forget every other unpinned app.
 fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
     let Ok(mut t) = winrust_common::style::read_or_missing(file) else { return };
@@ -106,12 +90,6 @@ fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
 
 pub(super) unsafe fn unpin(i: usize) {
     let Some(p) = PINS.with_borrow_mut(|p| (i < p.len()).then(|| p.remove(i))) else { return };
-    if p.file_manager {
-        // Leave the original shortcuts usable in Windows and if replacement is disabled.
-        if set_manager_unpinned(true) { DestroyIcon(p.icon); }
-        else { PINS.with_borrow_mut(|pins| pins.insert(i, p)); }
-        return;
-    }
     let n = p.lnk.iter().position(|&c| c == 0).unwrap_or(p.lnk.len());
     // remembered, or the next start would bring it back from the Windows taskbar's list
     let key = pin_key(&p.lnk);
@@ -139,10 +117,10 @@ pub(super) unsafe fn lnk_args(lnk: &[u16]) -> String {
 }
 
 /// The pin of a shortcut just put in the pin folder, with the app id it carries, as `load_pin_files` reads it at the next start.
-unsafe fn new_pin(lnk: Vec<u16>, exe: &str, args: String, file_manager: bool) -> Pin {
+unsafe fn new_pin(lnk: Vec<u16>, exe: &str, args: String) -> Pin {
     let aumid = lnk_aumid(&lnk).to_lowercase();
     let icon = lnk_icon(&lnk, exe);
-    Pin { lnk, target: exe.to_string(), args, aumid, icon, file_manager }
+    Pin { lnk, target: exe.to_string(), args, aumid, icon }
 }
 
 /// A free name: two pins of one exe with different arguments (two browser profiles) must not overwrite each other.
@@ -162,21 +140,10 @@ fn forget_unpinned(key: &(String, String)) {
 /// A dropped .lnk is copied as it is, so its arguments (browser profile) and icon stay. Already pinned (same target and
 /// arguments) = nothing.
 pub(super) unsafe fn pin_exe(path: &str, args: &str) {
-    let mut is_lnk = path.to_lowercase().ends_with(".lnk");
+    let is_lnk = path.to_lowercase().ends_with(".lnk");
     // targets are compared with exe_of(), which is lower-case
-    let mut exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
+    let exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
     let args = if is_lnk { lnk_args(&wide(path)) } else { args.to_string() };
-    let manager = file_manager::replacement().filter(|rx| {
-        let lnk = is_lnk.then(|| wide(path));
-        let aumid = lnk.as_deref().map_or_else(String::new, |lnk| lnk_aumid(lnk));
-        file_manager::is_alias(lnk.as_deref(), &exe, &args, &aumid, rx)
-    });
-    if let Some(rx) = &manager {
-        if set_manager_unpinned(false) { load_pins(); }
-        if PINS.with_borrow(|p| p.iter().any(|p| p.file_manager)) { return; }
-        exe = rx.to_string_lossy().to_lowercase();
-        is_lnk = false;
-    }
     let exe = exe.as_str();
     if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args == args)) {
         return;
@@ -200,7 +167,7 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
     };
     if ok.is_some() {
         forget_unpinned(&(exe.to_string(), args.to_lowercase()));
-        let pin = new_pin(lnk, exe, args, manager.is_some());
+        let pin = new_pin(lnk, exe, args);
         PINS.with_borrow_mut(|p| p.push(pin));
     }
 }
@@ -227,20 +194,20 @@ pub(super) unsafe fn dropped_files(hd: HDROP) -> Vec<String> {
         .collect()
 }
 
-/// The program the app button `h` stands for and the arguments its shortcut passes, and whether it is the file manager's:
+/// The program the app button `h` stands for and the arguments its shortcut passes:
 /// a pin's target, or the exe of the button's window. None for anything that is not an app button.
-fn button_app(h: i32) -> Option<(String, String, bool)> {
+fn button_app(h: i32) -> Option<(String, String)> {
     if h < 1 {
         return None;
     }
     let (pin, window) = BTNS.with_borrow(|b| b.get(h as usize).map(|btn| (btn.pin, btn.wins.first().copied())))?;
     if let Some(i) = pin {
-        let (lnk, args, manager) = PINS.with_borrow(|p| p.get(i).map(|p| (p.lnk.clone(), p.args.clone(), p.file_manager)))?;
+        let (lnk, args) = PINS.with_borrow(|p| p.get(i).map(|p| (p.lnk.clone(), p.args.clone())))?;
         // Never launch the icon provider of a namespace shortcut. Release both borrows before calling COM.
-        let exe = if manager { String::new() } else { unsafe { file_manager::link_path(&lnk) }.unwrap_or_default() };
-        return Some((exe, args, manager));
+        let exe = unsafe { activate::direct_link_path(&lnk) }.unwrap_or_default();
+        return Some((exe, args));
     }
-    window.map(|w| (unsafe { exe_of(w) }, String::new(), false))
+    window.map(|w| (unsafe { exe_of(w) }, String::new()))
 }
 
 /// `files` dropped on the button `h` of the bar `hwnd` (that bar's hit test): Start adds them to Start, an app's button has
@@ -260,10 +227,10 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
             1 => tf!("Добавлено в «Пуск»: {}", "Added to Start: {}", ar: "أُضيف إلى قائمة ابدأ: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", fr: "Ajouté à Démarrer : {}", de: "Zu Start hinzugefügt: {}", tr: "Başlat'a eklendi: {}", pl: "Dodano do menu Start: {}", name(added[0])),
             n => tf!("Добавлено в «Пуск» элементов: {n}", "Added {n} items to Start", ar: "أُضيفت {n} عناصر إلى قائمة ابدأ", zh: "已将 {n} 项添加到开始菜单", es: "Se agregaron {n} elementos a Inicio", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}", fr: "{n} éléments ajoutés à Démarrer", de: "{n} Elemente zu Start hinzugefügt", tr: "Başlat'a {n} öğe eklendi", pl: "Elementy dodane do menu Start: {n}"),
         });
-    } else if let Some((exe, args, manager)) = button_app(h) {
+    } else if let Some((exe, args)) = button_app(h) {
         // the app that starts from here must be allowed to come to the front, the bar never holds the foreground
         AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
-        match dropopen::plan(&exe, manager) {
+        match dropopen::plan(&exe, false) {
             dropopen::Plan::Open => {
                 winrust_common::launch::open_files_with(&exe, &args, &files);
             }
@@ -301,7 +268,7 @@ mod tests {
                     ps.Commit().unwrap();
                 }
                 sl.cast::<IPersistFile>().unwrap().Save(PCWSTR(lnk.as_ptr()), true).unwrap();
-                let pin = new_pin(lnk, &exe, String::new(), false);
+                let pin = new_pin(lnk, &exe, String::new());
                 DestroyIcon(pin.icon);
                 assert_eq!(pin.aumid, id.to_lowercase(), "{name}");
             }
@@ -316,13 +283,11 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         let app = (r"c:\apps\a.exe".to_string(), String::new());
         list_unpinned(&f, &app);
-        assert!(list_manager(&f, true), "a missing list is made, a readable one is added to");
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), format!("{}\n{}\n", key_line(&app), file_manager::UNPINNED));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), format!("{}\n", key_line(&app)));
 
         let other = b"\xff\xfec\0:\0"; // UTF-16
         std::fs::write(&f, other).unwrap();
         list_unpinned(&f, &app);
-        assert!(!list_manager(&f, true) && !list_manager(&f, false));
         assert_eq!(std::fs::read(&f).unwrap(), other);
         std::fs::remove_file(&f).unwrap();
     }

@@ -179,27 +179,21 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
     let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
     if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
     if msg.lParam & (1 << 30) != 0 { return true; }
-    // outside the macOS layout plain Enter starts the keyboard selection, which counts the pins first, whatever is hovered
-    let pins = if crate::start_win7() { win7_rows().0 } else if crate::start_mac() { 0 } else { visible_pin_count(QUERY.with_borrow(|q| q.is_empty())) };
-    let covered = !crate::start_mac() && (OPEN_PIN_GROUP.get().is_some() || (crate::start_win7() && POWER_MENU.get()) || asks_power());
-    let target = if crate::start_mac() { enter_target(FH.get()) } else { Act::App(SEL.get()) };
-    let index = match target {
-        Act::Fav(ai) => Some(ai),
-        Act::App(i) => match start_row(i, pins, covered) {
-            Some(StartRow::Pin(i)) => {
-                let pin = lock_pins().items.get(i).cloned();
-                if let Some(crate::start_pins::StartItem::App(path)) = pin {
-                    // the same check as the pin's right click menu: the pin list is a file the user can write
-                    if let Some(admin) = menus::safe_admin_target(&path).and_then(|(w, s)| Launcher::for_app(w, &s)) {
-                        admin.launch();
-                    }
+    let pins = visible_pin_count(QUERY.with_borrow(|q| q.is_empty()));
+    let covered = OPEN_PIN_GROUP.get().is_some() || asks_power();
+    let index = match start_row(SEL.get(), pins, covered) {
+        Some(StartRow::Pin(i)) => {
+            let pin = lock_pins().items.get(i).cloned();
+            if let Some(crate::start_pins::StartItem::App(path)) = pin {
+                // the same check as the pin's right click menu: the pin list is a file the user can write
+                if let Some(admin) = menus::safe_admin_target(&path).and_then(|(w, s)| Launcher::for_app(w, &s)) {
+                    admin.launch();
                 }
-                return true;
             }
-            Some(StartRow::App(i)) => filtered().get(i).copied(),
-            None => None,
-        },
-        _ => None,
+            return true;
+        }
+        Some(StartRow::App(i)) => filtered().get(i).copied(),
+        None => None,
     };
     let Some(app) = index.and_then(|i| APPS.lock().unwrap().get(i).cloned()) else { return true };
     if let Some(admin) = Launcher::for_app(app.path, &app.path_str) {

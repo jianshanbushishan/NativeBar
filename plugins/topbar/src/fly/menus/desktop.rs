@@ -1,6 +1,6 @@
 //! Match Explorer's desktop menu without changing the style of other flyouts.
 use super::*;
-use winrust_common::{barmenu::Item, style::{ALL, MAC_LIGHT, OwnStyle, PALS, Pal}};
+use winrust_common::{barmenu::Item, style::{ALL, OwnStyle, PALS, Pal}};
 
 thread_local! { pub(super) static LOOK: Cell<Option<Look>> = const { Cell::new(None) }; }
 
@@ -19,9 +19,6 @@ fn glyph(item: Option<Item>) -> &'static str {
     use Item::*;
     match item {
         None => "\u{E7A7}",
-        Some(Cascade) => "\u{E8A7}",
-        Some(Stacked) => "\u{E8FD}",
-        Some(SideBySide) => "\u{E89F}",
         Some(ShowDesktop) => "\u{E7F4}",
         Some(TaskMgr) => "\u{E9D9}",
         Some(Lock) => "\u{E72E}",
@@ -29,11 +26,8 @@ fn glyph(item: Option<Item>) -> &'static str {
         Some(QuickSettings) => "\u{E9E9}",
         Some(WinSettings) => "\u{E713}",
         Some(Personalization) => "\u{E771}",
-        Some(DiskCleaner) => "\u{EDA2}",
         Some(Hardware) => "\u{E88E}",
         Some(Opacity) => "\u{E790}",
-        Some(Oxid) => "\u{E7F8}",
-        Some(Purge) => "\u{E74D}",
         Some(CloseBar) => "\u{E711}",
     }
 }
@@ -55,8 +49,7 @@ impl Look {
                     _ => Style::Win11Dark,
                 };
                 let i = ALL.iter().position(|&s| s == selected).unwrap_or(0);
-                let light = selected == Style::Mac && winrust_common::style::mac_light();
-                (selected, if light { MAC_LIGHT } else { PALS[i] })
+                (selected, PALS[i])
             }
         };
         let mut glyphs = [""; crate::barmenu::CATALOG.len() + 1];
@@ -72,9 +65,6 @@ impl Look {
         let dc = canvas.dc;
         let p = self.colors;
         let face = if self.style == style() || winrust_common::style::custom_ui_font().is_some() { ui_face() }
-            else if self.style.mono() { "Consolas" }
-            else if self.style == Style::Win98 { "Tahoma" }
-            else if self.style == Style::Mac { winrust_common::style::mac_face() }
             else { winrust_common::style::sans_face() };
         let label = canvas.font(face, sc(14), 400);
         let symbol = canvas.font(winrust_common::style::icon_face(), sc(15), 400);

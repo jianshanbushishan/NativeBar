@@ -62,7 +62,7 @@ pub(in crate::fly) fn glide(pos: f64, to: f64, dt: f64) -> f64 {
 
 /// The week the month's grid begins with: Monday first, counted from the one of 1970-01-01.
 pub(in crate::fly) fn top_week((y, m): (i32, i32)) -> i32 {
-    (crate::lunar::days_from_civil(y, m as u32, 1) + 3).div_euclid(7)
+    (calendar::days_from_civil(y, m as u32, 1) + 3).div_euclid(7)
 }
 
 /// The day number (days since 1970-01-01) of the Monday of `week`.
@@ -93,7 +93,7 @@ mod tests {
             let monday = week_day(top_week((y, m)));
             assert_eq!(day_date(monday + first), (y, m, 1));
             assert_eq!(day_date(monday + first + dim - 1), (y, m, dim));
-            assert_eq!(crate::lunar::days_from_civil(y, m as u32, dim as u32), monday + first + dim - 1);
+            assert_eq!(calendar::days_from_civil(y, m as u32, dim as u32), monday + first + dim - 1);
             let before = if m == 1 { 31 } else { cal_grid(y, m - 1).1 };
             assert_eq!(day_date(monday + first - 1).2, before); // the grey day left of the 1st
         }

@@ -4,7 +4,7 @@ use super::*;
 
 /// The clipboard's text if `c` is Ctrl+V. Read before the field is borrowed: the program that owns it may have to answer.
 unsafe fn pasted(hw: HWND, c: u32, max: usize) -> Option<String> {
-    (c == 22).then(|| crate::hist::get_text_capped(hw, max)).flatten()
+    (c == 22).then(|| crate::shared::get_clip_text_capped(hw, max)).flatten()
 }
 
 /// A character typed at the end of a field that has no caret: Backspace, Ctrl+Backspace (a word), Ctrl+V, or text.
@@ -72,17 +72,10 @@ fn an_emoji_is_typed_in_two_halves() {
 pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind) -> LRESULT {
     match msg {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            if k == Kind::Cal && quick_time::dismiss() {
-                OVER.set(None);
-            } else if k == Kind::Cal && cal_reminders_on() && REM_TEXT.with_borrow(|t| !t.is_empty()) {
-                REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
-                REM_PAST.set(false);
-            } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
+            if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
-            } else if k == Kind::Start && POWER_MENU.get() {
-                POWER_MENU.set(false); // Esc closes the power menu first
             } else if k == Kind::Start && asks_power() {
-                CONFIRM.set(-1); // ...then cancels the power question
+                CONFIRM.set(-1); // cancels the power question
                 OVER.set(None);
             } else if k == Kind::Start && start_letters_active() {
                 close_start_letters(); // Esc closes the letter grid without closing Start
@@ -124,7 +117,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 InvalidateRect(hw, null(), 0);
             }
         }
-        WM_KEYDOWN if k == Kind::Start && !crate::start_mac() && OPEN_PIN_GROUP.get().is_some() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
+        WM_KEYDOWN if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
             if move_pin_group_sel(wp) {
                 InvalidateRect(hw, null(), 0);
             }
@@ -140,28 +133,9 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             }
             InvalidateRect(hw, null(), 0);
         }
-        WM_KEYDOWN if !(k != Kind::Start || crate::start_mac() || start_letters_active() || crate::start_win7() && POWER_MENU.get())
+        WM_KEYDOWN if k == Kind::Start && !start_letters_active()
             && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
             if move_start_sel(size(Kind::Start).0, wp) {
-                InvalidateRect(hw, null(), 0);
-            }
-        }
-        WM_KEYDOWN if k == Kind::Start && crate::start_mac() && (wp == VK_DOWN as usize || wp == VK_UP as usize || grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize)) => {
-            // arrows move the row (the tile) Enter opens; the list scrolls to keep it in view
-            let n = filtered().len();
-            if n > 0 {
-                let st = if wp == VK_DOWN as usize || wp == VK_UP as usize { start_step() } else { 1 };
-                let down = wp == VK_DOWN as usize || wp == VK_RIGHT as usize;
-                let chosen = CHOSEN.get().then_some(SEL.get());
-                let s = if grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) {
-                    arrow_row(Some(SEL.get()), down, st, n)
-                } else {
-                    arrow_row(chosen, down, st, n)
-                };
-                CHOSEN.set(true);
-                SEL.set(s);
-                let row = s - s % start_step(); // the grid scrolls by whole rows
-                SCROLL.set(SCROLL.get().min(row).max((row + start_step()).saturating_sub(start_rows())));
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -171,20 +145,6 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             let Some(c) = typed_char(wp as u16) else { return 0 };
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
-            } else if k == Kind::Cal && cal_reminders_on() {
-                // typing in the calendar goes to the reminder field (the month alone has none)
-                quick_time::dismiss();
-                REM_PAST.set(false);
-                match c {
-                    13 => {
-                        rem_commit();
-                        refresh_calendar();
-                    }
-                    _ => {
-                        let clip = pasted(hw, c, 80);
-                        REM_TEXT.with_borrow_mut(|t| type_char(t, c, clip, 80));
-                    }
-                }
             } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
                 handle_group_rename_char(hw, c);
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {
@@ -216,30 +176,23 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    if crate::start_win7() && POWER_MENU.get() {
-                        POWER_MENU.set(false); // Enter closes the power menu, it does not launch a row behind it
-                    } else if asks_power() {
-                        CONFIRM.set(-1); // the same for the power question: nothing behind it starts, and nothing is switched off by accident
+                    if asks_power() {
+                        CONFIRM.set(-1); // nothing behind it starts, and nothing is switched off by accident
                         OVER.set(None);
                     } else if start_letters_active() {
                         close_start_letters(); // Enter closes the letter grid without launching an app behind it
-                    } else if !crate::start_mac() && OPEN_PIN_GROUP.get().is_some() {
+                    } else if OPEN_PIN_GROUP.get().is_some() {
                         if activate_pin_group_sel() {
                             return 0;
                         }
-                    } else if !crate::start_mac() {
-                        if activate_start_sel(size(Kind::Start).0) {
-                            return 0;
-                        }
-                    } else {
-                        run_act(enter_target(hw), zeroed(), 0);
+                    } else if activate_start_sel(size(Kind::Start).0) {
                         return 0;
                     }
                 } else if c == 22 {
                     // Ctrl+V: the search field is owner-drawn, so no EDIT control ever receives WM_PASTE
                     let mut clip = None;
                     for _ in 0..3 {
-                        clip = unsafe { crate::hist::get_text_capped(hw, 256) };
+                        clip = unsafe { crate::shared::get_clip_text_capped(hw, 256) };
                         if clip.is_some() { break }
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }

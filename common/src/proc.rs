@@ -175,9 +175,9 @@ fn is_folder_host_cmdline(c: &str) -> bool {
     split_exe(c).is_some_and(|(exe, rest)| is_explorer(exe) && !is_shell_args(rest))
 }
 
-/// Whether `path` is the real Windows `explorer.exe` under `%SystemRoot%`.
+/// Whether `path` is the real Windows `explorer.exe` under the Windows directory.
 fn is_windows_explorer_path(path: &str) -> bool {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let root = crate::launch::windows_dir();
     path.eq_ignore_ascii_case(&format!(r"{}\explorer.exe", root.trim_end_matches('\\')))
 }
 

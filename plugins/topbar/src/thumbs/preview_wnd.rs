@@ -36,16 +36,7 @@ unsafe fn show_preview_inner(btn: i32, cx: i32, pinned: bool, mut wins: Vec<HWND
     if wins.is_empty() || pv.is_null() || btn <= 0 {
         return false;
     }
-    let groups = snap_group::groups_for_windows(&wins);
-    let mut cards: Vec<PreviewCard> = Vec::with_capacity(groups.len() + wins.len());
-    for g in groups {
-        let focus = g.members.iter().map(|m| m.hwnd).find(|w| wins.contains(w)).unwrap_or(g.members[0].hwnd);
-        let members = g.members.into_iter().map(|m| (m.hwnd, m.rect)).collect();
-        cards.push(PreviewCard::Group { members, work: g.work, focus });
-    }
-    for w in wins {
-        cards.push(PreviewCard::Window(w));
-    }
+    let cards: Vec<PreviewCard> = wins.into_iter().map(PreviewCard::Window).collect();
     let hold = if pinned {
         if mouse_down() { PreviewHold::WaitingRelease } else { PreviewHold::Pinned(GetForegroundWindow() as isize) }
     } else {

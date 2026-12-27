@@ -16,7 +16,6 @@ pub(crate) unsafe fn win_meta(w: HWND) -> (String, HICON) {
     META.with_borrow_mut(|m| {
         if m.len() > 512 {
             m.clear(); // closed windows never leave on their own
-            mac::forget_icons();
         }
         m.insert(w as usize, (pid, now, v.0.clone(), v.1));
     });
@@ -47,12 +46,12 @@ pub(crate) fn refresh() {
 /// The buttons: on window events (win_event) and every few seconds as a safety net.
 pub(crate) fn refresh_windows() {
     refresh_buttons();
-    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w); mac::fit_app(w) }));
+    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w) }));
 }
 
 /// Whether this 1 s status tick should poll the volume worker (always at startup, every 3 s while visible/active).
-pub(crate) fn should_poll_volume(tick: u32, hidden: bool, fly_open: bool, island_alert: bool) -> bool {
-    tick == 0 || ((!hidden || fly_open || island_alert) && tick.is_multiple_of(3))
+pub(crate) fn should_poll_volume(tick: u32, hidden: bool, fly_open: bool) -> bool {
+    tick == 0 || ((!hidden || fly_open) && tick.is_multiple_of(3))
 }
 
 /// Whether this 1 s status tick should poll Wi-Fi/network state (always at startup, every 6 s while visible/active).
@@ -107,17 +106,10 @@ pub(crate) unsafe fn refresh_battery(poll_overlay: bool) {
 pub(crate) fn refresh_status() {
     let n = TICK.get();
     TICK.set(n + 1);
-    if !quiet::on() {
-        rem::check(); // a reminder that fell due pops up; with "Do not disturb" on it waits
-    }
-    devbat::start();
     unsafe {
-        shelf::update(); // the notch's clock and apps
-        second::notches();
-        shelf::retop();
         refresh_battery(should_poll_power_overlay(n, true, false));
         let fly_open = fly::any_open();
-        if should_poll_volume(n, opt(Opt::NoSound) != 0, fly_open, island::alerting()) {
+        if should_poll_volume(n, opt(Opt::NoSound) != 0, fly_open) {
             poll_volume();
         }
         let up = !find_other("Shell_TrayWnd").is_null();
@@ -135,8 +127,8 @@ pub(crate) fn refresh_status() {
         }
         if n % 4 == 1 {
             let pop = !up && opt(Opt::NoToasts) == 0; // Explorer shows the pop-ups itself when it is there (#223)
-            if pop || mac_dock() && i18n::style::glass_cfg().bell {
-                notif::poll(pop); // the dock's bell counts the list either way
+            if pop {
+                notif::poll(pop);
             }
         }
         lowbat::check(up);
@@ -145,7 +137,6 @@ pub(crate) fn refresh_status() {
             announce();
         }
         if should_poll_wifi(n, opt(Opt::NoNet) != 0, fly_open) { read_wifi() } else { show_wifi() }
-        refresh_discord();
     }
     unsafe {
         // icons of apps that died without NIM_DELETE
@@ -163,7 +154,6 @@ pub(crate) fn refresh_status() {
         if gone {
             fly_refresh(); // the open overflow flyout kept drawing the dead icon until the pointer moved over it (#737)
         }
-        soda_music::poll(); // place the player before syncing the fallback tray inset
         sync_host(); // kept in front of explorer's Shell_TrayWnd, over the bar
     }
     if n % 15 == 7 {
@@ -290,15 +280,14 @@ mod tests {
 
     #[test]
     fn status_polling_gates_respect_hidden_widgets_and_cadence() {
-        // Volume: tick 0 seeds state; hidden widgets skip idle polls unless a flyout or island alert is active.
-        assert!(should_poll_volume(0, true, false, false));
-        assert!(!should_poll_volume(3, true, false, false));
-        assert!(should_poll_volume(3, true, true, false));
-        assert!(should_poll_volume(3, true, false, true));
-        assert!(should_poll_volume(3, false, false, false));
-        assert!(!should_poll_volume(1, false, false, false));
-        assert!(!should_poll_volume(2, false, false, false));
-        assert!(should_poll_volume(6, false, false, false));
+        // Volume: tick 0 seeds state; hidden widgets skip idle polls unless a flyout is active.
+        assert!(should_poll_volume(0, true, false));
+        assert!(!should_poll_volume(3, true, false));
+        assert!(should_poll_volume(3, true, true));
+        assert!(should_poll_volume(3, false, false));
+        assert!(!should_poll_volume(1, false, false));
+        assert!(!should_poll_volume(2, false, false));
+        assert!(should_poll_volume(6, false, false));
 
         // Wi-Fi: tick 0 seeds state; polls every 6 s when visible or flyout open, skipped when hidden & idle.
         assert!(should_poll_wifi(0, true, false));

@@ -139,7 +139,6 @@ pub(super) fn tray_icon_bounds(client: RECT, side: &Side, slot: usize, size: i32
 pub(crate) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
     bars().into_iter().filter_map(|(window, _)| {
         if IsWindowVisible(window) == 0 { return None; }
-        if crate::mac_dock() { return dock::tray_rect(window, index).map(|r| (window, r)); }
         at_monitor(window, || {
             let (side, shown) = right(window); // a hidden tray shows no icon: no rectangle to light up or click
             let slot = shown.iter().position(|&i| i == index)?;
@@ -234,7 +233,7 @@ pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i
         return Vec::new();
     }
     let gap = sc(BTN_GAP);
-    if vert() || (!crate::uncombine() && !crate::win7()) {
+    if vert() || !crate::uncombine() {
         return row_slots(width, list.len(), gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
@@ -274,9 +273,6 @@ pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], li
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, SEARCH, a button index (0 = Start) or NONE.
 /// `pos` is client x on horizontal bars and client y on vertical bars.
 pub(super) unsafe fn hit(w: HWND, pos: i32) -> i32 {
-    if crate::mac_dock() {
-        return dock::hit(w, pos);
-    }
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
     let axis = if vert() { r.bottom } else { r.right };

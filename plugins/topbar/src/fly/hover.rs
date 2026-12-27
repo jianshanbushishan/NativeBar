@@ -18,8 +18,7 @@ fn rows_only(old: Option<Act>, new: Option<Act>) -> bool {
 
 /// The pointer went from `old` to `new`: repaints what that changes.
 pub(super) unsafe fn hover_changed(hw: HWND, k: Kind, old: Option<Act>, new: Option<Act>) {
-    // glass is presented as a whole, and Win7's Start draws itself
-    if k != Kind::Start || style().glass() || crate::start_win7() || WHOLE.get() || !rows_only(old, new) {
+    if k != Kind::Start || WHOLE.get() || !rows_only(old, new) {
         InvalidateRect(hw, null(), 0);
         return;
     }
@@ -74,7 +73,6 @@ mod tests {
         assert!(rows_only(Some(Act::LetterHeader(2)), Some(Act::App(1))));
         assert!(rows_only(Some(Act::JumpLetter(0)), Some(Act::JumpLetter(5))));
         assert!(!rows_only(Some(Act::App(1)), Some(Act::Power(3)))); // the hint beside the buttons changes too
-        assert!(!rows_only(Some(Act::Store), None));
         assert!(!rows_only(Some(Act::App(1)), Some(Act::PinGroupBackdrop)));
     }
 

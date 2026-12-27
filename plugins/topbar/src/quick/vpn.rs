@@ -4,7 +4,7 @@ pub(super) static VPN: AtomicI8 = AtomicI8::new(-2);
 pub(super) static VPN_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn program_files(rel: &str) -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join(rel);
+    let p = std::path::PathBuf::from(winrust_common::launch::program_files_dir()).join(rel);
     p.is_file().then_some(p)
 }
 
@@ -77,7 +77,7 @@ pub fn quit_vpn() {
 }
 
 fn system32(exe: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(exe)
+    std::path::PathBuf::from(winrust_common::launch::system_program(exe))
 }
 
 /// Runs a console program without a window and returns what it printed.
@@ -101,10 +101,10 @@ pub(super) fn mullvad_state(out: &str) -> i8 {
 
 /// The VPN connections set up in Windows: the [sections] of the user's and the machine's phone books.
 fn ras_entries() -> Vec<String> {
-    let books = [std::env::var_os("APPDATA"), std::env::var_os("ProgramData")];
+    let books = [std::env::var_os("APPDATA").map(std::path::PathBuf::from), Some(std::path::PathBuf::from(winrust_common::launch::program_data_dir()))];
     let mut out: Vec<String> = vec![];
     for b in books.into_iter().flatten() {
-        let p = std::path::PathBuf::from(b).join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
+        let p = b.join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
         for l in std::fs::read_to_string(p).unwrap_or_default().lines() {
             if let Some(n) = l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).filter(|n| !n.is_empty()) {
                 if !out.iter().any(|o| o == n) {
@@ -117,7 +117,7 @@ fn ras_entries() -> Vec<String> {
 }
 
 pub(super) fn rasdial() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join(r"System32\rasdial.exe")
+    system32("rasdial.exe")
 }
 
 /// The names of Windows' VPN connections that are up. Asked of rasapi32, not read from `rasdial`'s text: that comes in

@@ -98,7 +98,7 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        let (up, down) = if mac() { (85.0, 150.0) } else { (130.0, 180.0) };
+        let (up, down) = (130.0, 180.0);
         e.0 = if e.0 < target { (e.0 + dt / up).min(target) } else { (e.0 - dt / down).max(target) };
         e.0
     });
@@ -112,7 +112,7 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
 pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     // The notification area is a single selection. Never retain a trail across cells.
     let tray = (TAPP..TAPP + 100).contains(&key);
-    let to = if tray || matches!(key, LANG | CLOCK | BELL) { crate::tray::hover::color() } else { to };
+    let to = if tray || matches!(key, LANG | CLOCK) { crate::tray::hover::color() } else { to };
     // a menu lights the row under the pointer at once, as Windows' menus do: a fade left a trail that looked like lag
     let menu = key >= 1_000_000 && fly::is_open(fly::Kind::Menu);
     let t = if tray || menu { on as u8 as f32 } else { hv(key, on) };
@@ -145,38 +145,15 @@ pub(super) unsafe fn press_t(key: i32) -> f32 {
 /// How far the bar sits below its place: it rises in at start and drops out of the way (and back) when a fullscreen
 /// window takes the screen.
 pub(super) fn bar_off() -> i32 {
-    // the dock decelerates into place and accelerates away (a pointer at the edge sees it move at once)
-    if leans() {
-        return 0; // it lies down where it stands
-    }
-    let p = BAR_P.get();
-    let e = if mac_dock() { 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p) } else { ease(p) };
+    let e = ease(BAR_P.get());
     ((1.0 - e) * (bar_h() + dock_gap()) as f32) as i32
 }
 
-/// The dock gets out of an app's way by lying down into its notch instead of sliding off the screen (the setting).
-/// A fullscreen game or video still makes it slide: nothing of it is to be left there.
-fn leans() -> bool { shelf::on() && !FULLSCREEN.load(Relaxed) }
-
-/// How far the dock lies down (0 it stands, 1 flat) when its way out or in is `p` done.
-pub(crate) fn lie(p: f32) -> f32 { (1.0 - p) * (1.0 - p) }
-
-/// 0 below `a`, 1 above `b`, smooth between.
-pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-thread_local! {
-    static SLID_ONCE: Cell<bool> = const { Cell::new(false) }; // the dock has slid in before (it has a frame to show)
-}
-
-fn slide_durations() -> (f32, f32) { slide_durations_for(winrust_common::motion::enabled(), slide_speed(), mac_dock()) }
+fn slide_durations() -> (f32, f32) { slide_durations_for(winrust_common::motion::enabled(), slide_speed(), false) }
 
 pub(super) fn bar_target() -> f32 {
-    // hides for a fullscreen game or video, and with "auto-hide" on while the pointer is away (never otherwise: not over the desktop,
-    // not in any style) — and the macOS dock while it lies over an app that fills the screen (fs_update sets DESK_HIDE for mac::covered)
-    if FULLSCREEN.load(Relaxed) || ((i18n::style::autohide() || mac_dock()) && DESK_HIDE.load(Relaxed)) { 0.0 } else { 1.0 }
+    // hides for a fullscreen game or video, and with "auto-hide" on while the pointer is away
+    if FULLSCREEN.load(Relaxed) || (i18n::style::autohide() && DESK_HIDE.load(Relaxed)) { 0.0 } else { 1.0 }
 }
 
 pub(super) fn bar_sliding() -> bool { BAR_SLIDE.get().is_some() }
@@ -199,7 +176,7 @@ unsafe fn set_hi_res_timer(on: bool) {
     type TimePeriod = unsafe extern "system" fn(u32) -> u32;
     static FNS: std::sync::OnceLock<(Option<TimePeriod>, Option<TimePeriod>)> = std::sync::OnceLock::new();
     let (begin, end) = *FNS.get_or_init(|| {
-        let dll = LoadLibraryW(wide("winmm.dll").as_ptr());
+        let dll = LoadLibraryExW(wide("winmm.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if dll.is_null() {
             return (None, None);
         }
@@ -255,10 +232,6 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
     }
     let p = slide.progress(now);
     BAR_P.set(p);
-    if mac_dock() {
-        // lying down or standing up, as far as it has come (before anything is painted: the first frame leans too)
-        liquid::tilt(hwnd, if leans() && winrust_common::motion::enabled() && slide_speed() != SlideSpeed::Off { lie(p) } else { 0.0 });
-    }
     let visible = IsWindowVisible(hwnd) != 0;
     let shown = p > 0.0 && !visible;
     if shown {
@@ -273,23 +246,11 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if raise { 0 } else { SWP_NOZORDER });
         slide.last_pos = Some((px, py));
     }
-    if shown && mac_dock() {
-        // It comes back over something else than it left: the glass looks at what is behind it now, while the dock can
-        // hardly be seen. Looked at once it stood, the glass went over to its new look for a second: a shimmer.
-        liquid::refresh(hwnd);
-        // the first time it has no frame to slide in with: drawn before it moves
-        RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | if SLID_ONCE.replace(true) { 0 } else { RDW_UPDATENOW });
-    }
-    shelf::update(); // the notch comes as the dock goes
-    if mac_dock() && (shown || p == target) {
-        mac::corner_place(hwnd); // the desktop corner comes and goes with the dock, not a second later
-    }
     if p == target {
         finish_bar_slide(hwnd);
         InvalidateRect(hwnd, null(), 0); // a bar first painted off screen got no WM_PAINT: per-pixel it would stay blank
         if p == 0.0 {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
-            mac::corner_hide();
         }
     } else {
         BAR_SLIDE.set(Some(slide));

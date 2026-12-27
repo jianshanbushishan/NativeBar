@@ -17,7 +17,6 @@ impl Drop for ReplaceGuard {
         if !h.is_null() {
             if REPLACING.get() == h { REPLACING.set(null_mut()); }
             unsafe {
-                crate::liquid::forget(h);
                 if IsWindow(h) != 0 { DestroyWindow(h); }
             }
         }
@@ -47,7 +46,6 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
     // Close any previous flyout immediately when another replaces it so two panels never overlap.
     close_now();
     DEACT.set((None, 0));
-    crate::liquid::note("open: start");
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
@@ -64,7 +62,6 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
-        POWER_MENU.set(false);
         close_start_letters();
         OVER.set(None);
         if k == Kind::Cal {
@@ -73,10 +70,6 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             cal_wheel::glide::rest(); // and the weeks stand: they glide only when the month is turned
         }
         SELDAY.set((0, 0, 0)); // each opening starts on today
-        REM_TEXT.set(String::new());
-        REM_EVERY.set(crate::rem::Every::Once);
-        quick_time::dismiss();
-        REM_PAST.set(false);
         match k {
             Kind::Wifi => {
                 // Until the first reply, do not offer an adapter/network from a previous opening.
@@ -106,10 +99,9 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             Kind::Cal => {
                 reset_notes();
                 if cal_notifs_on() { crate::notif::opened(); }
-                crate::days::refresh();
             }
             Kind::Start => {
-                pinned_load(); // the search card (rs-launcher) can add to this list from another process
+                pinned_load();
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
                 let empty = lock_apps().is_empty();
@@ -126,20 +118,15 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             }
             _ => {}
         }
-        crate::liquid::note("open: state read");
         let (sys_bx, sys_bw) = crate::bar_x_w();
         // screen y of the Start button on a side bar, at the bar's own scale
         let sys_start_y = if vert() && k == Kind::Start { crate::barmon::top() + crate::bar_layout(crate::BAR.load(Relaxed) as HWND).btn_pos(0) } else { 0 };
-        let quiet = PREVIEW.load(Relaxed) && crate::liquid::PICTURE.get().is_some(); // drawn into a picture, not shown
         let class = wide("topbar_fly");
-        // the macOS style: glass, so not layered (DWM blurs only behind plain windows), and no fade: it is there at once
-        let glass = fly_glass(k);
         // with Windows' animation effects off the flyout is there opaque at its place at once
-        let animate = !glass && winrust_common::motion::enabled();
+        let animate = winrust_common::motion::enabled();
         // Compute geometry and create the flyout in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI:
         // topbar is system-DPI-aware, so after a live display-scale change barmon::rect() is virtualized while
         // the flyout window itself runs in physical pixels at the new DPI.
-        let w7 = crate::start_win7() && k == Kind::Start;
         let hw = at_main_bar(|mon, sys_mon| {
             let [ml, mt, mr, mb] = mon;
             let (sw, sh) = (mr - ml, mb - mt);
@@ -156,8 +143,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 let br = map_coord(sys_bx + sys_bw, sys_mon[0], sys_mon[2], ml, mr);
                 let bw = (br - bx).max(1);
                 let menu_x = map_coord(MENU_X.get(), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
-                // Win7 Start hugs the screen's left edge; the other flyouts keep their 8 px air.
-                ml + flyout_x(k, w, sw, bx - ml, bw, opens_at_left(k), menu_x - ml, if w7 { 0 } else { sc(8) })
+                ml + flyout_x(k, w, sw, bx - ml, bw, opens_at_left(k), menu_x - ml, sc(8))
             };
             // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
             // showed on a side bar (#271)
@@ -169,21 +155,13 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             } else if vert() {
                 (mb - sc(8) - h).max(mt + sc(8))
             } else if at_top() {
-                mt + bh + if w7 { 0 } else { sc(8) }
+                mt + bh + sc(8)
             } else {
-                (bar_top_y - if w7 { 0 } else { sc(8) } - h).max(mt + sc(8))
+                (bar_top_y - sc(8) - h).max(mt + sc(8))
             };
-            let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if glass { 0 } else { WS_EX_LAYERED }, class.as_ptr(), null(), WS_POPUP, x, if animate { fy + sc(14) } else { fy }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, if animate { fy + sc(14) } else { fy }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             if hw.is_null() { return null_mut(); }
-            if quiet {
-                // nothing of it is on screen: the pointer and its wheel go to what is under it
-                SetWindowLongPtrW(hw, GWL_EXSTYLE, GetWindowLongPtrW(hw, GWL_EXSTYLE) | (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize);
-            }
-            if glass {
-                crate::mac_glass(hw); // also tells Windows not to round the window: the glass has its own corners
-            } else {
-                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { crate::paint::atmosphere::fade(1.0) }, LWA_ALPHA); // starts invisible, anim_step fades it in
-            }
+            SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // starts invisible, anim_step fades it in
             if k == Kind::Start {
                 // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
                 DragAcceptFiles(hw, 1);
@@ -200,11 +178,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             FIN_TOP.set(at_top());
             T0.set(now_ms());
             ICON_WAIT.set(false);
-            if !glass {
-                let d = menus::desktop::current(k).map_or_else(|| rr(16), |look| look.diameter(16));
-                let rgn = if w7 { start_region(w, h) } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d) };
-                SetWindowRgn(hw, rgn, 1);
-            }
+            let d = menus::desktop::current(k).map_or_else(|| rr(16), |look| look.diameter(16));
+            SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), 1);
             FH.set(hw);
             FLY.set(Some(k));
             FLY_HW.store(hw as isize, Release);
@@ -216,11 +191,9 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             hw
         });
         if hw.is_null() { return; }
-        crate::liquid::note("open: window made");
         ShowWindow(hw, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if FH.get() != hw || IsWindow(hw) == 0 { return; }
         if k == Kind::Cal { hover_calendar(hw); }
-        crate::liquid::note("open: shown");
         if let Some(job) = catalog {
             job.join().unwrap();
             if FH.get() != hw || IsWindow(hw) == 0 { return; }
@@ -228,22 +201,19 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             enqueue_missing_icons();
             T0.set(now_ms()); // start the fade with the complete list
         }
-        if k == Kind::Start || k == Kind::Tools || glass {
+        if k == Kind::Start {
             // The fade changes only opacity and position. Draw Start before it begins.
-            // Glass: a layered window gets no paint message for being shown, so every panel but Start stayed empty
-            // until its once-a-second refresh came round: up to a second of nothing after the click.
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
             if FH.get() != hw || IsWindow(hw) == 0 { return; }
         }
-        if activate && !quiet {
+        if activate {
             force_fg(hw);
         }
         drop(_old);
         if FH.get() != hw || IsWindow(hw) == 0 { return; }
-        if activate && !quiet && GetForegroundWindow() != hw {
+        if activate && GetForegroundWindow() != hw {
             unfocused_watch();
         }
-        crate::liquid::note("open: focused");
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
@@ -266,7 +236,7 @@ pub(crate) fn move_over_second_pill(bar: HWND, x: i32, top: bool) {
             // the bar is as wide as its monitor
             let (x, y) = (x.min(b.right - w - sc(8)).max(b.left + sc(8)), FIN.get().1);
             FIN.set((x, y));
-            settle(Kind::Start, x, y, w, h);
+            settle(x, y, w, h);
         });
     }
 }

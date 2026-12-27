@@ -17,21 +17,11 @@ LIMIT = 300
 # ADR-0001 exception: static or generated data tables.
 TABLES = {
     'common/src/tables.rs',
-    'plugins/topbar/src/emoji_data.rs',
-    'plugins/topbar/src/emoji_tw.rs',
 }
 
 # Files already over the ceiling when the check was added: the count they had then. They may shrink, not grow.
 # Remove an entry once the file is at or below LIMIT.
-GRANDFATHERED = {
-    'plugins/view-bar-spotify/src/app.rs': 302,
-    'plugins/view-bar-spotify/src/customize.rs': 455,
-    'plugins/view-bar-spotify/src/mirror.rs': 814,
-    'plugins/view-bar-spotify/src/scene.rs': 708,
-    'plugins/view-bar-spotify/src/widget.rs': 733,
-    'plugins/topbar/src/widgets.rs': 341,
-    'src/main.rs': 311,
-}
+GRANDFATHERED = {}
 
 MOD_OPEN = re.compile(r'\s*mod\s+\w+\s*\{')
 

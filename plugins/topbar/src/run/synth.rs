@@ -148,12 +148,6 @@ pub(crate) unsafe fn is_stock_start(w: HWND) -> bool {
     !w.is_null() && exe_of(w).to_lowercase().ends_with("\\startmenuexperiencehost.exe")
 }
 
-pub(crate) unsafe fn launcher_hwnd() -> HWND {
-    let mut h: HWND = null_mut();
-    EnumWindows(Some(find_launcher), &mut h as *mut _ as LPARAM);
-    h
-}
-
 pub(crate) unsafe fn allow_fg(w: HWND) {
     let mut pid = 0;
     GetWindowThreadProcessId(w, &mut pid);
@@ -184,8 +178,7 @@ pub(super) unsafe fn dispatch_touchpad_gesture(g: super::hook_match::TouchpadGes
     note_suppress(queue_mask(0));
     match g {
         super::hook_match::TouchpadGesture::Search => {
-            let h = launcher_hwnd();
-            if h.is_null() { PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0); } else { show_launcher(h, LAUNCHER_SEARCH); }
+            PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
         }
         super::hook_match::TouchpadGesture::ShowDesktop => { crate::shared::spawn(winrust_common::desktop::toggle_shortcut); }
         super::hook_match::TouchpadGesture::TaskView => { PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0); }

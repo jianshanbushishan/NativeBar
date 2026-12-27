@@ -59,17 +59,16 @@ unsafe fn own_ui_foreground() -> bool {
     if pid != std::process::id() {
         return false;
     }
-    // Bar Settings: the dimming stays visible while it is adjusted. A pinned snip can keep the focus for hours.
+    // Bar Settings: the dimming stays visible while it is adjusted.
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
-    !matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "WinRustBarSettings" | "WinRustSnipPin")
+    String::from_utf16_lossy(&cls[..n]) != "WinRustBarSettings"
 }
 
 unsafe fn global_reveal() -> bool {
     GetAsyncKeyState(VK_LWIN as i32) < 0
         || GetAsyncKeyState(VK_RWIN as i32) < 0
         || fly::any_open()
-        || hist::is_open()
         || SWITCHING.load(Relaxed)
         || is_visible(SWWND.get())
         || is_visible(TRAYFLY.get())
@@ -177,7 +176,7 @@ pub(crate) unsafe fn tick(main: HWND) {
             let br = [wr.left, wr.top, wr.right, wr.bottom];
             let empty = !got || br[2] <= br[0] || br[3] <= br[1];
             let hidden = base_hidden || empty;
-            let hover = !hidden && (rect_contains(br, pt.x, pt.y, 0) || (w == main && mac_dock() && shelf::under(pt)));
+            let hover = !hidden && rect_contains(br, pt.x, pt.y, 0);
             let menu_near = !hidden && menu_rects.iter().any(|&mr| rect_intersects(mr, br, 8));
             let near = !hidden && rect_contains(br, pt.x, pt.y, NEAR_PX);
             let out = map.entry(w as isize).or_default().step(now, hidden, reveal_all || hover || menu_near, cfg);

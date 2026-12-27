@@ -1,10 +1,8 @@
-// topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
-// drawn in the Windows 11 taskbar palette: Start, pinned apps and open windows in the center; tray apps, language, wifi,
+// topbar: replaces the Windows taskbar with a lightweight panel on the chosen screen edge:
+// Start, pinned apps and open windows in the center; tray apps, language, wifi,
 // volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall).
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
-// Heap profiling with dhat, gated behind the `dhat` feature so normal builds keep the system allocator.
-// Enables `bench_background_allocs` (see main_tests.rs); run it with `--features dhat`.
 #[cfg(feature = "dhat")]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -25,32 +23,19 @@ extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, icon_ink, on_accent, pal, rgb, style, ui_face};
 mod app_icon; // the app-icon size rule, pure so it can be tested on any host
-mod clip;
-mod rec; // screen recording into an MP4 file
 mod icon_contrast;
 mod system_theme;
-mod widgets; // the mods' widgets on the bar
-mod emoji;
-mod hist;
+mod widgets; // built-in CPU/RAM/GPU/network pills on the bar
 mod fly;
 mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
-mod file_manager;
-mod mac; // the macOS style's dock
-mod liquid; // its Liquid Glass, drawn by rust-glass
-mod fade; // the glass going over from one look to the next, pure
 mod quick;
 mod surface;
 mod tray;
 mod tray_icon; // the NIF_ICON rule, testable without Windows
 mod link; // the network icon's state: which connection is in use (pure, tested on the host)
 mod status;
-mod devbat; // the battery of connected mice, headsets and controllers
 mod run;
-mod snip; // which capture hotkey the bar owns (pure: host-tested)
-mod shotcfg; // screenshot settings and names (pure: host-tested)
-mod shotup; // litterbox upload (pure: host-tested)
-mod shot;
 mod lang;
 mod settings;
 mod shared; // the look files other programs may write
@@ -60,30 +45,18 @@ mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on 
 mod barmon; // which monitor hosts the main bar (topbar-bar-monitor.txt)
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testable on the host
-mod start_prefs; // live Start layout/grouping preferences shared with rust-settings
+mod start_prefs; // live Start layout/grouping preferences
 mod start_index; // locale-aware first-letter index and navigation arithmetic (pure, tested)
-mod loose; // which loose .exe files rust-search finds become Start rows: pure, testable on the host
 mod dropopen; // what a drop on an app's button does: pure, testable on the host
 mod notif; // notifications under the calendar
 mod lowbat; // the low battery notice without Explorer: once a level, the rule is pure
 mod quiet; // "Do not disturb"
-mod rem; // reminders of the calendar
-mod days; // days off, moved working days and day names of the calendar, from the user's file
-mod lunar; // Chinese lunar dates of the calendar, pure so they can be tested on the host
-mod week; // the week number of a date: pure, testable on the host
-mod shelf; // the notch a dock that got out of the way leaves at the bottom edge
-mod soda_music; // the floating taskbar player beside Search
-mod argus; // Argus's taskbar readings, hosted on the bar when its own taskbar is hidden
 mod barmenu; // the bar's right-click menu: which items it has, in what order
-mod arrange; // the Windows 10 arrangements of the menu: cascade, stacked, side by side, and their undo
-mod agent; // Claude Code's hooks, shown in the island
-mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
 mod thumbs;
 mod fit;
 mod preview_material;
 mod wmi;
 mod grouping; // which windows share one taskbar button
-mod discord; // Discord's unread count from its window title
 mod geometry;
 mod options;
 mod popups;
@@ -110,16 +83,7 @@ mod clock;
 mod appmenu;
 mod launch;
 mod snap;
-mod tiler; // automatic tiling while it is switched on
-mod snap_group;
-mod unsnap; // a snapped window gets its size back when pulled away
-mod snapview; // the drag-to-edge snap's rule and its preview while dragging
-mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry, pure (host-tested)
 mod jump; // the apps' own jump lists in the right-click menu
-mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
-mod ptp; // a precision touchpad's reports put together into frames in mm, pure (host-tested)
-mod swipes; // Windows' own swipe setting and the part the bar takes over, pure (host-tested)
-mod touchpad; // the touchpad swipes taken over from Explorer: its setting, Raw Input, acting on a swipe
 mod bar_state;
 mod layout_state;
 mod bar_click;
@@ -156,7 +120,7 @@ use layout_state::*;
 use bar_click::*;
 use bar_proc::*;
 pub(crate) use startup::{apply_main_scale, main_bar_scale};
-use {tray::*, link::*, status::*, run::*, shot::*, lang::*, settings::*};
+use {tray::*, link::*, status::*, run::*, lang::*, settings::*};
 use grouping::{group_key, is_host};
 use windows::{
     Win32::{
@@ -180,7 +144,7 @@ use windows_sys::Win32::{
     },
     NetworkManagement::WiFi::*,
     System::{
-        LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+        LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetLocalTime, GetSystemTime, GetTickCount64},
         Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
@@ -189,8 +153,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-
-/// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
+/// Right click on Start: the Win+X menu.
 /// Win+X: (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`.
 const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 17] = [
     ("Центр мобильности", "Mobility Center", "モビリティ センター", "Central de Mobilidade", "移动中心", "mblctr.exe"),
@@ -218,8 +181,7 @@ const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
     ("Перезагрузка", "Restart", "再起動", "Reiniciar", "重启", "!restart"),
     ("Завершение работы", "Shut down", "シャットダウン", "Desligar", "关机", "!shutdown"),
 ];
-/// The letters of each Win+X item in order, Windows' own (#321): Win+X, U, U shuts down; U, R restarts. The test below
-/// keeps them on their items: one item added on top once shifted them all, and U, U hibernated.
+/// The letters of each Win+X item in order, Windows' own (#321): Win+X, U, U shuts down; U, R restarts.
 const WINX_KEYS: [&str; 22] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "a", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
 
 fn main() {

@@ -48,11 +48,6 @@ unsafe fn track_pointer(h: HWND, x: i32, y: i32) {
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16 & 0xFFFF) as i16 as i32);
     match msg {
-        m if m == WM_APP + 86 => commit_key(h, wp as u32),
-        about::CHECKED => {
-            refresh_page();
-            InvalidateRect(h, null(), 0);
-        }
         WM_PAINT => paint(h),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
@@ -275,7 +270,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     }
     if !WIN.get().is_null() && (matches!(msg, WM_LBUTTONDOWN | WM_CHAR)
         || (msg == WM_KEYDOWN && matches!(wp as u16, VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT))
-        || msg == WM_APP + 86 || msg == i18n::style::msg() || msg == i18n::shortcuts::msg()) {
+        || msg == i18n::style::msg() || msg == i18n::shortcuts::msg()) {
         refresh_page();
     }
     0

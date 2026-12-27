@@ -4,19 +4,6 @@ use super::*;
 
 pub(super) const CAL_W: i32 = 330; // the calendar panel, which the month's layout is made for
 pub(super) const CAL_H: i32 = 340; // the month
-const MONTH_PCT: i32 = 115; // the island's month alone is a little larger than the bar's calendar
-
-/// A length of the month, logical px: larger in the island's month alone, as it is in the bar's calendar otherwise.
-pub(super) fn mz(v: i32) -> i32 {
-    if CAL_MINI.get() { v * MONTH_PCT / 100 } else { v }
-}
-
-/// r() for the month's layout (made for CAL_W), zoomed by mz().
-pub(super) fn rm(l: i32, t: i32, rr: i32, b: i32) -> RECT {
-    r(mz(l), mz(t), mz(rr), mz(b))
-}
-pub(super) const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
-pub(super) const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
 pub(super) const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
 
 /// Wi-Fi panel rows in logical px: (top, bottom) per network (the connected one is a taller card),
@@ -50,9 +37,9 @@ pub(super) const CTX_W: i32 = 196; // right-click menu width, logical px
 pub(super) const CTX_WIDE: i32 = 336; // ...of one that names adapters (#1572)
 pub(super) const CTX_ROW: i32 = 34;
 
-/// Start's foot shows the question that follows a power button instead of the buttons (the macOS style arms them instead).
+/// Start's foot shows the question that follows a power button instead of the buttons.
 pub(super) fn asks_power() -> bool {
-    CONFIRM.get() >= 0 && !crate::start_mac()
+    CONFIRM.get() >= 0
 }
 
 /// The buttons at the right end of Start's foot. Apart from `rects`, which locks the app list: the foot is drawn with that
@@ -68,20 +55,6 @@ pub(super) fn power_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
     let pw = power_order();
     let n = pw.len() as i32;
     pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))).collect()
-}
-
-/// Win7 Start's left-column rows: (pinned rows, total rows). Pins show only while nothing is typed.
-pub(super) fn win7_rows() -> (usize, usize) {
-    let q_empty = QUERY.with_borrow(|q| q.is_empty());
-    let pin_n = visible_pin_count(q_empty);
-    (pin_n, pin_n + filtered().len())
-}
-
-/// Largest Win7 Start scroll offset (logical px) for the current rows and the real panel height.
-pub(super) fn win7_max_scroll() -> i32 {
-    let (_, h) = size(Kind::Start);
-    let (_, total) = win7_rows();
-    win7::max_scroll(h, total)
 }
 
 
@@ -200,24 +173,20 @@ pub(super) unsafe fn place_at_bar(k: Kind, bar_hwnd: HWND, bar: RECT, top: bool)
     BAR_ROOM.set(mon.map_or(0, |m| crate::second::panel_room(m, br, sc(16), edge)));
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     // not `opens_at_left`: these bars keep Start with the other buttons when the main one has it alone in the corner
-    let start_left = crate::mac_dock() || i18n::style::align_left();
+    let start_left = i18n::style::align_left();
     let start_y = if k == Kind::Start && edge.is_vert() { crate::second::start_y(bar_hwnd) } else { None };
     let (x, y) = crate::second::panel_pos(k == Kind::Start, mon, br, w, h, start_left, start_y, sc(8), edge);
     FIN.set((x, y));
     FIN_TOP.set(top);
-    settle(k, x, y, w, h);
+    settle(x, y, w, h);
 }
 
 /// The open panel's window at its place (x, y) on another monitor, in that monitor's size.
-pub(super) unsafe fn settle(k: Kind, x: i32, y: i32, w: i32, h: i32) {
+pub(super) unsafe fn settle(x: i32, y: i32, w: i32, h: i32) {
     let hw = FH.get();
-    let glass = fly_glass(k); // no slide-in, and the glass has its own corners
-    let rise = if glass { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 }; // where the slide-in is now
+    let rise = ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32; // where the slide-in is now
     SetWindowPos(hw, null_mut(), x, y + rise, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if !glass {
-        let rgn = if k == Kind::Start && crate::start_win7() { start_region(w, h) } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)) };
-        SetWindowRgn(hw, rgn, 1);
-    }
+    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
     InvalidateRect(hw, null(), 0);
 }
 
@@ -238,7 +207,7 @@ unsafe fn place_menu(cx: i32, bar: RECT, top: bool) {
     let (x, y) = crate::second::menu_pos(cx, mon, [bar.left, bar.top, bar.right, bar.bottom], w, h, sc(8), crate::second::current_edge());
     FIN.set((x, y));
     FIN_TOP.set(top);
-    settle(Kind::Menu, x, y, w, h);
+    settle(x, y, w, h);
 }
 
 /// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
@@ -249,13 +218,9 @@ pub(super) unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     let (x, y) = FIN.get();
     let y = if FIN_TOP.get() { y } else { y + r.bottom - h };
     FIN.set((x, y));
-    // the glass does not rise as it fades in, and cuts its own corners (liquid.rs)
-    let glass = fly_glass(k);
-    let offset = if glass || !winrust_common::motion::enabled() { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 };
+    let offset = if !winrust_common::motion::enabled() { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 };
     SetWindowPos(hw, null_mut(), x, y + offset, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if !glass {
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
-    }
+    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
 }
 
 pub(super) unsafe fn begin_state_reads(hw: HWND, k: Kind) {
@@ -273,16 +238,16 @@ pub(super) unsafe fn begin_state_reads(hw: HWND, k: Kind) {
 }
 
 
-/// `flyout_x`'s `start_left` for the panel `k`: Start's button is at the bar's left end, as it always is on the Oxid dock.
-pub(super) fn opens_at_left(k: Kind) -> bool {
-    i18n::style::start_left() || i18n::style::align_left() || (k == Kind::Start && crate::mac_dock())
+/// `flyout_x`'s `start_left` for the panel `k`.
+pub(super) fn opens_at_left(_k: Kind) -> bool {
+    i18n::style::start_left() || i18n::style::align_left()
 }
 
 pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_left: bool, menu_x: i32, margin: i32) -> i32 {
     let hi = sw - w - margin;
     let raw = match k {
-        Kind::Start | Kind::Tools if start_left => bar_x,
-        Kind::Start | Kind::Tools => bar_x + (bar_w - w) / 2,
+        Kind::Start if start_left => bar_x,
+        Kind::Start => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
         Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };

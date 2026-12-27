@@ -33,16 +33,14 @@ impl StartLogoStyle {
 /// Concrete Start logo artwork to draw after applying theme fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedStartLogo {
-    Win7Orb,
     Win10,
     Win11,
 }
 
-pub(crate) fn resolve_start_logo(opt_val: u32, is_win7: bool) -> ResolvedStartLogo {
+pub(crate) fn resolve_start_logo(opt_val: u32) -> ResolvedStartLogo {
     match StartLogoStyle::from_opt(opt_val) {
-        StartLogoStyle::FollowTheme => if is_win7 { ResolvedStartLogo::Win7Orb } else { ResolvedStartLogo::Win11 },
         StartLogoStyle::Win10 => ResolvedStartLogo::Win10,
-        StartLogoStyle::Win11 => ResolvedStartLogo::Win11,
+        StartLogoStyle::FollowTheme | StartLogoStyle::Win11 => ResolvedStartLogo::Win11,
     }
 }
 
@@ -62,18 +60,12 @@ pub(crate) fn win11_metrics(slot: i32, nav_px: Option<i32>, scale: f32, hover: f
 }
 
 /// Computes the side length in pixels for the four perspective panes of the Windows 10 Start logo.
-pub(crate) fn win10_side(slot: i32, nav_px: Option<i32>, scale: f32, hover: f32, press: f32, in_orb: bool) -> f32 {
+pub(crate) fn win10_side(slot: i32, nav_px: Option<i32>, scale: f32, hover: f32, press: f32) -> f32 {
     let scale = scale.max(0.5);
     let margin = (scale as i32).max(1);
     let max_side = (slot - 2 * margin).max(1) as f32;
     let min_side = 6.0f32.min(max_side);
-    let base = if in_orb {
-        slot as f32 * 0.40
-    } else if let Some(px) = nav_px {
-        px as f32
-    } else {
-        slot as f32 * 0.48
-    };
+    let base = nav_px.map_or(slot as f32 * 0.48, |px| px as f32);
     (base * (1.0 + 0.08 * hover) * (1.0 - 0.10 * press)).clamp(min_side, max_side)
 }
 
@@ -83,18 +75,8 @@ pub(crate) fn navigation_px(r: RECT) -> Option<i32> {
 }
 
 pub(crate) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
-    match resolve_start_logo(opt(Opt::StartLogo), win7()) {
-        ResolvedStartLogo::Win7Orb => {
-            if win7_aero() {
-                // the round glass orb under the logo, brighter on hover
-                let d = (r.bottom - r.top).min(r.right - r.left) as f32 * 0.94;
-                let (x, y) = ((r.left + r.right) as f32 / 2.0 - d / 2.0, (r.top + r.bottom) as f32 / 2.0 - d / 2.0);
-                crate::mac::fill_round(dc, x, y, d, d, d / 2.0, mix(rgb(24, 92, 168), pal().accent, 0.5 * hover), 1.0);
-                crate::mac::fill_round(dc, x + d * 0.15, y + d * 0.05, d * 0.7, d * 0.42, d * 0.21, rgb(255, 255, 255), 0.25 + 0.15 * hover);
-            }
-            win10_logo(dc, r, hover, press, true);
-        }
-        ResolvedStartLogo::Win10 => win10_logo(dc, r, hover, press, false),
+    match resolve_start_logo(opt(Opt::StartLogo)) {
+        ResolvedStartLogo::Win10 => win10_logo(dc, r, hover, press),
         ResolvedStartLogo::Win11 => win11_logo(dc, r, hover, press),
     }
 }
@@ -116,12 +98,12 @@ unsafe fn win11_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
 
 /// The Windows 10 Start logo: four light panes in a gentle perspective (the right side a little taller), growing on
 /// hover and squeezing on click. Tinted to match the active theme's text and accent colours.
-unsafe fn win10_logo(dc: HDC, r: RECT, hover: f32, press: f32, in_orb: bool) {
+unsafe fn win10_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
     use windows_sys::Win32::Graphics::GdiPlus::{GdipFillPolygonI, Point};
     let p = pal();
     let slot = (r.right - r.left).min(r.bottom - r.top);
     let (cx, cy) = ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0);
-    let side = win10_side(slot, navigation_px(r), display_scale(), hover, press, in_orb);
+    let side = win10_side(slot, navigation_px(r), display_scale(), hover, press);
     let col = mix(icon_ink(), p.accent, (0.55 * hover).min(1.0));
     let (x0, x1) = (cx - side / 2.0, cx + side / 2.0);
     let (tl, bl) = (cy - side * 0.42, cy + side * 0.42);
@@ -176,15 +158,11 @@ mod tests {
 
     #[test]
     fn resolve_start_logo_dispatches_all_modes_and_out_of_range() {
-        assert_eq!(resolve_start_logo(0, true), ResolvedStartLogo::Win7Orb);
-        assert_eq!(resolve_start_logo(0, false), ResolvedStartLogo::Win11);
-        assert_eq!(resolve_start_logo(1, true), ResolvedStartLogo::Win10);
-        assert_eq!(resolve_start_logo(1, false), ResolvedStartLogo::Win10);
-        assert_eq!(resolve_start_logo(2, true), ResolvedStartLogo::Win11);
-        assert_eq!(resolve_start_logo(2, false), ResolvedStartLogo::Win11);
+        assert_eq!(resolve_start_logo(0), ResolvedStartLogo::Win11);
+        assert_eq!(resolve_start_logo(1), ResolvedStartLogo::Win10);
+        assert_eq!(resolve_start_logo(2), ResolvedStartLogo::Win11);
         for bad in [3, 99, u32::MAX] {
-            assert_eq!(resolve_start_logo(bad, true), ResolvedStartLogo::Win7Orb);
-            assert_eq!(resolve_start_logo(bad, false), ResolvedStartLogo::Win11);
+            assert_eq!(resolve_start_logo(bad), ResolvedStartLogo::Win11);
         }
     }
 
@@ -232,17 +210,15 @@ mod tests {
     }
 
     #[test]
-    fn win10_side_respects_orb_auto_fixed_and_narrow_bounds() {
-        // Win7 orb keeps original 0.40 proportion
-        assert!((win10_side(40, None, 1.0, 0.0, 0.0, true) - 16.0).abs() < 0.01);
+    fn win10_side_respects_auto_fixed_and_narrow_bounds() {
         // Standalone Auto scales cleanly and stays inside slot
-        let auto = win10_side(40, None, 1.0, 0.0, 0.0, false);
+        let auto = win10_side(40, None, 1.0, 0.0, 0.0);
         assert!((16.0..=24.0).contains(&auto), "auto={auto}");
         // Fixed navigation icon size overrides Auto when standalone
-        assert!((win10_side(40, Some(28), 1.0, 0.0, 0.0, false) - 28.0).abs() < 0.01);
+        assert!((win10_side(40, Some(28), 1.0, 0.0, 0.0) - 28.0).abs() < 0.01);
         // Narrow slots clamp within slot - 2*margin
         for slot in [8, 14, 20] {
-            let s = win10_side(slot, Some(32), 1.0, 1.0, 0.0, false);
+            let s = win10_side(slot, Some(32), 1.0, 1.0, 0.0);
             assert!(s <= (slot - 2) as f32 && s >= 1.0, "slot={slot} side={s}");
         }
     }

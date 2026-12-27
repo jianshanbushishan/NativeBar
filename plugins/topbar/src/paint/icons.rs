@@ -6,17 +6,12 @@ use super::*;
 /// through GDI+. Plain GDI for square boxes and when GDI+ is not available.
 pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     fill_flat(dc, r, c, rad);
-    winrust_common::style::finish(dc, r, c, rad);
 }
 
 unsafe fn fill_flat(dc: HDC, r: RECT, c: u32, rad: i32) {
     let rad = if style().square() { 0 } else { rad };
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    // on a frame of glass: straight into its pixels (`rad` is the corner's diameter)
-    if liquid::fill(dc, r.left as f32, r.top as f32, w, h, rad.max(0) as f32 / 2.0, c, 1.0) {
         return;
     }
     let mut g: *mut GpGraphics = null_mut();
@@ -98,7 +93,6 @@ pub(crate) unsafe fn bolt(dc: HDC, r: RECT) {
 }
 
 pub(crate) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
-    let c = atmosphere::signal(c);
     winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
@@ -179,8 +173,6 @@ pub(crate) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, 
     if !badge.is_null() {
         let d = (size * 3 / 5).max(1);
         DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
-    } else if let Some(n) = discord_for(wins) {
-        count_badge(dc, x, y, size, &discord::label(n));
     } else if attention {
         attention_dot(dc, x, y, size);
     }
@@ -251,21 +243,4 @@ pub(crate) unsafe fn app_pill(dc: HDC, r: RECT, along: i32, wins: &[HWND], col: 
         let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
         fill(dc, RECT { left: r.right + sc(2), right: r.right + sc(5), ..r }, col, sc(3));
     }
-}
-
-/// A red pill with a number over the icon's top right corner.
-unsafe fn count_badge(dc: HDC, x: i32, y: i32, size: i32, label: &str) {
-    let h = sc(14).max(9);
-    let w = (sc(7) * label.len() as i32 + sc(6)).max(h);
-    let l = x + size - w / 2 - sc(2);
-    let t = (y - h / 3).max(0);
-    fill(dc, RECT { left: l - 1, top: t - 1, right: l + w + 1, bottom: t + h + 1 }, pal().bg, h + 2);
-    fill(dc, RECT { left: l, top: t, right: l + w, bottom: t + h }, BAD, h);
-    let font = CreateFontW(-sc(10).max(7), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-    let prev = SelectObject(dc, font as HGDIOBJ);
-    let old = GetTextColor(dc);
-    text(dc, label, RECT { left: l, top: t, right: l + w, bottom: t + h }, 0xFF_FF_FF, DT_CENTER);
-    SetTextColor(dc, old);
-    SelectObject(dc, prev);
-    DeleteObject(font as HGDIOBJ);
 }

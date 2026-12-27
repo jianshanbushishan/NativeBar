@@ -68,7 +68,6 @@ pub(crate) fn set_chosen(dev: &str) {
     apply();
     unsafe {
         crate::apply_main_scale(crate::main_bar_scale());
-        crate::island::update();
     }
 }
 

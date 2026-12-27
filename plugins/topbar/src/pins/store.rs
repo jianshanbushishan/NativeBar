@@ -50,7 +50,7 @@ pub(crate) unsafe fn pin_store_app(id: &str) {
     }
     let lnk = wide(&file.to_string_lossy());
     forget_unpinned(&pin_key(&lnk));
-    let pin = new_pin(lnk, "", String::new(), false);
+    let pin = new_pin(lnk, "", String::new());
     PINS.with_borrow_mut(|p| p.push(pin));
 }
 
@@ -76,11 +76,11 @@ mod tests {
             write_link(id, &item, &file).unwrap();
             let lnk = wide(&file.to_string_lossy());
             assert_eq!(pin_key(&lnk), (format!("aumid:{id}"), String::new()));
-            let pins = load_pin_files(vec![file.clone()], None, false);
+            let pins = load_pin_files(vec![file.clone()]);
             assert_eq!((pins.len(), pins[0].aumid.as_str(), pins[0].target.as_str()), (1, id, ""));
             assert!(!pins[0].icon.is_null());
             DestroyIcon(pins[0].icon);
-            let now = new_pin(lnk, "", String::new(), false); // the pin made at once is the one a restart reads
+            let now = new_pin(lnk, "", String::new()); // the pin made at once is the one a restart reads
             assert_eq!((now.aumid.as_str(), now.icon.is_null()), (id, false));
             DestroyIcon(now.icon);
         }

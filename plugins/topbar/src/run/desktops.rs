@@ -128,7 +128,7 @@ fn run_dialog() {
         AllowSetForegroundWindow(u32::MAX);
         let hook = SetWindowsHookExW(WH_CBT, Some(run_cbt_hook), null_mut(), GetCurrentThreadId());
         RUN_CBT.set(hook);
-        let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
+        let sh = LoadLibraryExW(wide("shell32.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if !sh.is_null() {
             if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
                 type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);
@@ -146,17 +146,8 @@ fn run_dialog() {
     });
 }
 
-/// Win+R and the Start menu's "Run": rs-launcher's own Run mode when it runs (history, folder completion, the WinRust
-/// look), else the Windows box.
+/// Win+R and the Start menu's "Run": opens the Windows Run dialog.
 pub(crate) unsafe fn run_box() {
-    let h = launcher_hwnd();
-    if h.is_null() {
-        return run_dialog();
-    }
-    show_launcher(h, LAUNCHER_RUN);
-}
-
-pub(super) fn lock_pressed(held: &AtomicBool, down: bool) -> bool {
-    !held.swap(down, Relaxed) && down
+    run_dialog();
 }
 

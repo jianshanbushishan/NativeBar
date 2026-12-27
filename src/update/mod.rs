@@ -1,46 +1,75 @@
-//! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate watch` as SYSTEM every hour.
-//! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
-//! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
-//! only files that are already in Program Files get replaced.
-//!
-//! A running exe cannot be overwritten but can be renamed: the old one becomes `<name>.exe.old` (deleted on the next run)
-//! and the new one is used from the program's next start (sign-in, reboot, or when rs-shell restarts it).
+//! Offline installer helpers: current version, local payload staleness check, and swap-file cleanup.
 use crate::*;
-mod engine;
-mod manifest;
-mod schedule;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 mod swap;
 pub(crate) use swap::target_files;
-use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, combine_outcomes, available_version, needs_update, place_own};
-use i18n::install::{ARP_KEY as ARP, autoupdate_enabled, home, self_exe, version_file};
-use manifest::{marker_outdated, sha256_hex, ver};
 
-/// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
-const KEY: &str = include_str!("../../update-key.pub");
-pub(crate) const BASE: &str = i18n::install::RELEASE_BASE;
-const TASK: &str = "WinRust-update";
-const UPDATER_LNK: &str = "WinRust Updater";
+pub(crate) fn current() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
+}
 
-mod apply;
-mod locks;
-mod settings;
-mod release_targets;
-mod stage2;
-mod watch;
+/// The payload exes each updatable (non-cleanup) plugin installs, with the paths they live at.
+/// Used to tell whether an installed component differs from the copy this installer carries (the Update page).
+fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
+    match plugin {
+        "topbar" => vec![
+            ("topbar.exe", bar_dir().join("topbar.exe")),
+            ("reshell.exe", bar_dir().join("reshell.exe")),
+        ],
+        _ => vec![],
+    }
+}
 
-use apply::*;
-use locks::*;
-use settings::*;
-use release_targets::*;
-use stage2::*;
-use watch::*;
+fn embedded_hashes() -> &'static HashMap<&'static str, String> {
+    static CACHE: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
+    CACHE.get_or_init(|| PAYLOAD.iter().map(|(n, bytes)| (*n, i18n::install::sha256_hex(bytes))).collect())
+}
 
-pub(crate) use apply::{autoupdate, autoupdate_apply};
-pub(crate) use settings::{
-    manual_check, probe_latest, set_autoupdate, set_notify_only, sync_updater_presence,
-    tracked_version, updater_sync,
-};
-pub(crate) use release_targets::StaleCheck;
-pub(crate) use watch::{
-    NEWER, autoupdate_watch, current, internet_online, look_for_update, NOTIFY_SUPPRESSED,
-};
+/// Per-refresh staleness checker: compares installed exes against this installer's local payload (no network).
+pub(crate) struct StaleCheck {
+    disk_dir: Option<PathBuf>,
+    expected_cache: HashMap<String, Option<String>>,
+    installed_cache: HashMap<PathBuf, Option<String>>,
+}
+
+impl StaleCheck {
+    pub(crate) fn new() -> Self {
+        Self {
+            disk_dir: disk_payload(),
+            expected_cache: HashMap::new(),
+            installed_cache: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn is_stale(&mut self, plugin: &str) -> bool {
+        let files = plugin_files(plugin);
+        if files.is_empty() {
+            return false;
+        }
+        let disk_dir = &self.disk_dir;
+        let expected_cache = &mut self.expected_cache;
+        let installed_cache = &mut self.installed_cache;
+        files.into_iter().any(|(name, path)| {
+            let expected = expected_cache
+                .entry(name.to_string())
+                .or_insert_with(|| {
+                    if let Some(bytes) = disk_dir.as_ref().and_then(|d| fs::read(d.join(name)).ok()) {
+                        return Some(i18n::install::sha256_hex(&bytes));
+                    }
+                    embedded_hashes().get(name).cloned()
+                })
+                .clone();
+            let installed = installed_cache
+                .entry(path.clone())
+                .or_insert_with(|| fs::read(&path).ok().map(|b| i18n::install::sha256_hex(&b)))
+                .clone();
+            match (expected, installed) {
+                (Some(exp), Some(cur)) => !exp.eq_ignore_ascii_case(&cur),
+                (Some(_), None) => true,
+                (None, _) => false,
+            }
+        })
+    }
+}

@@ -165,7 +165,7 @@ unsafe fn picker(cx: i32, bar: HWND) {
         None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:regionlanguage")),
         // without Explorer the page needs the shell borrowed and could open a file window instead (#328): the classic
         // input languages dialog needs no shell
-        None => { let _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}"]).spawn(); }
+        None => { let _ = Command::new(winrust_common::launch::system_program("rundll32.exe")).args(["shell32.dll,Control_RunDLL", "input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}"]).spawn(); }
     });
     PICKER.set(fly::current_hwnd().map(|window| Picker { window, rows, seen }));
 }
@@ -178,6 +178,7 @@ pub(crate) unsafe fn own_foreground() -> bool {
 }
 
 /// What Win+Space says while the bar is hidden: the language, or its keyboard or IME when the language has several.
+#[cfg(test)]
 pub(super) fn switch_label(several: bool, language: String, method: impl FnOnce() -> String) -> String {
     if several { Some(method()).filter(|m| !m.is_empty()).unwrap_or(language) } else { language }
 }
@@ -192,11 +193,6 @@ pub(crate) unsafe fn next_lang(bar: HWND, back: bool) {
     let i = l.iter().position(|&k| k == cur);
     let n = l.len();
     let (next, tip) = l[match (i, back) { (Some(i), false) => (i + 1) % n, (Some(i), true) => (i + n - 1) % n, (None, _) => 0 }];
-    if BAR_P.get() <= 0.0 && crate::shelf::top().is_none() { // the dock's notch names the language itself
-        let several = l.iter().filter(|o| o.0 as u16 == next as u16).count() > 1;
-        let method = || tip.map_or_else(|| layout_names(next).0, |t| t.name());
-        crate::island::language(switch_label(several, language_name(next as u16), method));
-    }
     if let Some(tip) = tip {
         KillTimer(bar, 7);
         if !own && next != cur.0 {

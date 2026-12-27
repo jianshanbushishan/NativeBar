@@ -73,8 +73,7 @@ unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32, allow_badge: bool)
         let n = (size * size) as usize;
         bits.write_bytes(0, n);
         let old = SelectObject(dc, bmp);
-        // smooth GDI+ scaling: DrawIconEx resamples with GDI's nearest-ish filter and blurs an icon at any size but its own
-        let ok = crate::mac::draw_icon_temp(dc, icon, 0.0, 0.0, size as f32);
+        let ok = DrawIconEx(dc, 0, 0, icon, size, size, 0, null_mut(), DI_NORMAL) != 0;
         GdiFlush();
         SelectObject(dc, old);
         if ok && adapt(std::slice::from_raw_parts_mut(bits, n), bg, text, allow_badge) {
@@ -96,15 +95,12 @@ unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32, allow_badge: bool)
 /// stale handle would otherwise be drawn for a new icon.
 pub(super) fn clear_cache() {
     ICONS.with_borrow_mut(|c| c.clear());
-    unsafe { crate::mac::forget_tray_icons() };
 }
 
 unsafe fn draw_impl(dc: HDC, x: i32, y: i32, icon: HICON, size: i32, allow_badge: bool) {
     if icon.is_null() || size <= 0 { return; }
     if opt(Opt::NoIconContrast) != 0 {
-        if !crate::mac::draw_icon_temp(dc, icon, x as f32, y as f32, size as f32) {
-            DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
-        }
+        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
         return;
     }
     let p = pal();

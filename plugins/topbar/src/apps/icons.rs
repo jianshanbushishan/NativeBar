@@ -34,10 +34,6 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
-    let ic = chosen_manager_icon(target);
-    if !ic.is_null() {
-        return ic;
-    }
     let ic = msix_exe_icon(target, || lnk_aumid(lnk));
     if !ic.is_null() {
         return ic;
@@ -125,9 +121,6 @@ pub(super) fn with_app_ids<R>(ids: &AppIds, f: impl FnOnce() -> R) -> R {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 pub(crate) fn icon_px() -> i32 {
-    if mac_dock() {
-        return mac::icon_load_px();
-    }
     // Auto follows the bar size the way Explorer's does: 16 / 24 / 32 px (#490). The general "Icons" percentage
     // scales the bar's other symbols, not these.
     sc(app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), opt(Opt::AppIconPx)))
@@ -135,7 +128,7 @@ pub(crate) fn icon_px() -> i32 {
 
 /// The largest icon a labeled button ("never combine") draws: 20 px unless the user chose an app icon size.
 pub(crate) fn labeled_icon_cap() -> i32 {
-    if opt(Opt::AppIconPx) == 0 { sc(if crate::win7() { 18 } else { 20 }) } else { icon_px() }
+    if opt(Opt::AppIconPx) == 0 { sc(20) } else { icon_px() }
 }
 
 /// Whether `path` targets the shell AppsFolder namespace (`shell:AppsFolder\...`).
@@ -212,17 +205,6 @@ unsafe fn item_icon_at(f: &windows::Win32::UI::Shell::IShellItemImageFactory, px
     ic
 }
 
-/// Rust Explorer's picture (`exe`) when the user chose another than WinRust's (`icons::explorer_look`), else null.
-pub(crate) unsafe fn chosen_manager_icon(exe: &str) -> HICON {
-    if !exe.to_lowercase().ends_with(r"\rust-explorer.exe") {
-        return null_mut();
-    }
-    match winrust_common::icons::explorer_source(exe) {
-        Some((file, index)) => relaunch_icon(&format!("{file},{index}"), icon_px()),
-        None => null_mut(),
-    }
-}
-
 /// Recreate cached app icons after the size changes so they remain crisp.
 pub(crate) unsafe fn reload_icons() {
     // pins and running windows of Store apps each look up their app id: one Apps folder listing serves them all
@@ -236,7 +218,6 @@ unsafe fn reload_icons_now() {
         let icon = lnk_icon(&lnk, &target);
         (lnk, target, icon)
     }).collect();
-    mac::forget_icons();
     icon_contrast::clear_cache();
     PINS.with_borrow_mut(|pins| {
         for (lnk, target, icon) in loaded {

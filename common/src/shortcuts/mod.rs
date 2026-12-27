@@ -10,7 +10,7 @@
 //!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`,
 //!   date-group folding).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
-//!   `Win+1..9` bar apps, `CapsLock`/volume OSD, `Alt+PrtSc`/`Win+PrtSc` companions when `BarScreenshot` is default `PrtSc`,
+//!   `Win+1..9` bar apps, `CapsLock`/volume OSD,
 //!   Explorer `Ctrl+Shift+1..4`/`6` view-size and desktop-scale presets).
 //! - Guarded secondary fallbacks (`Win+Q` for `SearchWinS`, `Win+;` for `BarEmoji`, Explorer `Ctrl+N`/`Ctrl+D`/`F3`/`F4`/`Alt+D`/
 //!   `Alt+Up`, PhotoView `Space`/`PgDn`/`Backspace`/`PgUp`/`0`) that yield when overridden or disabled.
@@ -29,7 +29,7 @@ pub use catalog::{
 };
 pub use store::{
     allow_broadcast, cached, cached_table, current_mods, file, get, msg, open_file_in_notepad,
-    open_tool, reload, reset_all, reset_tool, set, snapshot, tool_exe,
+    reload, reset_all, reset_tool, set, snapshot,
 };
 
 /// RegisterHotKey modifier bits.
@@ -177,7 +177,7 @@ impl Shortcut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::store::{migrate_legacy_launcher_hotkey, needs_seed, write_atomic};
+    use super::store::{needs_seed, write_atomic};
     const A: u32 = MOD_ALT;
     const C: u32 = MOD_CONTROL;
     const S: u32 = MOD_SHIFT;
@@ -215,13 +215,13 @@ mod tests {
     fn table_keeps_only_changes() {
         assert_eq!(format_table(&defaults()), "");
         let mut t = defaults();
-        t[Action::BarTile as usize] = sc(C | S, 0x54);
-        t[Action::DiskUp as usize] = NONE;
+        t[Action::BarToggle as usize] = sc(C | S, 0x54);
+        t[Action::BarHdr as usize] = NONE;
         let text = format_table(&t);
-        assert_eq!(text, "topbar.tile = Ctrl+Shift+T\nwiztree.up = none\n");
+        assert_eq!(text, "topbar.toggle = Ctrl+Shift+T\ntopbar.hdr = none\n");
         assert_eq!(parse_table(&text), t);
-        assert_eq!(parse_table("# c\nbogus = x\ntopbar.tile = Q\nwiztree.up = F9\n")[Action::DiskUp as usize], sc(0, 0x78));
-        assert_eq!(parse_table("topbar.tile = Q")[Action::BarTile as usize], Action::BarTile.default(), "bare letter refused for a global one");
+        assert_eq!(parse_table("# c\nbogus = x\ntopbar.toggle = Q\ntopbar.hdr = Ctrl+Shift+E\n")[Action::BarHdr as usize], sc(C | S, 0x45));
+        assert_eq!(parse_table("topbar.toggle = Q")[Action::BarToggle as usize], Action::BarToggle.default(), "bare letter refused for a global one");
     }
 
     #[test]
@@ -231,15 +231,10 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), ALL.len());
         let t = defaults();
-        // No two actions conflict by default
         for a in ALL {
             assert_eq!(conflict_for(a, a.default(), &t, false), None, "{}", a.id());
         }
-        // F5 is refresh in three programs, which never run in one window
-        assert_eq!(conflict_for(Action::DiskRefresh, sc(0, 0x74), &t, false), None);
-        // Assigning BarTile's global Win+Alt+T to TaskmgrToggle is detected as a conflict
-        assert_eq!(conflict_for(Action::TaskmgrToggle, sc(W | A, 0x54), &t, false), Some(Action::BarTile));
-        assert_eq!(conflict_for(Action::ExplorerRename, sc(0, 0x74), &t, false), Some(Action::ExplorerRefresh));
+        assert_eq!(conflict_for(Action::BarToggle, sc(W | A, 0x42), &t, false), Some(Action::BarHdr));
     }
 
     #[test]
@@ -247,70 +242,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("winrust-atomic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let nested = base.join("sub").join("shortcuts.txt");
-        write_atomic(&nested, "search.open = Ctrl+Space\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "search.open = Ctrl+Space\n");
-        // Overwrite atomically
-        write_atomic(&nested, "search.open = Alt+Space\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "search.open = Alt+Space\n");
+        write_atomic(&nested, "topbar.toggle = Ctrl+Shift+T\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "topbar.toggle = Ctrl+Shift+T\n");
+        write_atomic(&nested, "topbar.toggle = Win+Alt+T\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "topbar.toggle = Win+Alt+T\n");
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn migrates_legacy_launcher_hotkey_once() {
-        let base = std::env::temp_dir().join(format!("winrust-hotkey-mig-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let shortcuts = base.join("WinRust").join("shortcuts.txt");
-        let legacy = base.join("launcher-hotkey.txt");
-
-        // 1. "off" (with BOM/whitespace/case) migrates to "none" and deletes the legacy file
-        std::fs::write(&legacy, "\u{FEFF} OFF \r\n").unwrap();
-        migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
-        assert!(!legacy.exists());
-        let text = std::fs::read_to_string(&shortcuts).unwrap();
-        assert_eq!(parse_table(&text)[Action::SearchOpen as usize], NONE);
-
-        // 2. Resetting to defaults removes shortcuts.txt; a second reload keeps the default
-        std::fs::remove_file(&shortcuts).unwrap();
-        migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
-        assert!(!shortcuts.exists());
-        assert_eq!(parse_table("")[Action::SearchOpen as usize], Action::SearchOpen.default());
-
-        // 3. Custom combo migrates and preserves other existing shortcuts in shortcuts.txt
-        std::fs::create_dir_all(shortcuts.parent().unwrap()).unwrap();
-        std::fs::write(&shortcuts, "topbar.tile = Ctrl+Shift+T\n").unwrap();
-        std::fs::write(&legacy, "Ctrl+Alt+Space\n").unwrap();
-        migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
-        assert!(!legacy.exists());
-        let t = parse_table(&std::fs::read_to_string(&shortcuts).unwrap());
-        assert_eq!(t[Action::SearchOpen as usize], sc(C | A, 0x20));
-        assert_eq!(t[Action::BarTile as usize], sc(C | S, 0x54));
-
-        // 4. An explicit search.open in shortcuts.txt is not overwritten by launcher-hotkey.txt
-        std::fs::write(&shortcuts, "search.open = Win+Q\n").unwrap();
-        std::fs::write(&legacy, "off\n").unwrap();
-        migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
-        assert!(!legacy.exists());
-        let t = parse_table(&std::fs::read_to_string(&shortcuts).unwrap());
-        assert_eq!(t[Action::SearchOpen as usize], sc(W, 0x51));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn migration_leaves_an_unreadable_shortcuts_file_alone() {
-        let base = std::env::temp_dir().join(format!("winrust-hotkey-unreadable-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let (shortcuts, legacy) = (base.join("shortcuts.txt"), base.join("launcher-hotkey.txt"));
-        let other = b"\xff\xfe#\0"; // UTF-16, as Notepad can save it
-        std::fs::write(&shortcuts, other).unwrap();
-        std::fs::write(&legacy, "Ctrl+Alt+Space\n").unwrap();
-        migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
-        let (left, legacy_left) = (std::fs::read(&shortcuts).unwrap(), legacy.exists());
-        let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(left, other);
-        assert!(legacy_left, "tried again later");
     }
 
     #[test]
@@ -333,40 +269,36 @@ mod tests {
             assert!(txt.contains(a.id()), "missing {}", a.id());
         }
         assert_eq!(parse_table(&txt), defaults());
-        let edited = format!("{txt}\nsearch.open = Ctrl+Space\n");
-        assert_eq!(parse_table(&edited)[Action::SearchOpen as usize], sc(C, 0x20));
+        let edited = format!("{txt}\ntopbar.toggle = Ctrl+Shift+T\n");
+        assert_eq!(parse_table(&edited)[Action::BarToggle as usize], sc(C | S, 0x54));
     }
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn set_keeps_a_binding_written_since_the_cache() {
-        // #2612: `set` used to build from the up-to-a-second-old cache, so a binding written to the file
-        // by another editor in between was silently reverted by the next save.
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let f = std::env::temp_dir().join(format!("winrust-shortcuts-set-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let _ = std::fs::remove_file(&f);
         unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
-        super::store::reload(); // cache the (empty) file
-        std::fs::write(&f, "topbar.emoji = none\n").unwrap(); // another editor, no reload in between
-        super::store::set(Action::SearchOpen, NONE).unwrap();
+        super::store::reload();
+        std::fs::write(&f, "topbar.hdr = none\n").unwrap();
+        super::store::set(Action::BarToggle, sc(C | S, 0x54)).unwrap();
         let t = parse_table(&std::fs::read_to_string(&f).unwrap());
-        assert_eq!(t[Action::BarEmoji as usize], NONE, "the other editor's change must survive");
-        assert_eq!(t[Action::SearchOpen as usize], NONE);
+        assert_eq!(t[Action::BarHdr as usize], NONE, "the other editor's change must survive");
+        assert_eq!(t[Action::BarToggle as usize], sc(C | S, 0x54));
         unsafe { std::env::remove_var("WINRUST_SHORTCUTS") };
         let _ = std::fs::remove_file(&f);
     }
 
     #[test]
     fn concurrent_sets_from_two_threads_keep_both_bindings() {
-        // #2612: two writers reading the same file and replacing it in turn used to lose the first one's
-        // binding; the cross-process lock in `save` must keep both.
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let f = std::env::temp_dir().join(format!("winrust-shortcuts-concurrent-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let _ = std::fs::remove_file(&f);
         unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
         super::store::reload();
-        let (a, b) = (Action::SearchOpen, Action::BarEmoji);
+        let (a, b) = (Action::BarRun, Action::BarHdr);
         let mut handles = Vec::new();
         for action in [a, b] {
             handles.push(std::thread::spawn(move || super::store::set(action, NONE)));

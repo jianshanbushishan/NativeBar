@@ -45,9 +45,7 @@ pub(super) unsafe fn press(hw: HWND, vk: u16) -> bool {
         let Some(to) = step((y, m, d.min(cal_grid(y, m).1)), vk) else { return false };
         CAL.set((to.0, to.1));
         SELDAY.set(to);
-        REM_PAST.set(false);
     }
-    quick_time::dismiss();
     refresh_calendar();
     hover_calendar(hw);
     InvalidateRect(hw, null(), 0);

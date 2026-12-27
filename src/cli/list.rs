@@ -17,12 +17,9 @@ mod tests {
         let names: Vec<&str> = table
             .lines()
             .filter_map(|l| l.trim().strip_prefix("name: "))
-            .map(|n| match n.split(',').next().unwrap() {
-                "RUST_EXPLORER" => "rust-explorer",
-                quoted => quoted.trim_matches('"'),
-            })
+            .map(|n| n.split(',').next().unwrap().trim_matches('"'))
             .collect();
-        assert!(names.contains(&"rust-explorer-app") && names.len() >= 12, "PLUGINS table not read: {names:?}");
+        assert_eq!(names, vec!["topbar"], "PLUGINS table not read: {names:?}");
         names
     }
 
@@ -41,7 +38,7 @@ mod tests {
             assert!(spaces.len() >= MIN_GAP, "too few spaces in {line:?}");
             assert_eq!(name.chars().count() + spaces.len(), expected_col, "misaligned column in {line:?}");
         }
-        assert!(formatted.iter().any(|l| l == "rust-explorer-app  não instalado"), "{formatted:?}");
+        assert!(formatted.iter().any(|l| l == "topbar  não instalado"), "{formatted:?}");
     }
 
     #[test]

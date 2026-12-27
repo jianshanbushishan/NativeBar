@@ -4,49 +4,26 @@ pub(crate) const SEARCH_GLYPH: &str = "\u{E721}";
 
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 pub(crate) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
-    let button_font = if mac_dock() { f_glyph } else { navigation_font(cell(0, sc(32)), f_glyph) };
+    let button_font = navigation_font(cell(0, sc(32)), f_glyph);
     SelectObject(dc, button_font);
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
-        if style().glass() {
-            // the Oxid bar is glass: a solid pill hides the blur, so use the same soft hover wash as the other dock buttons (#1074)
-            let lit = hv(k, hot == k) * 0.1 + press_t(k) * 0.07;
-            crate::mac::wash(dc, rc, lit, sc(8));
-        } else {
-            // No resting pill: every other bar button stays clear at rest, so translucent bars never show an opaque backdrop or dark AA corners (#2637).
-            glow(dc, k, hot == k, rc, pal().bg, mix(pal().hover, pal().accent, 0.35), sc(8));
-        }
+        // No resting pill: every other bar button stays clear at rest, so translucent bars never show an opaque backdrop or dark AA corners (#2637).
+        glow(dc, k, hot == k, rc, pal().bg, mix(pal().hover, pal().accent, 0.35), sc(8));
         text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, icon_ink(), DT_CENTER);
     }
     SelectObject(dc, f_glyph);
 }
 
-/// The tools in the Win7 dropdown, in order: the ones switched on in the settings (Search, Task View, Recycle Bin, gear).
-pub(crate) fn tools_keys() -> Vec<i32> {
-    let mut v = Vec::new();
-    if opt(Opt::NoSearch) == 0 { v.push(SEARCH); }
-    if opt(Opt::NoTaskView) == 0 { v.push(TASKVIEW); }
-    if opt(Opt::RecycleBin) != 0 { v.push(TRASH); }
-    if opt(Opt::NoGear) == 0 { v.push(GEAR); }
-    v
-}
-
 /// The buttons that share the row with Start and the apps, without the hidden ones (#277).
 pub(crate) fn lead_keys() -> &'static [i32] {
-    if win7() {
-        // Windows 7: the tools sit behind one dropdown button next to Start; none of them takes a bar slot.
-        return if tools_keys().is_empty() { &[] } else { &[TOOLS] };
-    }
-    if mac_dock() {
-        return &[]; // shortcut: no Recycle Bin button in the Oxid dock either, it needs a tile of its own there
-    }
     lead_row(search_slots(), opt(Opt::NoTaskView) == 0, opt(Opt::RecycleBin) != 0)
 }
 
-/// The slots Search takes in a row of buttons: the wide field takes four (#228); Windows 7 has no wide field.
+/// The slots Search takes in a row of buttons: the wide field takes four (#228).
 pub(crate) fn search_slots() -> usize {
     match opt(Opt::NoSearch) {
-        0 if opt(Opt::SearchPill) != 0 && !vert() && !win7() => 4,
+        0 if opt(Opt::SearchPill) != 0 && !vert() => 4,
         0 => 1,
         _ => 0,
     }
@@ -115,17 +92,6 @@ pub(crate) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         (TASKVIEW, l.lead_pos(TASKVIEW), l.bw, "\u{E7C4}"),
         (TRASH, l.lead_pos(TRASH), l.bw, "\u{E74D}"),
     ];
-    if let Some(at) = l.lead_pos(TOOLS) {
-        // Windows 7 tools dropdown: one chevron next to Start, turned over while its strip is open.
-        let rc = cell(at, l.bw);
-        let open = fly::is_open(fly::Kind::Tools);
-        glow(dc, TOOLS, hot == TOOLS || open, rc, mix(pal().bg, pal().hover, 0.5), pal().hover, sc(8));
-        let turn = hv(900_001, open);
-        let deg = if at_top() { 180.0 } else { 0.0 } + 180.0 * turn;
-        let ink = mix(mix(pal().dim, icon_ink(), 0.6), pal().accent, turn);
-        chevron(dc, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, icon_sc(5), deg, ink);
-        SelectObject(dc, f_glyph);
-    }
     for (k, at, len, glyph) in all {
         let Some(at) = at else { continue };
         let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;

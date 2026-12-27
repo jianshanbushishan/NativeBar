@@ -23,17 +23,17 @@ fn isolated_switch() {
     let root = std::path::PathBuf::from(env::var_os("WINRUST_TEST_ROOT").unwrap());
     assert_eq!(Some(root.as_os_str()), env::var_os("ProgramData").as_deref());
     for (tag, want, label) in [
-        ("en", Lang::En, "Open search"),
-        ("\u{feff}uk\r\n", Lang::Uk, "Відкрити пошук"),
-        ("uk-UA", Lang::Uk, "Відкрити пошук"),
-        ("uk_UA", Lang::Uk, "Відкрити пошук"),
-        ("invalid", Lang::En, "Open search"),
+        ("en", Lang::En, "Open Run"),
+        ("\u{feff}uk\r\n", Lang::Uk, "Вікно «Виконати»"),
+        ("uk-UA", Lang::Uk, "Вікно «Виконати»"),
+        ("uk_UA", Lang::Uk, "Вікно «Виконати»"),
+        ("invalid", Lang::En, "Open Run"),
     ] {
         fs::write(root.join("WinRust/lang.txt"), tag).unwrap();
         reload_lang();
         assert_eq!(lang(), want);
-        assert_eq!(Action::SearchOpen.label(), label);
-        assert_eq!(Action::SearchOpen.id(), "search.open");
+        assert_eq!(Action::BarRun.label(), label);
+        assert_eq!(Action::BarRun.id(), "topbar.run");
         if want == Lang::Uk {
             assert_eq!(tables::extra("Text file", "Text file"), "Текстовий файл");
             assert_eq!(tables::extra("Media file", "Media file"), "Медіафайл");
