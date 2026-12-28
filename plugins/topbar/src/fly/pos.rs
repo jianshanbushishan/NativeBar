@@ -2,9 +2,7 @@
 
 use super::*;
 
-pub(super) const CAL_W: i32 = 330; // the calendar panel, which the month's layout is made for
-pub(super) const CAL_H: i32 = 340; // the month
-pub(super) const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
+pub(super) const CAL_W: i32 = 392; // redesigned calendar flyout width (logical px)
 
 /// Wi-Fi panel rows in logical px: (top, bottom) per network (the connected one is a taller card),
 /// y of the "Other networks" label, and the panel height.

@@ -47,6 +47,46 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::NoteClear => crate::notif::clear(),
+        Act::NoteCollapse => cal_todo_input::toggle_notif_collapsed(),
+        Act::NoteDnd => {
+            crate::quiet::toggle();
+            repaint_bar();
+        }
+        Act::TodoScope => cal_todo_input::toggle_show_all(),
+        Act::TodoInput => cal_todo_input::set_focused(true),
+        Act::TodoDraftRem => cal_todo_input::toggle_draft_rem(),
+        Act::TodoAdd => {
+            cal_todo_input::submit();
+        }
+        Act::TodoToggle(id) => crate::todo::toggle_done(id),
+        Act::TodoRemind(id) => {
+            let existing = crate::todo::list_for(pick_day(), true)
+                .into_iter()
+                .find(|it| it.id == id)
+                .and_then(|it| it.reminder);
+            cal_todo_input::toggle_edit_rem(id, existing);
+        }
+        Act::TodoLinkPomo(id) => crate::pomodoro::toggle_link_todo(id),
+        Act::TodoDelete(id) => crate::todo::delete(id),
+        Act::RemStep(delta) => cal_todo_input::step_active_rem(delta),
+        Act::RemClear => cal_todo_input::clear_active_rem(),
+        Act::RemApply => cal_todo_input::apply_active_rem(),
+        Act::PomoToggle => {
+            crate::pomodoro::toggle_run();
+            repaint_bar();
+        }
+        Act::PomoReset => {
+            crate::pomodoro::reset();
+            repaint_bar();
+        }
+        Act::PomoMode(m) => {
+            crate::pomodoro::set_mode(if m == 1 {
+                crate::pomodoro::PomoMode::Break
+            } else {
+                crate::pomodoro::PomoMode::Focus
+            });
+            repaint_bar();
+        }
         Act::CalToday => {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));

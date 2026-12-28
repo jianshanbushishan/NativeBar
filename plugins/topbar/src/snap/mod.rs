@@ -37,9 +37,3 @@ pub(super) unsafe fn win_num(n: usize) {
         bring(w);
     }
 }
-
-/// The end of what was typed (the pill is narrow), with a caret.
-pub(super) fn pill_text(q: &str) -> String {
-    let skip = q.chars().count().saturating_sub(16);
-    format!("{}|", q.chars().skip(skip).collect::<String>())
-}

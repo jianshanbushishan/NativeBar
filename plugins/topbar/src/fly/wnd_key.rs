@@ -72,7 +72,9 @@ fn an_emoji_is_typed_in_two_halves() {
 pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind) -> LRESULT {
     match msg {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
+            if k == Kind::Cal && cal_todo_input::handle_escape() {
+                refresh_calendar();
+            } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
             } else if k == Kind::Start && asks_power() {
                 CONFIRM.set(-1); // cancels the power question
@@ -100,7 +102,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             InvalidateRect(hw, null(), 0);
             repaint_bar();
         }
-        WM_KEYDOWN if k == Kind::Cal && cal_keys::press(hw, wp as u16) => {}
+        WM_KEYDOWN if k == Kind::Cal && !cal_todo_input::focused() && cal_keys::press(hw, wp as u16) => {}
         WM_KEYDOWN if k == Kind::Volume => {
             if let Some(delta) = draw::volume_key_delta(wp as u16) {
                 add_volume(delta);
@@ -145,6 +147,9 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             let Some(c) = typed_char(wp as u16) else { return 0 };
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
+            } else if k == Kind::Cal && cal_todo_input::focused() {
+                cal_todo_input::handle_char(hw, c);
+                refresh_calendar();
             } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
                 handle_group_rename_char(hw, c);
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {

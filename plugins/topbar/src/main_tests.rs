@@ -552,11 +552,11 @@ mod bar_tests {
 
     #[test]
     fn slots_follow_the_hidden_buttons_and_start() {
-        use crate::{SEARCH, TASKVIEW, slot_key};
+        use crate::{TASKVIEW, TRASH, slot_key};
         let row = |lead: &[i32], first, corner| (0..4).map(|i| slot_key(i, lead, first, corner)).collect::<Vec<_>>();
-        assert_eq!(row(&[SEARCH, TASKVIEW], false, false), [SEARCH, TASKVIEW, 0, 1]);
-        assert_eq!(row(&[SEARCH, TASKVIEW], true, false), [0, SEARCH, TASKVIEW, 1]);
-        assert_eq!(row(&[SEARCH, TASKVIEW], true, true), [SEARCH, TASKVIEW, 1, 2]); // Start in the corner
+        assert_eq!(row(&[TASKVIEW, TRASH], false, false), [TASKVIEW, TRASH, 0, 1]);
+        assert_eq!(row(&[TASKVIEW, TRASH], true, false), [0, TASKVIEW, TRASH, 1]);
+        assert_eq!(row(&[TASKVIEW, TRASH], true, true), [TASKVIEW, TRASH, 1, 2]); // Start in the corner
         assert_eq!(row(&[TASKVIEW], false, false), [TASKVIEW, 0, 1, 2]);
         assert_eq!(row(&[], true, false), [0, 1, 2, 3]);
         assert_eq!(row(&[], false, true), [1, 2, 3, 4]);
@@ -695,15 +695,6 @@ mod mark_color_tests {
         let m = super::parse_mark_colors("c:\\a\\x.exe\tFF0000\nbroken\n\t00FF00\nc:\\y.exe\tGGGGGG\nc:\\z.exe\t1000000\n");
         assert_eq!(m.len(), 1);
         assert_eq!(m.get("c:\\a\\x.exe"), Some(&0xFF0000));
-    }
-}
-
-#[cfg(test)]
-mod pill_tests {
-    #[test]
-    fn the_pill_shows_the_end_of_a_long_query() {
-        assert_eq!(super::pill_text("paint"), "paint|");
-        assert_eq!(super::pill_text("abcdefghijklmnopqrstuvwxyz"), "klmnopqrstuvwxyz|");
     }
 }
 

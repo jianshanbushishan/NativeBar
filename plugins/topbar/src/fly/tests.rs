@@ -753,46 +753,74 @@ mod classic_flyout_tests {
     }
 
     #[test]
-    fn calendar_rects_shift_with_clock_and_drop_hidden_sections() {
+    fn calendar_rects_shift_with_top_notifs_and_have_no_overlaps() {
         let vals = crate::options::opt_vals();
-        let prev = [
-            vals[Opt::CalClock as usize].load(Relaxed),
-            vals[Opt::CalNoNotifs as usize].load(Relaxed),
-        ];
+        let prev_no_notifs = vals[Opt::CalNoNotifs as usize].load(Relaxed);
         let prev_cal = CAL.replace((2026, 6));
+        let prev_sel = SELDAY.replace((2026, 6, 15));
 
-        let set_cal_opts = |clock: u32, no_notifs: u32| {
-            vals[Opt::CalClock as usize].store(clock, Relaxed);
-            vals[Opt::CalNoNotifs as usize].store(no_notifs, Relaxed);
-        };
-
-        // Baseline: default off
-        set_cal_opts(0, 0);
-        let base_h = size(Kind::Cal).1;
+        vals[Opt::CalNoNotifs as usize].store(0, Relaxed);
+        let with_notifs = cal_metrics();
+        assert!(with_notifs.notif_y < with_notifs.cal_y);
+        assert!(with_notifs.cal_y + with_notifs.cal_h < with_notifs.bottom_y);
         let base_rs = rects(Kind::Cal);
-        let base_today = base_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
-        let base_day1 = base_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
-
-        // Clock ON, notifs OFF: compact height, month shifted by CAL_CLOCK_H, zero notif rects
-        set_cal_opts(1, 1);
-        let compact_h = size(Kind::Cal).1;
-        assert_eq!(compact_h, CAL_CLOCK_H + CAL_H);
-        assert!(compact_h < base_h);
-        let compact_rs = rects(Kind::Cal);
-        let shifted_today = compact_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
-        let shifted_day1 = compact_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
-        assert_eq!(shifted_today.top - base_today.top, sc(CAL_CLOCK_H));
-        assert_eq!(shifted_day1.top - base_day1.top, sc(CAL_CLOCK_H));
-        assert!(compact_rs.iter().all(|(_, a)| !matches!(a, Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
-        for (i, &(a, _)) in compact_rs.iter().enumerate() {
-            for &(b, _) in &compact_rs[i + 1..] {
-                assert!(!overlaps(a, b), "calendar rects overlapped");
+        for (i, &(a, aa)) in base_rs.iter().enumerate() {
+            for &(b, ab) in &base_rs[i + 1..] {
+                assert!(!overlaps(a, b), "calendar rects overlapped: {aa:?} vs {ab:?}");
             }
         }
 
-        // Restore thread-local / global test state
+        vals[Opt::CalNoNotifs as usize].store(1, Relaxed);
+        let no_notifs = cal_metrics();
+        assert_eq!(no_notifs.notif_h, 0);
+        assert_eq!(no_notifs.cal_y, PAD);
+        assert!(no_notifs.total_h < with_notifs.total_h);
+        let compact_rs = rects(Kind::Cal);
+        assert!(compact_rs.iter().all(|(_, a)| !matches!(a, Act::NoteClear | Act::NoteOpen(_) | Act::Note(_) | Act::NoteCollapse | Act::NoteDnd)));
+        for (i, &(a, aa)) in compact_rs.iter().enumerate() {
+            for &(b, ab) in &compact_rs[i + 1..] {
+                assert!(!overlaps(a, b), "compact calendar rects overlapped: {aa:?} vs {ab:?}");
+            }
+        }
+
         CAL.set(prev_cal);
-        set_cal_opts(prev[0], prev[1]);
+        SELDAY.set(prev_sel);
+        vals[Opt::CalNoNotifs as usize].store(prev_no_notifs, Relaxed);
+    }
+
+    #[test]
+    fn calendar_note_cards_stay_inside_top_card_at_150_dpi_and_fit_1080p() {
+        let prev_scale = SCALE.replace(1.5);
+        let prev_room = BAR_ROOM.replace(980);
+        let prev_cal = CAL.replace((2026, 12));
+        let prev_sel = SELDAY.replace((0, 0, 0));
+        let prev_reading = READING.replace(None);
+        let notes: Vec<crate::notif::Note> = (1..=3)
+            .map(|i| crate::notif::Note { id: i, aumid: String::new(), app: format!("App {i}"), text: format!("Body {i}") })
+            .collect();
+        let cm = cal_metrics_for(false, false, notes.len(), false, false, false, 3, logical_room());
+        assert!(sc(cm.total_h) <= 980, "150% DPI total_h {}px exceeded BAR_ROOM 980px", sc(cm.total_h));
+
+        for (_n, rect, x) in note_cards(&notes, CAL_W, cm) {
+            assert!(rect.top >= sc(cm.notif_y + 32));
+            assert!(rect.bottom <= sc(cm.notif_y + cm.notif_h));
+            assert!(rect.bottom < sc(cm.cal_y));
+            assert!(!overlaps(rect, x));
+            assert!(x.top >= rect.top && x.bottom <= rect.bottom);
+        }
+
+        let rs = rects(Kind::Cal);
+        for (i, &(a, aa)) in rs.iter().enumerate() {
+            for &(b, ab) in &rs[i + 1..] {
+                assert!(!overlaps(a, b), "150% DPI calendar rects overlapped: {aa:?} vs {ab:?}");
+            }
+        }
+
+        READING.set(prev_reading);
+        SELDAY.set(prev_sel);
+        CAL.set(prev_cal);
+        BAR_ROOM.set(prev_room);
+        SCALE.set(prev_scale);
     }
 
     #[test]

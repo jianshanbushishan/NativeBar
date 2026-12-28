@@ -50,7 +50,7 @@ pub(crate) unsafe fn say(bar: HWND, msg: String) {
 /// Tooltip text of a bar element ("" = none).
 pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
-        SEARCH => t!("Поиск", "Search", ar: "البحث", ja: "検索", pt: "Pesquisar", de: "Suchen", fr: "Rechercher", tr: "Ara", ko: "검색", tw: "搜尋", zh: "搜索", es: "Buscar", uk: "Пошук", pl: "Szukaj").into(),
+        POMO => pomodoro::bar_tip(),
         TRASH => t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(),
         TASKVIEW => t!("Представление задач", "Task View", ar: "عرض المهام", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기", zh: "任务视图", uk: "Подання завдань", pl: "Widok zadań").into(),
         POW_R | POW_S | POW_H => crate::power_name(h).into(),

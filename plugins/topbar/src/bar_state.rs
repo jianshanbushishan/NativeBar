@@ -10,7 +10,7 @@ pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const BAR_H: i32 = 48;
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 pub(crate) const NONE: i32 = -1;
-pub(crate) const SEARCH: i32 = -10;
+pub(crate) const POMO: i32 = -20;
 pub(crate) const TRASH: i32 = -40;
 pub(crate) const TASKVIEW: i32 = -14;
 pub(crate) const CLOCK: i32 = -4;
@@ -126,26 +126,24 @@ pub(crate) struct Cds {
 /// The bar's small settings: a number in a file of its own, 0 = the default.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Opt {
-    NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts,
+    NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, FontPct, NoToasts,
     CpuWidget, MemWidget, NoAltHover, MenuClick, OwnMonitor, NoKill, NeverCombine, PreviewGlass, AppIconPx,
     NetWidget, FitContent, IndicatorStyle, StartGrid, StartAll, GroupClick, TrayIconPx, GpuWidget, RecycleBin,
     NoLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, FloatDock, StartRecent,
     NoMenuHints, DragCancel, NavigationIconPx, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock,
     SecondNoWidgets, HideTrayIcons, Attention, NoStartSearch, DimIdle, DimStrength, DimDelay, NoNet, NoSound,
     NoClock, WheelWindow, NoChargeAnim, StartProgram, PreviewDelay, DockSpace, SideTitles, NoLowBattery,
-    AltTabPointer, FlatBar, SystemIcons, HideStartPower, NoVolKeys, WheelVolIcon, HideSlide, SecondNoSearch,
+    AltTabPointer, FlatBar, SystemIcons, HideStartPower, NoVolKeys, WheelVolIcon, HideSlide,
     NoPowerConfirm, StartLogo, ClassicFlyouts, CalClock, CalNoNotifs, NoBarHibernate, OpenHere, JoinCopies,
     NoWinNum, CalJump, WheelBright,
 }
-pub(crate) const OPTS: [(Opt, &str); 80] = [
-    (Opt::NoSearch, "topbar-no-search.txt"),
+pub(crate) const OPTS: [(Opt, &str); 77] = [
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
     (Opt::StartFirst, "topbar-start-first.txt"),
     (Opt::Keyboard, "topbar-keyboard.txt"),
     (Opt::BigAltTab, "topbar-big-alttab.txt"),
     (Opt::HideDelay, "topbar-hide-delay.txt"),
-    (Opt::SearchPill, "topbar-search-pill.txt"),
     (Opt::FontPct, "topbar-font-percent.txt"),
     (Opt::NoToasts, "topbar-no-toasts.txt"),
     (Opt::CpuWidget, "topbar-widget-cpu.txt"),
@@ -206,7 +204,6 @@ pub(crate) const OPTS: [(Opt, &str); 80] = [
     (Opt::NoVolKeys, "topbar-no-volume-keys.txt"),
     (Opt::WheelVolIcon, "topbar-wheel-volume-icon.txt"),
     (Opt::HideSlide, "topbar-hide-slide.txt"),
-    (Opt::SecondNoSearch, "topbar-second-no-search.txt"),
     (Opt::NoPowerConfirm, "topbar-no-power-confirm.txt"),
     (Opt::StartLogo, "topbar-start-icon.txt"),
     (Opt::ClassicFlyouts, "topbar-classic-flyouts.txt"),

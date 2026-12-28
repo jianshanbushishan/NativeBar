@@ -419,7 +419,6 @@ impl ProfileSnapshot {
                     ("DimIdle".into(), 1),
                     ("FlatBar".into(), 1),
                     ("IndicatorStyle".into(), 1),
-                    ("NoSearch".into(), 1),
                 ];
             }
         }

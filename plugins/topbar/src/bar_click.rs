@@ -8,19 +8,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         clear_toggle();
     }
     match h {
-        SEARCH if left && lead_keys().iter().filter(|&&k| k == SEARCH).count() > 1 => {
-            fly::toggle_click(fly::Kind::Start);
-            let bar = BAR.load(Relaxed) as HWND;
-            let (mut r, mut c): (RECT, RECT) = (zeroed(), zeroed());
-            GetWindowRect(bar, &mut r);
-            GetClientRect(bar, &mut c);
-            if fly::is_open(fly::Kind::Start) {
-                if let Some(x) = layout(c.right).lead_pos(SEARCH) {
-                    fly::move_over_pill(r.left + x);
-                }
-            }
-        }
-        SEARCH if left => fly::toggle_click(fly::Kind::Start),
+        POMO if left => fly::toggle_click(fly::Kind::Cal),
         TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         TASKVIEW if left => toggle_task_grid(),

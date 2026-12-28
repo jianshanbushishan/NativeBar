@@ -19,7 +19,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
 
     // 1. Navigation & Start Menu
     let start_power_ids = crate::fly::base_power_order();
-    let mod_heights = vec![row_h; 8 + start_power_ids.len()];
+    let mod_heights = vec![row_h; 7 + start_power_ids.len()];
     let mod_card = draw_card_block(
         ctx,
         col,
@@ -42,11 +42,6 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                 state.bind(3020 + i, StudioAction::SetOpt(Opt::StartLogo, i));
             }
             draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标风格"), "", &[t!("Тема", "Theme", zh: "随主题"), "Win10", "Win11"], logo_idx.min(2));
-
-            let srch_on = crate::opt(Opt::NoSearch) == 0;
-            let srch_t = state.switch_val(3030, srch_on);
-            state.bind(3030, StudioAction::ToggleOpt(Opt::NoSearch));
-            draw_switch_row(ctx, 3030, inner.next(row_h), t!("Поиск на панели", "Search Button", zh: "任务栏搜索入口"), "", srch_on, srch_t);
 
             let tv_on = crate::opt(Opt::NoTaskView) == 0;
             let tv_t = state.switch_val(3031, tv_on);
@@ -183,7 +178,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
         col,
         state.is_highlighted(StudioAnchor::ClockFormat),
         ('\u{E823}', t!("Часы и календарь", "Clock & Calendar Format", zh: "时钟与日历格式"), None),
-        &[row_h, row_h, row_h, row_h, row_h, row_h, row_h, row_h],
+        &[row_h, row_h, row_h, row_h, row_h, row_h, row_h],
         |ctx, inner| {
             let show_clk = crate::opt(Opt::NoClock) == 0;
             let sc_t = state.switch_val(3400, show_clk);
@@ -216,11 +211,6 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             let inl_t = state.switch_val(3433, cf.inline);
             state.bind(3433, StudioAction::ToggleClockInline);
             draw_switch_row(ctx, 3433, inner.next(row_h), t!("В одну строку", "Single Line", zh: "日期与时间单行显示"), "", cf.inline, inl_t);
-
-            let cal_clk = crate::opt(Opt::CalClock) != 0;
-            let cc_t = state.switch_val(3434, cal_clk);
-            state.bind(3434, StudioAction::ToggleOpt(Opt::CalClock));
-            draw_switch_row(ctx, 3434, inner.next(row_h), t!("Живые часы в календаре", "Live Clock in Calendar", zh: "日历顶部显示实时大时钟"), "", cal_clk, cc_t);
         },
     );
     state.note_anchor(StudioAnchor::ClockFormat, clk_card.top);

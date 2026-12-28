@@ -1,7 +1,7 @@
 //! The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses them.
 //! The calls wait, so they run in a thread; the flyout paints the last answer.
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Mutex, atomic::{AtomicUsize, Ordering::{Acquire, Relaxed, Release}}};
+use std::sync::{Mutex, atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}};
 use std::time::{Duration, Instant, SystemTime};
 use windows::UI::Notifications::{KnownNotificationBindings, Management::UserNotificationListener, Management::UserNotificationListenerAccessStatus, NotificationKinds, UserNotification};
 
@@ -18,6 +18,55 @@ pub const ROWS: usize = 3;
 
 /// None: not read yet or Windows does not let us.
 pub static LIST: Mutex<Option<Vec<Note>>> = Mutex::new(None);
+
+/// Synthetic IDs >= 0x8000_0000 identify local WinRust alerts (To-Do reminders, Pomodoro completion).
+const LOCAL_ID_BASE: u32 = 0x8000_0000;
+const LOCAL_MAX: usize = 32;
+static LOCAL: Mutex<Vec<Note>> = Mutex::new(Vec::new());
+static LOCAL_NEXT_ID: AtomicU32 = AtomicU32::new(LOCAL_ID_BASE + 1);
+static LOCAL_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn local_gen() -> u64 {
+    LOCAL_GEN.load(Relaxed)
+}
+
+pub fn push_local(app: String, text: String) {
+    let id = LOCAL_NEXT_ID.fetch_add(1, Relaxed) | LOCAL_ID_BASE;
+    let note = Note { id, aumid: String::new(), app, text };
+    {
+        let mut local = LOCAL.lock().unwrap();
+        local.insert(0, note.clone());
+        local.truncate(LOCAL_MAX);
+    }
+    LOCAL_GEN.fetch_add(1, Relaxed);
+    if !crate::quiet::on() {
+        unsafe {
+            use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
+            let name: Vec<u16> = ".Default\0".encode_utf16().collect();
+            let _ = PlaySoundW(windows::core::PCWSTR(name.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
+        }
+    }
+    if !crate::fly::any_open() && welcome() {
+        FRESH.lock().unwrap().push(note);
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
+    }
+}
+
+/// Merged notification list: local WinRust alerts first, followed by Windows toast notifications.
+pub fn merged_snapshot() -> Option<Vec<Note>> {
+    let local = LOCAL.lock().unwrap().clone();
+    let win = LIST.lock().unwrap().clone();
+    match (local.is_empty(), win) {
+        (true, None) => None,
+        (true, Some(w)) => Some(w),
+        (false, None) => Some(local),
+        (false, Some(mut w)) => {
+            let mut out = local;
+            out.append(&mut w);
+            Some(out)
+        }
+    }
+}
 
 /// How many notification jobs are in flight. Timer ticks start only when it is 0; forced actions (`opened`, `dismiss`,
 /// `clear`) always add one, so a tick never runs beside a forced read and the last job to finish clears busy.
@@ -271,6 +320,11 @@ pub fn activate(id: u32) -> bool {
 }
 
 pub fn dismiss(id: u32) {
+    if id >= LOCAL_ID_BASE {
+        LOCAL.lock().unwrap().retain(|n| n.id != id);
+        LOCAL_GEN.fetch_add(1, Relaxed);
+        return;
+    }
     if let Some(v) = LIST.lock().unwrap().as_mut() {
         v.retain(|n| n.id != id); // the row goes at once; the read after corrects it
     }
@@ -279,6 +333,13 @@ pub fn dismiss(id: u32) {
 }
 
 pub fn clear() {
+    {
+        let mut local = LOCAL.lock().unwrap();
+        if !local.is_empty() {
+            local.clear();
+            LOCAL_GEN.fetch_add(1, Relaxed);
+        }
+    }
     let ids: Vec<u32> = LIST.lock().unwrap().as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
     record_seen(&mut SEEN.lock().unwrap(), &ids);
     run(Some(Box::new(move |l| {
@@ -465,5 +526,23 @@ mod tests {
         );
         assert_eq!(Snapshot::next_delay(Some(&snap), false), Duration::from_secs(4));
         assert_eq!(Snapshot::next_delay(None, true), Duration::from_secs(4));
+    }
+
+    #[test]
+    fn local_notifications_merge_first_and_dismiss_without_windows_com() {
+        use super::*;
+        LOCAL.lock().unwrap().clear();
+        let prev_win = LIST.lock().unwrap().replace(vec![Note { id: 7, aumid: String::new(), app: "Win".into(), text: "Toast".into() }]);
+        let id = LOCAL_NEXT_ID.fetch_add(1, Relaxed) | LOCAL_ID_BASE;
+        LOCAL.lock().unwrap().insert(0, Note { id, aumid: String::new(), app: "Reminder".into(), text: "Stand up".into() });
+        let merged = merged_snapshot().unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, id);
+        assert_eq!(merged[1].id, 7);
+        dismiss(id);
+        let after = merged_snapshot().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, 7);
+        *LIST.lock().unwrap() = prev_win;
     }
 }

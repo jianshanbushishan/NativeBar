@@ -81,6 +81,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         }
         WM_LBUTTONDOWN => {
             let hit = act_at(k, x, y);
+            if k == Kind::Cal && !matches!(hit, Some((_, Act::TodoInput))) {
+                cal_todo_input::set_focused(false);
+            }
             if k == Kind::Start && start_letters_active() && !matches!(hit, Some((_, Act::JumpLetter(_)))) {
                 close_start_letters(); // a click beside the letter grid closes it
             }

@@ -180,25 +180,6 @@ pub fn toggle_click(k: Kind) {
     toggle(k);
 }
 
-/// What is typed into Start's search while it is open: the bar's search pill shows it (#228).
-pub(crate) fn typed() -> Option<String> {
-    (FLY.get() == Some(Kind::Start)).then(|| QUERY.with_borrow(|q| q.clone()))
-}
-
-/// Puts the just opened Start panel over the bar's search pill, its left edge at screen `x` (#228).
-pub(crate) fn move_over_pill(x: i32) {
-    unsafe {
-        at_main_bar(|mon, sys_mon| {
-            let x = map_coord(x, sys_mon[0], sys_mon[2], mon[0], mon[2]);
-            let x = x.min(mon[2] - sc(size(Kind::Start).0) - sc(8)).max(mon[0] + sc(8));
-            let y = FIN.get().1;
-            FIN.set((x, y));
-            let rise = if !winrust_common::motion::enabled() { 0 } else { sc(14) };
-            SetWindowPos(FH.get(), null_mut(), x, y + rise, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        });
-    }
-}
-
 // Re-evaluate visibility after the flyout transition, even if the fullscreen poll is asleep.
 /// `--preview start` with OXID_PREVIEW_TYPE: Start as it is with `q` typed.
 pub(crate) unsafe fn preview_type(q: &str) {

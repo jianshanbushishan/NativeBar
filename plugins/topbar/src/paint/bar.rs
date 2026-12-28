@@ -201,6 +201,22 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
+    // live Pomodoro mini-pill (visible only when running or paused mid-session)
+    if l.pomo.1 > l.pomo.0 {
+        let snap = pomodoro::snapshot();
+        let accent = if snap.mode == pomodoro::PomoMode::Break { GOOD } else { rgb(255, 107, 87) };
+        let pr = RECT { left: l.pomo.0, top: top + sc(4), right: l.pomo.1, bottom: bot - sc(4) };
+        let tint = mix(pal().bg, accent, if hot == POMO { 0.28 } else { 0.16 });
+        let edge = mix(tint, accent, 0.55);
+        fill(dc, pr, edge, sc(8));
+        fill(dc, RECT { left: pr.left + 1, top: pr.top + 1, right: pr.right - 1, bottom: pr.bottom - 1 }, tint, sc(7));
+        let dot_d = sc(6);
+        let dx = pr.left + sc(9);
+        fill(dc, RECT { left: dx, top: mid - dot_d / 2, right: dx + dot_d, bottom: mid + dot_d / 2 }, accent, dot_d);
+        SelectObject(dc, f_bold);
+        text(dc, &snap.mmss(), RECT { left: dx + dot_d + sc(4), top: pr.top, right: pr.right - sc(6), bottom: pr.bottom }, accent, DT_CENTER);
+    }
+
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     if l.clock.1 > l.clock.0 {
         let cb = cell(l.clock.0, l.clock.1 - l.clock.0);

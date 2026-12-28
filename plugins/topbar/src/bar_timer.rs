@@ -136,6 +136,36 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             poll_style_change(hwnd);
             outside_click::sweep();
             fly::sweep_ghost();
+            let now_cal = display_now();
+            let today_cal = (now_cal.wYear as i32, now_cal.wMonth as i32, now_cal.wDay as i32);
+            let due_todos = todo::poll_due(today_cal, now_cal.wHour as u8, now_cal.wMinute as u8);
+            for item in due_todos {
+                notif::push_local(
+                    t!("Напоминание", "Reminder", zh: "待办提醒", tw: "待辦提醒", ja: "リマインダー").into(),
+                    format!("{} ({:02}:{:02})", item.text, now_cal.wHour, now_cal.wMinute),
+                );
+            }
+            let pomo_was_active = pomodoro::snapshot().active();
+            if let Some(done) = pomodoro::tick(today_cal) {
+                if done.was_focus {
+                    if let Some(tid) = done.linked_todo {
+                        todo::bump_pomo(tid);
+                    }
+                }
+                let msg = if done.was_focus {
+                    let n = done.completed_today;
+                    tf!("Готово! Завершён цикл #{n}. Пора отдохнуть 5 мин.", "Focus #{n} done! Take a 5 min break.", zh: "已完成第 {n} 轮专注！建议休息 5 分钟。", tw: "已完成第 {n} 輪專注！建議休息 5 分鐘。", ja: "集中 #{n} 完了！5分間休憩しましょう。")
+                } else {
+                    t!("Перерыв окончен — пора вернуться к работе.", "Break finished — ready to focus again?", zh: "休息结束，准备好开始下一轮专注了吗？", tw: "休息結束，準備好開始下一輪專注了嗎？", ja: "休憩終了。次の集中をはじめましょう。").into()
+                };
+                notif::push_local(
+                    t!("Помодоро", "Pomodoro", zh: "WinRust 番茄钟", tw: "WinRust 番茄鐘", ja: "ポモドーロ").into(),
+                    msg,
+                );
+            }
+            if pomo_was_active || pomodoro::snapshot().active() {
+                InvalidateRect(hwnd, null(), 0);
+            }
             if bar_sliding() {
                 if should_defer_for_slide(true, bar_slide_overdue()) {
                     return;

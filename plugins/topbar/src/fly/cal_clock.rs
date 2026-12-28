@@ -1,114 +1,214 @@
-//! Calendar flyout live clock formatting and visibility/layout rules (#2709).
-//! Pure layout helpers live here so `calendar.rs`, `layout.rs`, `tiles.rs`,
-//! and `draw/pages/cal.rs` stay in sync and testable.
+//! Calendar flyout live clock formatting and adaptive vertical card metrics.
+//! Pure layout helpers keep `calendar.rs`, `cal_wheel.rs`, and `draw/pages/cal.rs` in sync.
 
 use super::*;
 
-pub(super) const CAL_CLOCK_H: i32 = 76;
+pub(super) const PAD: i32 = 10;
+pub(super) const CARD_GAP: i32 = 6;
+pub(super) const CARD_L: i32 = PAD;
+pub(super) const CARD_R: i32 = CAL_W - PAD;
+pub(super) const CAL_GRID_LEFT: i32 = 21;
+pub(super) const CAL_COL_W: i32 = 50;
+pub(super) const CAL_CELL_W: i32 = 46;
+pub(super) const CAL_CELL_H: i32 = 36;
+pub(super) const CAL_ROW_H: i32 = 38;
+pub(super) const CAL_HDR_H: i32 = 58;
+pub(super) const TODO_ROWS: usize = 3;
+pub(super) const TODO_ROW_H: i32 = 28;
+pub(super) const POMO_H: i32 = 62;
 
-/// Height of the live digital clock header above the calendar month grid (logical px).
-pub(super) fn cal_clock_height(show_clock: bool) -> i32 {
-    if show_clock { CAL_CLOCK_H } else { 0 }
+/// Whether the Notifications card is shown above the calendar.
+pub(super) fn cal_show_notifs(hide_opt: bool) -> bool { !hide_opt }
+pub(super) fn cal_notifs_on() -> bool { cal_show_notifs(crate::opt(Opt::CalNoNotifs) != 0) }
+
+/// Available logical height above/below the taskbar for the open flyout.
+pub(super) fn logical_room() -> i32 {
+    let room = BAR_ROOM.get();
+    let s = SCALE.get();
+    if room <= 0 || s <= 0.0 {
+        return 960;
+    }
+    (room as f32 / s).floor() as i32
 }
 
-/// Whether the Notifications section is shown in the calendar flyout.
-pub(super) fn cal_show_notifs(hide_opt: bool) -> bool {
-    !hide_opt
-}
-
-/// Vertical layout of the calendar flyout sections in logical px.
+/// Vertical layout of the calendar flyout's 3 stacked Fluent cards (logical px).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CalMetrics {
-    pub(super) clock_h: i32,
-    pub(super) note_y: i32,
-    pub(super) total_h: i32,
-    pub(super) show_clock: bool,
     pub(super) show_notifs: bool,
+    pub(super) notif_collapsed: bool,
+    pub(super) notif_rows: usize,
+    pub(super) todo_vis_rows: usize,
+    pub(super) notif_y: i32,
+    pub(super) notif_h: i32,
+    pub(super) cal_y: i32,
+    pub(super) cal_grid_y: i32,
+    pub(super) cal_sel_y: i32,
+    pub(super) cal_sel_h: i32,
+    pub(super) cal_h: i32,
+    pub(super) bottom_y: i32,
+    pub(super) todo_input_y: i32,
+    pub(super) rem_bar_y: i32,
+    pub(super) rem_bar_h: i32,
+    pub(super) todo_list_y: i32,
+    pub(super) todo_list_h: i32,
+    pub(super) pomo_y: i32,
+    pub(super) pomo_h: i32,
+    pub(super) bottom_h: i32,
+    pub(super) total_h: i32,
 }
 
-pub(super) fn cal_metrics_for(show_clock_opt: bool, hide_notifs: bool) -> CalMetrics {
-    let clock_h = cal_clock_height(show_clock_opt);
+fn build_metrics(
+    show_notifs: bool,
+    notif_collapsed: bool,
+    notif_rows: usize,
+    note_count: usize,
+    reading_note: bool,
+    show_sel_strip: bool,
+    rem_open: bool,
+    todo_vis_rows: usize,
+) -> CalMetrics {
+    let notif_y = PAD;
+    let notif_h = if !show_notifs {
+        0
+    } else if notif_collapsed {
+        36
+    } else if reading_note {
+        154
+    } else if note_count == 0 {
+        62
+    } else {
+        36 + 46 * notif_rows as i32 + 4
+    };
+
+    let cal_y = if show_notifs { notif_y + notif_h + CARD_GAP } else { PAD };
+    let cal_grid_y = cal_y + 112;
+    let cal_sel_y = cal_grid_y + 6 * CAL_ROW_H + 2;
+    let cal_sel_h = if show_sel_strip { 24 } else { 0 };
+    let cal_h = 112 + 6 * CAL_ROW_H + if cal_sel_h > 0 { cal_sel_h + 8 } else { 6 };
+
+    let bottom_y = cal_y + cal_h + CARD_GAP;
+    let todo_input_y = bottom_y + 32;
+    let rem_bar_y = todo_input_y + 32;
+    let rem_bar_h = if rem_open { 28 } else { 0 };
+    let todo_list_y = rem_bar_y + if rem_bar_h > 0 { rem_bar_h + 4 } else { 0 };
+    let todo_list_h = TODO_ROW_H * todo_vis_rows.max(1) as i32;
+    let pomo_y = todo_list_y + todo_list_h + 6;
+    let pomo_h = POMO_H;
+    let bottom_h = (pomo_y + pomo_h + 6) - bottom_y;
+    let total_h = bottom_y + bottom_h + PAD;
+
+    CalMetrics {
+        show_notifs,
+        notif_collapsed,
+        notif_rows,
+        todo_vis_rows: todo_vis_rows.max(1),
+        notif_y,
+        notif_h,
+        cal_y,
+        cal_grid_y,
+        cal_sel_y,
+        cal_sel_h,
+        cal_h,
+        bottom_y,
+        todo_input_y,
+        rem_bar_y,
+        rem_bar_h,
+        todo_list_y,
+        todo_list_h,
+        pomo_y,
+        pomo_h,
+        bottom_h,
+        total_h,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cal_metrics_for(
+    hide_notifs: bool,
+    notif_collapsed: bool,
+    note_count: usize,
+    reading_note: bool,
+    show_sel_strip: bool,
+    rem_open: bool,
+    todo_rows: usize,
+    avail_h: i32,
+) -> CalMetrics {
     let show_notifs = cal_show_notifs(hide_notifs);
-    let note_y = clock_h + CAL_H;
-    let total_h = note_y + if show_notifs { NOTES_H } else { 0 };
-    CalMetrics { clock_h, note_y, total_h, show_clock: clock_h > 0, show_notifs }
+    let mut notif_rows = if !show_notifs || notif_collapsed || note_count == 0 {
+        0
+    } else if reading_note {
+        1
+    } else {
+        note_count.min(crate::notif::ROWS)
+    };
+    let mut todo_vis_rows = todo_rows.clamp(1, TODO_ROWS);
+
+    // Gracefully reduce visible scrollable rows when monitor height is tight (e.g. 1080p @ 150% DPI).
+    let mut m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, rem_open, todo_vis_rows);
+    while m.total_h > avail_h && (notif_rows > 1 || todo_vis_rows > 1) {
+        if notif_rows > 1 && !reading_note {
+            notif_rows -= 1;
+        } else if todo_vis_rows > 1 {
+            todo_vis_rows -= 1;
+        } else {
+            break;
+        }
+        m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, rem_open, todo_vis_rows);
+    }
+    m
 }
 
 pub(super) fn cal_metrics() -> CalMetrics {
+    let note_count = if cal_notifs_on() {
+        crate::notif::merged_snapshot().map_or(0, |v| v.len())
+    } else {
+        0
+    };
+    let today = local_ymd();
+    let picked = pick_day();
+    let has_tag = crate::lunar::from_solar(picked.0, picked.1, picked.2)
+        .is_some_and(|l| l.badge_tag().is_some());
+    let show_sel = picked != today || has_tag;
+    let todo_rows = crate::todo::list_for(picked, cal_todo_input::show_all()).len();
     cal_metrics_for(
-        crate::opt(Opt::CalClock) != 0,
         crate::opt(Opt::CalNoNotifs) != 0,
+        cal_todo_input::notif_collapsed(),
+        note_count,
+        READING.get().is_some(),
+        show_sel,
+        cal_todo_input::rem_open(),
+        todo_rows,
+        logical_room(),
     )
 }
 
-pub(super) fn cal_clock_on() -> bool { cal_metrics().show_clock }
-pub(super) fn cal_notifs_on() -> bool { cal_metrics().show_notifs }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClockMode {
-    System,
     H12,
     H24,
 }
 
-/// Picks 12h/24h/system formatting for the calendar live clock from topbar's clock settings.
-pub(super) fn resolve_clock_mode(hour_setting: u8, forced_24h: Option<bool>, has_offset: bool) -> ClockMode {
+/// Default calendar clock is always 24h unless the user explicitly selected 12h.
+pub(super) fn resolve_clock_mode(hour_setting: u8, forced_24h: Option<bool>) -> ClockMode {
     match hour_setting {
         12 => ClockMode::H12,
         24 => ClockMode::H24,
-        _ if forced_24h.unwrap_or(has_offset) => ClockMode::H24,
-        _ => ClockMode::System,
+        _ if forced_24h == Some(false) => ClockMode::H12,
+        _ => ClockMode::H24,
     }
 }
 
-/// Pure digital clock formatting with seconds (`HH:MM:SS` or `h:mm:ss AM/PM`).
-pub(super) fn format_clock_hms(hour: u16, minute: u16, second: u16, mode: ClockMode) -> String {
-    let (h, m, s) = (hour % 24, minute % 60, second % 60);
+/// Returns `(main_hm, muted_sec_suffix)` for the tight baseline clock in 方案 C header.
+pub(super) unsafe fn cal_clock_hm_sec(t: &SYSTEMTIME) -> (String, String) {
+    let (_, h24) = crate::clock_prefs();
+    let mode = resolve_clock_mode(crate::settings::clock_format::hour_mode(), h24);
+    let (h, m, s) = (t.wHour % 24, t.wMinute % 60, t.wSecond % 60);
     match mode {
+        ClockMode::H24 => (format!("{h:02}:{m:02}"), format!(":{s:02}")),
         ClockMode::H12 => {
             let h12 = match h % 12 { 0 => 12, v => v };
-            let suffix = if h < 12 { "AM" } else { "PM" };
-            format!("{h12}:{m:02}:{s:02} {suffix}")
+            (format!("{h12}:{m:02}"), format!(":{s:02}"))
         }
-        ClockMode::H24 | ClockMode::System => format!("{h:02}:{m:02}:{s:02}"),
-    }
-}
-
-/// Formats `t` with seconds for the Calendar live clock, honoring topbar's 12h/24h preferences.
-pub(super) unsafe fn cal_clock_time(t: &SYSTEMTIME) -> String {
-    let (off, h24) = crate::clock_prefs();
-    match resolve_clock_mode(crate::settings::clock_format::hour_mode(), h24, off.is_some()) {
-        ClockMode::H24 => format_clock_hms(t.wHour, t.wMinute, t.wSecond, ClockMode::H24),
-        ClockMode::H12 => {
-            let mut buf = [0u16; 40];
-            let pat = wide("h:mm:ss tt");
-            let n = GetTimeFormatW(0x0400, 0, t, pat.as_ptr(), buf.as_mut_ptr(), buf.len() as i32);
-            if n > 1 {
-                String::from_utf16_lossy(&buf[..n as usize - 1])
-            } else {
-                format_clock_hms(t.wHour, t.wMinute, t.wSecond, ClockMode::H12)
-            }
-        }
-        ClockMode::System => {
-            let mut buf = [0u16; 40];
-            let n = GetTimeFormatW(0x0400, 0, t, null(), buf.as_mut_ptr(), buf.len() as i32);
-            if n > 1 {
-                String::from_utf16_lossy(&buf[..n as usize - 1])
-            } else {
-                format_clock_hms(t.wHour, t.wMinute, t.wSecond, ClockMode::H24)
-            }
-        }
-    }
-}
-
-/// Full localized date line shown under the Calendar live clock.
-pub(super) unsafe fn cal_clock_date(t: &SYSTEMTIME) -> String {
-    let mut buf = [0u16; 80];
-    let n = GetDateFormatW(0x0400, 2 /* DATE_LONGDATE */, t, null(), buf.as_mut_ptr(), buf.len() as i32);
-    if n > 1 {
-        String::from_utf16_lossy(&buf[..n as usize - 1])
-    } else {
-        format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
     }
 }
 
@@ -117,46 +217,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_height_and_visibility_helpers_respect_options() {
-        assert_eq!(cal_clock_height(false), 0);
-        assert_eq!(cal_clock_height(true), CAL_CLOCK_H);
-        assert!(cal_show_notifs(false));
-        assert!(!cal_show_notifs(true));
+    fn calendar_metrics_stack_and_adapt_to_tight_room() {
+        let empty = cal_metrics_for(false, false, 0, false, false, false, 1, 960);
+        assert!(empty.notif_y < empty.cal_y);
+        assert!(empty.cal_y + empty.cal_h < empty.bottom_y);
+        assert!(empty.todo_list_y < empty.pomo_y);
+        assert_eq!(empty.notif_h, 62);
+
+        let collapsed = cal_metrics_for(false, true, 3, false, false, false, 1, 960);
+        assert_eq!(collapsed.notif_h, 36);
+        assert!(collapsed.total_h < empty.total_h);
+
+        let hidden = cal_metrics_for(true, false, 3, false, false, false, 1, 960);
+        assert_eq!(hidden.notif_h, 0);
+        assert_eq!(hidden.cal_y, PAD);
+        assert!(hidden.total_h < collapsed.total_h);
+
+        // At 150% DPI on 1080p (~653 logical px room), rows adapt cleanly to fit without clipping.
+        let tight = cal_metrics_for(false, false, 3, false, false, false, 3, 653);
+        assert!(tight.total_h <= 653, "tight total_h {} exceeded 653", tight.total_h);
+        assert!(tight.notif_rows >= 1 && tight.todo_vis_rows >= 1);
     }
 
     #[test]
-    fn calendar_metrics_shrink_compactly_when_sections_are_hidden() {
-        let full = cal_metrics_for(false, false);
-        assert_eq!((full.clock_h, full.note_y, full.total_h), (0, CAL_H, CAL_H + NOTES_H));
-
-        let with_clock = cal_metrics_for(true, false);
-        assert_eq!(with_clock.clock_h, CAL_CLOCK_H);
-        assert_eq!(with_clock.note_y, CAL_CLOCK_H + CAL_H);
-        assert_eq!(with_clock.total_h, CAL_CLOCK_H + CAL_H + NOTES_H);
-
-        let clock_only = cal_metrics_for(true, true);
-        assert_eq!(clock_only.total_h, CAL_CLOCK_H + CAL_H);
-        assert!(!clock_only.show_notifs && clock_only.show_clock);
-
-        let bare = cal_metrics_for(false, true);
-        assert_eq!(bare.total_h, CAL_H);
-    }
-
-    #[test]
-    fn clock_mode_and_hms_formatting_cover_12h_and_24h() {
-        assert_eq!(resolve_clock_mode(24, Some(false), false), ClockMode::H24);
-        assert_eq!(resolve_clock_mode(12, Some(true), true), ClockMode::H12);
-        assert_eq!(resolve_clock_mode(0, Some(true), false), ClockMode::H24);
-        assert_eq!(resolve_clock_mode(0, Some(false), true), ClockMode::System);
-        assert_eq!(resolve_clock_mode(0, None, true), ClockMode::H24);
-        assert_eq!(resolve_clock_mode(0, None, false), ClockMode::System);
-
-        assert_eq!(format_clock_hms(0, 5, 9, ClockMode::H24), "00:05:09");
-        assert_eq!(format_clock_hms(13, 45, 59, ClockMode::H24), "13:45:59");
-        assert_eq!(format_clock_hms(23, 59, 59, ClockMode::H24), "23:59:59");
-        assert_eq!(format_clock_hms(0, 5, 9, ClockMode::H12), "12:05:09 AM");
-        assert_eq!(format_clock_hms(12, 0, 0, ClockMode::H12), "12:00:00 PM");
-        assert_eq!(format_clock_hms(13, 7, 8, ClockMode::H12), "1:07:08 PM");
-        assert_eq!(format_clock_hms(23, 59, 59, ClockMode::H12), "11:59:59 PM");
+    fn clock_mode_defaults_to_24h() {
+        assert_eq!(resolve_clock_mode(0, None), ClockMode::H24);
+        assert_eq!(resolve_clock_mode(0, Some(true)), ClockMode::H24);
+        assert_eq!(resolve_clock_mode(0, Some(false)), ClockMode::H12);
+        assert_eq!(resolve_clock_mode(12, None), ClockMode::H12);
+        assert_eq!(resolve_clock_mode(24, Some(false)), ClockMode::H24);
     }
 }

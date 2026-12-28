@@ -9,6 +9,7 @@ mod cal_keys;
 mod cal_wheel;
 mod calendar;
 mod cal_clock;
+mod cal_todo_input;
 mod tiles;
 pub(crate) mod menus; // the bar's right-click menu; its labels are shown in the settings' Bar menu page too
 mod admin;
@@ -42,7 +43,7 @@ use actions_panel::launch_from_start;
 use hover::*;
 use layout::*;
 use open::*;
-pub(crate) use open::{move_over_second_pill, preview_start_settings};
+pub(crate) use open::preview_start_settings;
 use panel::*;
 use pos::*;
 use pos::ORDER; // ours, not the bar's of the same name
@@ -52,7 +53,7 @@ use wheel::*;
 use wnd::{proc, unfocused_unwatch, unfocused_watch};
 pub(crate) use wnd::{on_external_foreground, open_window};
 pub use panel::{close, close_now, init, preview_start, toggle, toggle_click};
-pub(crate) use panel::{move_over_pill, preview_type, sweep_ghost, typed};
+pub(crate) use panel::{preview_type, sweep_ghost};
 pub(crate) use pos::{move_menu, move_to_bar};
 pub use state::{MItem, sleep_now};
 pub(crate) use state::active_hwnd;
@@ -119,6 +120,22 @@ enum Act {
     Note(u32), // dismiss this notification
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
+    NoteCollapse,
+    NoteDnd,
+    TodoScope,
+    TodoInput,
+    TodoDraftRem,
+    TodoAdd,
+    TodoToggle(u64),
+    TodoRemind(u64),
+    TodoLinkPomo(u64),
+    TodoDelete(u64),
+    RemStep(i16),
+    RemClear,
+    RemApply,
+    PomoToggle,
+    PomoReset,
+    PomoMode(u8),
     App(usize), // index into the filtered list
     StartLetter(usize), // fixed first-letter navigation rail of the grouped All list
     StartScroll, // the strip of Start’s scrollbar

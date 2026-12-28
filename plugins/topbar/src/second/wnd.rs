@@ -13,11 +13,8 @@ fn preview_target(hwnd: HWND, (on, hit): (HWND, i32)) -> Option<i32> {
     (on == hwnd && hit > 0).then_some(hit) // Start is 0 and tray and status items are negative
 }
 
-/// The previews of the windows behind the button the pointer rests on (#2550), or Search's tip.
+/// The previews of the windows behind the button the pointer rests on (#2550).
 unsafe fn preview(hwnd: HWND) {
-    if HOT.get() == (hwnd, SEARCH) && !fly::any_open() {
-        return search::tip(hwnd);
-    }
     let Some(h) = preview_target(hwnd, HOT.get()) else { return };
     if fly::any_open() {
         return;
@@ -48,7 +45,6 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
         NONE if msg == WM_LBUTTONDOWN => if fly::any_open() { fly::close(); },
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
-        SEARCH if msg == WM_LBUTTONDOWN => search::open(hwnd),
         0 if msg == WM_LBUTTONDOWN => if !crate::start_program::open_chosen() { panel(hwnd, fly::Kind::Start) },
         1.. => {
             if msg == WM_LBUTTONDOWN && fly::any_open() { fly::close(); }

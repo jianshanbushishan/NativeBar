@@ -1,20 +1,21 @@
-//! topbar flyouts: the month grid and notifications.
-//! (split out of fly.rs; shares its items through `super::*`).
+//! topbar flyouts: the lunar month grid, top notifications, To-Do list, and Pomodoro hit layout.
+
 use super::*;
+
 /// January..December in the UI language; Japanese and Chinese name the month by its number (see `month_title`).
 pub(super) fn month_name(m: i32) -> &'static str {
     [
         t!("Январь", "January", ar: "يناير", ja: "1月", pt: "Janeiro", zh: "1月", es: "Enero", de: "Januar", fr: "Janvier", tr: "Ocak", tw: "1月", uk: "Січень", pl: "Styczeń"),
         t!("Февраль", "February", ar: "فبراير", ja: "2月", pt: "Fevereiro", zh: "2月", es: "Febrero", de: "Februar", fr: "Février", tr: "Şubat", tw: "2月", uk: "Лютий", pl: "Luty"),
         t!("Март", "March", ar: "مارس", ja: "3月", pt: "Março", zh: "3月", es: "Marzo", de: "März", fr: "Mars", tr: "Mart", tw: "3月", uk: "Березень", pl: "Marzec"),
-        t!("Апрель", "April", ar: "أبريل", ja: "4月", pt: "Abril", zh: "4月", es: "Abril", fr: "Avril", tr: "Nisan", tw: "4月", uk: "Квітень", de: "April", pl: "Kwiecień"),
+        t!("Апрель", "April", ar: "أبريل", ja: "4月", pt: "Abril", zh: "4月", es: "Abril", de: "April", fr: "Avril", tr: "Nisan", tw: "4月", uk: "Квітень", pl: "Kwiecień"),
         t!("Май", "May", ar: "مايو", ja: "5月", pt: "Maio", zh: "5月", es: "Mayo", de: "Mai", fr: "Mai", tr: "Mayıs", tw: "5月", uk: "Травень", pl: "Maj"),
         t!("Июнь", "June", ar: "يونيو", ja: "6月", pt: "Junho", zh: "6月", es: "Junio", de: "Juni", fr: "Juin", tr: "Haziran", tw: "6月", uk: "Червень", pl: "Czerwiec"),
         t!("Июль", "July", ar: "يوليو", ja: "7月", pt: "Julho", zh: "7月", es: "Julio", de: "Juli", fr: "Juillet", tr: "Temmuz", tw: "7月", uk: "Липень", pl: "Lipiec"),
-        t!("Август", "August", ar: "أغسطس", ja: "8月", pt: "Agosto", zh: "8月", es: "Agosto", fr: "Août", tr: "Ağustos", tw: "8月", uk: "Серпень", de: "August", pl: "Sierpień"),
-        t!("Сентябрь", "September", ar: "سبتمبر", ja: "9月", pt: "Setembro", zh: "9月", es: "Septiembre", fr: "Septembre", tr: "Eylül", tw: "9月", uk: "Вересень", de: "September", pl: "Wrzesień"),
+        t!("Август", "August", ar: "أغسطس", ja: "8月", pt: "Agosto", zh: "8月", es: "Agosto", de: "August", fr: "Août", tr: "Ağustos", tw: "8月", uk: "Серпень", pl: "Sierpień"),
+        t!("Сентябрь", "September", ar: "سبتمبر", ja: "9月", pt: "Setembro", zh: "9月", es: "Septiembre", fr: "Septembre", tr: "Eylül", tw: "9月", uk: "Вересень", pl: "Wrzesień"),
         t!("Октябрь", "October", ar: "أكتوبر", ja: "10月", pt: "Outubro", zh: "10月", es: "Octubre", de: "Oktober", fr: "Octobre", tr: "Ekim", tw: "10月", uk: "Жовтень", pl: "Październik"),
-        t!("Ноябрь", "November", ar: "نوفمبر", ja: "11月", pt: "Novembro", zh: "11月", es: "Noviembre", fr: "Novembre", tr: "Kasım", tw: "11月", uk: "Листопад", de: "November", pl: "Listopad"),
+        t!("Ноябрь", "November", ar: "نوفمبر", ja: "11月", pt: "Novembro", zh: "11月", es: "Noviembre", fr: "Novembre", tr: "Kasım", tw: "11月", uk: "Листопад", pl: "Listopad"),
         t!("Декабрь", "December", ar: "ديسمبر", ja: "12月", pt: "Dezembro", zh: "12月", es: "Diciembre", de: "Dezember", fr: "Décembre", tr: "Aralık", tw: "12月", uk: "Грудень", pl: "Grudzień"),
     ][(m.clamp(1, 12) - 1) as usize]
 }
@@ -34,23 +35,28 @@ pub(super) fn weekday_initials() -> [&'static str; 7] {
         t!("Вт", "Tu", ar: "ث", ja: "火", pt: "ter", zh: "二", es: "Ma", de: "Di", fr: "Ma", tr: "Sa", tw: "二", uk: "Вт", pl: "wt"),
         t!("Ср", "We", ar: "ر", ja: "水", pt: "qua", zh: "三", es: "Mi", de: "Mi", fr: "Me", tr: "Ça", tw: "三", uk: "Ср", pl: "śr"),
         t!("Чт", "Th", ar: "خ", ja: "木", pt: "qui", zh: "四", es: "Ju", de: "Do", fr: "Je", tr: "Pe", tw: "四", uk: "Чт", pl: "cz"),
-        t!("Пт", "Fr", ar: "ج", ja: "金", pt: "sex", zh: "五", es: "Vi", fr: "Ve", tr: "Cu", tw: "五", uk: "Пт", de: "Fr", pl: "pt"),
-        t!("Сб", "Sa", ar: "س", ja: "土", pt: "sáb", zh: "六", es: "Sá", tr: "Ct", tw: "六", uk: "Сб", de: "Sa", pl: "so"),
+        t!("Пт", "Fr", ar: "ج", ja: "金", pt: "sex", zh: "五", es: "Vi", fr: "Ve", tr: "Cu", tw: "五", uk: "Пт", pl: "pt"),
+        t!("Сб", "Sa", ar: "س", ja: "土", pt: "sáb", zh: "六", es: "Sá", tr: "Ct", tw: "六", uk: "Сб", pl: "so"),
         t!("Вс", "Su", ar: "أ", ja: "日", pt: "dom", zh: "日", es: "Do", de: "So", fr: "Di", tr: "Pz", tw: "日", uk: "Нд", pl: "nd"),
     ]
 }
 
-/// Drawing and hit testing share the same rows. Expand into the existing notification area.
-pub(super) fn note_cards(list: &[crate::notif::Note], w: i32) -> impl Iterator<Item = (&crate::notif::Note, RECT, RECT)> {
-    let note_y = cal_metrics().note_y;
+/// Notification cards in the top card; card rect ends left of the dismiss button for zero overlap.
+/// Returned `RECT`s are ALREADY DPI-scaled physical pixels (produced by `r(...)`).
+pub(super) fn note_cards(list: &[crate::notif::Note], w: i32, cm: CalMetrics) -> impl Iterator<Item = (&crate::notif::Note, RECT, RECT)> {
     let reading = READING.get().filter(|id| list.iter().any(|n| n.id == *id));
-    list.iter().filter(move |n| reading.is_none_or(|id| id == n.id))
-        .take(crate::notif::ROWS).enumerate().map(move |(i, n)| {
-            let top = note_y + 40 + 56 * i as i32;
-            let bottom = if reading.is_some() { note_y + NOTES_H - 10 } else { top + 50 };
-            (n, r(14, top, w - 14, bottom), r(w - 48, top + 8, w - 20, top + 36))
+    let limit = if reading.is_some() { 1 } else { cm.notif_rows.max(1) };
+    list.iter()
+        .filter(move |n| reading.is_none_or(|id| id == n.id))
+        .take(limit)
+        .enumerate()
+        .map(move |(i, n)| {
+            let top = cm.notif_y + 36 + 46 * i as i32;
+            let bottom = if reading.is_some() { cm.notif_y + cm.notif_h - 8 } else { top + 42 };
+            (n, r(18, top, w - 48, bottom), r(w - 46, top + 7, w - 20, top + 33))
         })
 }
+
 /// Monday-first column of the 1st, and the days in month `m` of year `y`.
 pub(super) fn cal_grid(y: i32, m: i32) -> (i32, i32) {
     let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
@@ -71,7 +77,7 @@ pub(super) fn days_from_civil(y: i32, m: u32, d: u32) -> i32 {
     let yoe = y.rem_euclid(400) as u32;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe as i32 - 719468
+    era * 146_097 + doe as i32 - 719_468
 }
 
 /// Today's `(year, month, day)` in the displayed time zone.
@@ -92,24 +98,9 @@ pub(super) fn day_distance(today: (i32, i32, i32), picked: (i32, i32, i32)) -> O
             cs: "Zbývá dní: {n}", es: "Días restantes: {n}", de: "Tage bis dahin: {n}", fr: "Jours restants : {n}",
             tr: "Kalan gün: {n}", ko: "오늘부터 {n}일 후", uk: "Днів до дати: {n}", pl: "Za dni: {n}")),
         std::cmp::Ordering::Less => Some(tf!("Дней назад: {n}", "Days ago: {n}", ar: "قبل أيام: {n}",
-            ja: "{n}日前", pt: "Dias atrás: {n}", zh: "距今天已过 {n} 天", tw: "距今天已過 {n} 天",
+            ja: "{n}日前", pt: "Dias atrás: {n}", zh: "已过 {n} 天", tw: "已過 {n} 天",
             cs: "Uplynulo dní: {n}", es: "Días transcurridos: {n}", de: "Vor {n} Tagen", fr: "Jours écoulés : {n}",
             tr: "Geçen gün: {n}", ko: "오늘부터 {n}일 전", uk: "Днів тому: {n}", pl: "Dni temu: {n}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn calendar_distance_counts_civil_days_in_both_directions() {
-        let leap = (2024, 2, 29);
-        assert_eq!(day_distance(leap, leap), None);
-        assert_eq!(day_distance((2024, 2, 28), (2024, 3, 1)).as_deref(), Some("Дней до даты: 2"));
-        assert_eq!(day_distance((2024, 3, 1), leap).as_deref(), Some("Дней назад: 1"));
-        assert_eq!(day_distance((2025, 1, 1), (2024, 12, 31)).as_deref(), Some("Дней назад: 1"));
-        assert_eq!(day_distance((2023, 12, 31), (2024, 12, 31)).as_deref(), Some("Дней до даты: 366"));
     }
 }
 
@@ -119,26 +110,110 @@ pub(super) fn pick_day() -> (i32, i32, i32) {
     if p.0 == 0 { local_ymd() } else { p }
 }
 
-// Match the buttons and notifications to the same visible page.
-// A mouse move only searches the prepared hit list, even during the opening slide.
+pub(super) fn browsing_away() -> bool {
+    let today = local_ymd();
+    CAL.get() != (today.0, today.1) || pick_day() != today
+}
+
+/// All non-overlapping hit-test rectangles for `Kind::Cal`.
+pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
+    let cm = cal_metrics();
+    let mut v = Vec::new();
+
+    // Card 1 (TOP): Notifications
+    if cm.show_notifs {
+        v.push((r(16, cm.notif_y + 4, 174, cm.notif_y + 32), Act::NoteCollapse));
+        v.push((r(w - 152, cm.notif_y + 4, w - 88, cm.notif_y + 32), Act::NoteDnd));
+        let page = calendar_page();
+        if !cm.notif_collapsed {
+            if let Some(list) = page.notes.as_ref().filter(|l| !l.is_empty()) {
+                v.push((r(w - 84, cm.notif_y + 4, w - 16, cm.notif_y + 32), Act::NoteClear));
+                v.extend(note_cards(list, w, cm).flat_map(|(n, rect, x)| [(rect, Act::NoteOpen(n.id)), (x, Act::Note(n.id))]));
+            }
+        }
+    }
+
+    // Card 2 (MIDDLE): Month navigation + 42 calendar day cells
+    if browsing_away() {
+        v.push((r(w - 138, cm.cal_y + 63, w - 88, cm.cal_y + 87), Act::CalToday));
+    }
+    v.push((r(w - 82, cm.cal_y + 62, w - 54, cm.cal_y + 88), Act::CalPrev));
+    v.push((r(w - 50, cm.cal_y + 62, w - 22, cm.cal_y + 88), Act::CalNext));
+
+    let (y, m) = CAL.get();
+    let first = cal_grid(y, m).0;
+    v.extend((1 - first..=42 - first).map(|d| {
+        let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
+        let l = CAL_GRID_LEFT + CAL_COL_W * col + 2;
+        let t = cm.cal_grid_y + CAL_ROW_H * row;
+        (r(l, t, l + CAL_CELL_W, t + CAL_CELL_H), Act::CalDay(d))
+    }));
+
+    // Card 3 (BOTTOM): To-Do list + inline reminder stepper + Simplified Pomodoro
+    v.push((r(w - 134, cm.bottom_y + 6, w - 66, cm.bottom_y + 28), Act::TodoScope));
+    v.push((r(20, cm.todo_input_y, w - 124, cm.todo_input_y + 28), Act::TodoInput));
+    v.push((r(w - 118, cm.todo_input_y, w - 68, cm.todo_input_y + 28), Act::TodoDraftRem));
+    v.push((r(w - 62, cm.todo_input_y, w - 20, cm.todo_input_y + 28), Act::TodoAdd));
+
+    if cm.rem_bar_h > 0 {
+        let ry = cm.rem_bar_y;
+        v.push((r(20, ry, 52, ry + 24), Act::RemStep(-60)));
+        v.push((r(56, ry, 88, ry + 24), Act::RemStep(60)));
+        v.push((r(150, ry, 180, ry + 24), Act::RemStep(-5)));
+        v.push((r(184, ry, 214, ry + 24), Act::RemStep(5)));
+        v.push((r(220, ry, 268, ry + 24), Act::RemStep(i16::MAX)));
+        v.push((r(274, ry, 318, ry + 24), Act::RemClear));
+        v.push((r(324, ry, w - 20, ry + 24), Act::RemApply));
+    }
+
+    let todos = crate::todo::list_for(pick_day(), cal_todo_input::show_all());
+    let start = cal_todo_input::scroll().min(todos.len().saturating_sub(cm.todo_vis_rows));
+    for (i, item) in todos.iter().skip(start).take(cm.todo_vis_rows).enumerate() {
+        let row_y = cm.todo_list_y + TODO_ROW_H * i as i32;
+        v.push((r(20, row_y + 2, 44, row_y + 26), Act::TodoToggle(item.id)));
+        v.push((r(w - 94, row_y + 2, w - 72, row_y + 26), Act::TodoRemind(item.id)));
+        v.push((r(w - 68, row_y + 2, w - 46, row_y + 26), Act::TodoLinkPomo(item.id)));
+        v.push((r(w - 42, row_y + 2, w - 20, row_y + 26), Act::TodoDelete(item.id)));
+    }
+
+    // Simplified 2-line Pomodoro controls
+    v.push((r(w - 120, cm.pomo_y + 5, w - 58, cm.pomo_y + 33), Act::PomoToggle));
+    v.push((r(w - 52, cm.pomo_y + 5, w - 20, cm.pomo_y + 33), Act::PomoReset));
+    v.push((r(20, cm.pomo_y + 39, 90, cm.pomo_y + 60), Act::PomoMode(0)));
+    v.push((r(96, cm.pomo_y + 39, 162, cm.pomo_y + 60), Act::PomoMode(1)));
+    v
+}
+
 #[derive(Default, PartialEq)]
 pub(super) struct CalendarPage {
     month: (i32, i32),
     today: (i32, i32, i32),
     picked: (i32, i32, i32),
-    layout: (i32, bool),
+    metrics: Option<CalMetrics>,
     scale: i32,
     pub(super) notes: Option<Vec<crate::notif::Note>>,
     pub(super) first: usize,
     pub(super) total: usize,
     reading: Option<u32>,
+    local_gen: u64,
+    dnd: bool,
+    todo_gen: u64,
+    todo_show_all: bool,
+    todo_scroll: usize,
+    todo_focus: bool,
+    todo_draft: String,
+    todo_draft_rem: Option<(u8, u8)>,
+    todo_rem_open: bool,
+    todo_edit_rem: Option<(u64, u8, u8)>,
+    pomo_gen: u64,
+    pomo_remaining: u32,
 }
 
 thread_local! {
     static PAGE: RefCell<std::rc::Rc<CalendarPage>> = RefCell::default();
     static HITS: RefCell<Vec<(RECT, Act)>> = const { RefCell::new(Vec::new()) };
     static FIRST: Cell<usize> = const { Cell::new(0) };
-    static WHEEL: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // (cards detent acc, open body px rem)
+    static WHEEL: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
 pub(super) fn calendar_page() -> std::rc::Rc<CalendarPage> {
@@ -151,20 +226,41 @@ pub(super) fn reset_notes() {
     READING.set(None);
 }
 
-pub(super) fn reset_note_scroll() { NOTE_SCROLL.set(0); WHEEL.set((WHEEL.get().0, 0)); }
-
-fn note_start(first: usize, total: usize, steps: i32) -> usize {
-    first.saturating_add_signed(steps as isize).min(total.saturating_sub(crate::notif::ROWS))
+pub(super) fn reset_note_scroll() {
+    NOTE_SCROLL.set(0);
+    WHEEL.set((WHEEL.get().0, 0));
 }
 
-/// The wheel message has screen coordinates. Only the card viewport consumes it.
+fn note_start(first: usize, total: usize, steps: i32, visible: usize) -> usize {
+    first.saturating_add_signed(steps as isize).min(total.saturating_sub(visible.max(1)))
+}
+
+/// Scrolls the top notifications card or the bottom To-Do list under the pointer.
 pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
+    if ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W) {
+        return;
+    }
     let cm = cal_metrics();
-    if !cm.show_notifs || ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W)
-        || pt.y < sc(cm.note_y + 40) || pt.y >= sc(cm.note_y + NOTES_H - 8) {
+    let in_notifs = cm.show_notifs && !cm.notif_collapsed
+        && pt.y >= sc(cm.notif_y + 32) && pt.y < sc(cm.notif_y + cm.notif_h);
+    let in_todos = pt.y >= sc(cm.todo_list_y) && pt.y < sc(cm.todo_list_y + cm.todo_list_h);
+    if !in_notifs && !in_todos {
         return;
     }
     let (mut acc, mut rem) = WHEEL.get();
+    if in_todos {
+        let steps = wheel_detents(&mut acc, delta);
+        WHEEL.set((acc, rem));
+        let total = crate::todo::list_for(pick_day(), cal_todo_input::show_all()).len();
+        let max_start = total.saturating_sub(cm.todo_vis_rows);
+        let next = cal_todo_input::scroll().saturating_add_signed(-steps as isize).min(max_start);
+        if next == cal_todo_input::scroll() { return; }
+        cal_todo_input::set_scroll(next);
+        refresh_calendar();
+        hover_calendar(hw);
+        InvalidateRect(hw, null(), 0);
+        return;
+    }
     if READING.get().is_some() {
         let px = wheel_scroll_px(&mut rem, delta, sc(36));
         WHEEL.set((acc, rem));
@@ -174,7 +270,7 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
         let steps = wheel_detents(&mut acc, delta);
         WHEEL.set((acc, rem));
         let page = calendar_page();
-        let first = note_start(page.first, page.total, -steps);
+        let first = note_start(page.first, page.total, -steps, cm.notif_rows);
         if first == page.first { return; }
         FIRST.set(first);
         refresh_calendar();
@@ -188,28 +284,59 @@ pub(super) fn refresh_calendar() -> bool {
     let picked = pick_day();
     let month = CAL.get();
     let cm = cal_metrics();
-    // Copy only the cards in view. An incoming notification must not evict the open body.
     let mut total = 0;
     let mut first = 0;
-    let notes = if !cm.show_notifs { None } else {
-        crate::notif::LIST.lock().unwrap().as_ref().map(|list| {
+    let notes = if !cm.show_notifs {
+        None
+    } else {
+        crate::notif::merged_snapshot().map(|list| {
             total = list.len();
-            first = note_start(FIRST.get(), total, 0);
+            let vis = cm.notif_rows.max(1);
+            first = note_start(FIRST.get(), total, 0, vis);
             FIRST.set(first);
             if let Some(open) = list.iter().find(|n| Some(n.id) == READING.get()) {
                 return vec![open.clone()];
             }
             READING.set(None);
-            list.iter().skip(first).take(crate::notif::ROWS).cloned().collect()
+            list.iter().skip(first).take(vis).cloned().collect()
         })
     };
+    let pomo = crate::pomodoro::snapshot();
     let next = CalendarPage {
-        month, today, picked, layout: (cm.clock_h, cm.show_notifs), scale: sc(96),
-        notes, first, total, reading: READING.get(),
+        month,
+        today,
+        picked,
+        metrics: Some(cm),
+        scale: sc(96),
+        notes,
+        first,
+        total,
+        reading: READING.get(),
+        local_gen: crate::notif::local_gen(),
+        dnd: crate::quiet::on(),
+        todo_gen: crate::todo::generation(),
+        todo_show_all: cal_todo_input::show_all(),
+        todo_scroll: cal_todo_input::scroll(),
+        todo_focus: cal_todo_input::focused(),
+        todo_draft: cal_todo_input::draft(),
+        todo_draft_rem: cal_todo_input::draft_rem(),
+        todo_rem_open: cal_todo_input::rem_open(),
+        todo_edit_rem: cal_todo_input::edit_rem(),
+        pomo_gen: crate::pomodoro::generation(),
+        pomo_remaining: pomo.remaining,
     };
-    if *calendar_page() == next { return false; }
+    let prev_h = calendar_page().metrics.map(|m| m.total_h);
+    if *calendar_page() == next {
+        return false;
+    }
     PAGE.set(std::rc::Rc::new(next));
-    HITS.set(rects(Kind::Cal));
+    HITS.set(cal_rects(CAL_W));
+    if prev_h.is_some_and(|h| h != cm.total_h) && FLY.get() == Some(Kind::Cal) {
+        let hw = FH.get();
+        if !hw.is_null() {
+            unsafe { resize_state_panel(hw, Kind::Cal) };
+        }
+    }
     true
 }
 
@@ -228,16 +355,28 @@ pub(super) unsafe fn hover_calendar(hw: HWND) {
 }
 
 #[cfg(test)]
-mod scroll_tests {
-    use super::note_start;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_distance_counts_civil_days_in_both_directions() {
+        let leap = (2024, 2, 29);
+        assert_eq!(day_distance(leap, leap), None);
+        assert_eq!(day_distance((2024, 2, 28), (2024, 3, 1)).as_deref(), Some("Дней до даты: 2"));
+        assert_eq!(day_distance((2024, 3, 1), leap).as_deref(), Some("Дней назад: 1"));
+        assert_eq!(day_distance((2025, 1, 1), (2024, 12, 31)).as_deref(), Some("Дней назад: 1"));
+        assert_eq!(day_distance((2023, 12, 31), (2024, 12, 31)).as_deref(), Some("Дней до даты: 366"));
+    }
 
     #[test]
     fn notification_page_stays_full_and_reclamps_after_dismissals() {
         let rows = crate::notif::ROWS;
-        assert_eq!(note_start(0, rows + 3, 1), 1);
-        assert_eq!(note_start(1, rows + 3, 8), 3);
-        assert_eq!(note_start(3, rows + 1, 0), 1);
-        assert_eq!(note_start(1, rows, -3), 0);
-        assert_eq!(note_start(1, 0, 0), 0);
+        assert_eq!(note_start(0, rows + 3, 1, rows), 1);
+        assert_eq!(note_start(1, rows + 3, 8, rows), 3);
+        assert_eq!(note_start(3, rows + 1, 0, rows), 1);
+        assert_eq!(note_start(1, rows, -3, rows), 0);
+        assert_eq!(note_start(1, 0, 0, rows), 0);
+        assert_eq!(note_start(0, 4, 2, 2), 2);
+        assert_eq!(note_start(2, 4, 5, 2), 2);
     }
 }

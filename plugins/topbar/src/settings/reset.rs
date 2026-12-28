@@ -33,7 +33,7 @@ pub(super) unsafe fn reset_pillar(pillar: usize) {
             off!(
                 Opt::HideDelay, Opt::HideSlide, Opt::FitContent, Opt::Spacing, Opt::SideTitles,
                 Opt::FloatDock, Opt::DockSpace, Opt::OwnMonitor, Opt::AltTabPointer,
-                Opt::SecondNoStart, Opt::SecondNoSearch, Opt::SecondNoPins, Opt::SecondNoTray,
+                Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray,
                 Opt::SecondNoClock, Opt::SecondNoWidgets
             );
             reload_icons();
@@ -52,7 +52,7 @@ pub(super) unsafe fn reset_pillar(pillar: usize) {
             off!(
                 Opt::StartFirst, Opt::StartLogo, Opt::StartGrid, Opt::StartAll, Opt::StartRecent,
                 Opt::NoStartPins, Opt::NoStartSearch, Opt::HideStartPower, Opt::NoPowerConfirm,
-                Opt::NoSearch, Opt::SearchPill, Opt::NoTaskView, Opt::RecycleBin, Opt::Keyboard,
+                Opt::NoTaskView, Opt::RecycleBin, Opt::Keyboard,
                 Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats,
                 Opt::NoClock, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump, Opt::TrayIconPx
             );

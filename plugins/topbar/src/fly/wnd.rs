@@ -145,6 +145,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     {
         return result;
     }
+    if k == Kind::Cal && cal_todo_input::focused()
+        && let Some(result) = cal_todo_input::ime_message(hw, msg, wp, lp)
+    {
+        return result;
+    }
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16 & 0xffff) as i16 as i32);
     match msg {
         msg if msg == winrust_common::fg::WM_FORCE => {
@@ -259,7 +264,6 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if cal_notifs_on() { crate::notif::refresh(); }
                 let changed = refresh_calendar();
                 if changed { hover_calendar(hw); }
-                if !changed && !cal_clock_on() { return 0; }
             }
             if k == Kind::Quick {
                 QUICK_READ.with_borrow_mut(ReadSlot::request);

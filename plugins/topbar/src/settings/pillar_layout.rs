@@ -133,7 +133,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let mons = unsafe { crate::barmon::all() };
     let mut mm_heights = vec![row_h, row_h, row_h, row_h];
     if sec_on {
-        mm_heights.extend([row_h; 5]);
+        mm_heights.extend([row_h; 4]);
     }
     let mm_card = draw_card_block(
         ctx,
@@ -172,7 +172,6 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             if sec_on {
                 let items = [
                     (2120, Opt::SecondNoStart, t!("Пуск на доп. экранах", "Start on Secondary Bars", zh: "副屏显示开始按钮")),
-                    (2121, Opt::SecondNoSearch, t!("Поиск на доп. экранах", "Search on Secondary Bars", zh: "副屏显示搜索按钮")),
                     (2122, Opt::SecondNoPins, t!("Закреплённые на доп. экранах", "Pinned Apps on Secondary Bars", zh: "副屏显示固定应用")),
                     (2123, Opt::SecondNoTray, t!("Трей на доп. экранах", "Tray Icons on Secondary Bars", zh: "副屏显示系统托盘")),
                     (2124, Opt::SecondNoClock, t!("Часы на доп. экранах", "Clock on Secondary Bars", zh: "副屏显示时钟")),

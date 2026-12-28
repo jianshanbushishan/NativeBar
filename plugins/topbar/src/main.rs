@@ -49,7 +49,10 @@ mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testabl
 mod start_prefs; // live Start layout/grouping preferences
 mod start_index; // locale-aware first-letter index and navigation arithmetic (pure, tested)
 mod dropopen; // what a drop on an app's button does: pure, testable on the host
-mod notif; // notifications under the calendar
+mod notif; // notifications above the calendar
+mod lunar; // offline Chinese lunar calendar (1901-2100), solar terms, and festivals
+mod todo; // persistent To-Do items with scheduled HH:MM reminders
+mod pomodoro; // simplified 25m/5m Pomodoro timer engine
 mod lowbat; // the low battery notice without Explorer: once a level, the rule is pure
 mod quiet; // "Do not disturb"
 mod barmenu; // the bar's right-click menu: which items it has, in what order

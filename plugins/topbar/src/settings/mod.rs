@@ -103,7 +103,6 @@ pub(super) fn opt_name(o: Opt) -> &'static str {
         Opt::MemWidget => "MemWidget",
         Opt::NetWidget => "NetWidget",
         Opt::NeverCombine => "NeverCombine",
-        Opt::NoSearch => "NoSearch",
         Opt::Spacing => "Spacing",
         _ => "",
     }

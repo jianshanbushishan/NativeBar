@@ -33,14 +33,15 @@ pub(crate) const META_TTL: u64 = 4000;
 pub(crate) struct Layout {
     pub(crate) gear_x: i32,  // Style/Bar settings gear: far left normally, or right of Start when start_left is on
     pub(crate) start_x: i32, // Start (Windows) button: far left corner when start_left is on, or in the main group
-    pub(crate) x0: i32,      // first slot of the main group: Search, Task View, then Start (unless start_left) and apps
+    pub(crate) x0: i32,      // first slot of the main group: Task View, Recycle Bin, then Start (unless start_left) and apps
     pub(crate) bw: i32,
     pub(crate) gap: i32,
     pub(crate) power: (i32, i32),
     pub(crate) apps: (i32, i32),
     pub(crate) sys: (i32, i32),
-    pub(crate) lead: i32, // how many slots the row gives to search and Task View
+    pub(crate) lead: i32, // how many slots the row gives to Task View / Recycle Bin
     pub(crate) wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
+    pub(crate) pomo: (i32, i32), // live Pomodoro countdown pill between system/power and clock
     pub(crate) clock: (i32, i32),
     pub(crate) showdesk_x: i32, // the corner stays at the edge even when a player sits after the clock
     pub(crate) btn_x: Vec<i32>,
@@ -196,7 +197,8 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { crate::barmon::top() } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
-        TRASH | SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
+        TRASH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
+        POMO => (l.pomo.0 + l.pomo.1) / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.showdesk_x + sc(3),
         POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
