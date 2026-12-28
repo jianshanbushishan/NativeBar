@@ -179,11 +179,12 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         HubAction::PauseBar => {
             let lbl = t!("Восстановление панели задач Windows...", "Restoring Windows taskbar...", zh: "正在暂停并恢复原生任务栏...").to_string();
             spawn_job(h, lbl, || {
+                init_soft();
                 let exe = bar_dir().join("topbar.exe");
                 let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
                 let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
                 if exe.is_file() {
-                    let _ = winrust_common::launch::executable_args(&exe, &["--restore"]);
+                    let _ = run(&exe.to_string_lossy(), &["--restore"]);
                 }
                 winrust_common::settings::ensure_explorer_shell();
                 Ok(t!("Панель приостановлена, задача Windows восстановлена.", "WinRust Bar paused and stock taskbar restored.", zh: "已暂停 WinRust Bar 并恢复原生 Windows 任务栏。").into())

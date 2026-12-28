@@ -24,7 +24,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, CreateFontW, CreatePen, CreateSolidBrush,
     DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, FillRect, GetStockObject, HDC, HFONT,
-    HGDIOBJ, IntersectClipRect, NULL_BRUSH, PS_SOLID, RestoreDC, RoundRect, SaveDC, SelectObject,
+    HGDIOBJ, IntersectClipRect, NULL_BRUSH, NULL_PEN, PS_SOLID, RestoreDC, RoundRect, SaveDC, SelectObject,
     SetBkMode, TRANSPARENT,
 };
 
@@ -363,7 +363,7 @@ impl D2dCanvas {
             };
             let (pen, own_pen) = match border {
                 Some((bc, bw)) => (CreatePen(PS_SOLID, (bw.round() as i32).max(1), bc) as HGDIOBJ, true),
-                None => (CreatePen(PS_SOLID, 0, fill.unwrap_or(0)) as HGDIOBJ, true),
+                None => (GetStockObject(NULL_PEN), false),
             };
             let old_b = SelectObject(self.dc, br);
             let old_p = SelectObject(self.dc, pen);
