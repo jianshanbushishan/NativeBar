@@ -124,7 +124,7 @@ use reset::*;
 use rows::*;
 
 pub(crate) use dialogs::{ask_color, pick_file};
-pub(crate) use wnd::{bar_settings, is_open};
+pub(crate) use wnd::{bar_settings, is_open, open_studio_at};
 
 /// True when the "Prevent changes to Taskbar and Start Menu Settings" GPO is on: the bar's settings are read-only.
 fn bar_settings_locked() -> bool {

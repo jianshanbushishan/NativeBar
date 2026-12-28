@@ -7,7 +7,7 @@ use std::{
     io,
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -237,13 +237,30 @@ pub fn local_clock_now() -> (u16, u16) {
     (mins, doy.clamp(1, 366))
 }
 
+static SYS_LIGHT_CACHE: AtomicU8 = AtomicU8::new(0); // 0 unknown, 1 dark, 2 light
+static SYS_LIGHT_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Invalidates the cached Windows `AppsUseLightTheme` value so the next read queries the registry.
+pub fn refresh_system_theme() {
+    SYS_LIGHT_CACHE.store(0, Relaxed);
+    SYS_LIGHT_AT.store(0, Relaxed);
+}
+
 pub fn windows_apps_use_light() -> bool {
-    crate::reg::get_dword(
+    let now = now_epoch_ms();
+    let cached = SYS_LIGHT_CACHE.load(Relaxed);
+    if cached != 0 && now.saturating_sub(SYS_LIGHT_AT.load(Relaxed)) < 1000 {
+        return cached == 2;
+    }
+    let light = crate::reg::get_dword(
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         "AppsUseLightTheme",
     )
     .unwrap_or(1)
-        != 0
+        != 0;
+    SYS_LIGHT_CACHE.store(if light { 2 } else { 1 }, Relaxed);
+    SYS_LIGHT_AT.store(now, Relaxed);
+    light
 }
 
 #[derive(Default)]
@@ -307,6 +324,7 @@ pub fn config() -> AutoDarkConfig {
 }
 
 pub fn reload() {
+    refresh_system_theme();
     let fresh = load_from_disk();
     let mut g = STATE.lock().unwrap();
     if g.cfg.mode != fresh.mode {
@@ -318,6 +336,7 @@ pub fn reload() {
 
 pub fn save_config(cfg: &AutoDarkConfig) -> io::Result<()> {
     style::write_file("autodark.txt", &cfg.encode())?;
+    refresh_system_theme();
     {
         let mut g = STATE.lock().unwrap();
         g.cfg = cfg.clone();
@@ -390,6 +409,7 @@ pub fn active_look() -> Option<(Style, u8, bool)> {
 /// - In `FollowSystem` or `Schedule` mode: sets/clears a temporary manual override until the next transition.
 /// Returns the resulting desired `is_light` state.
 pub fn toggle_quick_tile() -> bool {
+    refresh_system_theme();
     let cur_light = style::style().light();
     let want_light = !cur_light;
     let cfg = config();

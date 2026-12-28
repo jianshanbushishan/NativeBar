@@ -132,6 +132,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             repaint_if_changed(hwnd, false);
         }
         _ => {
+            autodark_rt::tick(hwnd);
             poll_style_change(hwnd);
             outside_click::sweep();
             fly::sweep_ghost();

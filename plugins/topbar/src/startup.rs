@@ -122,6 +122,9 @@ pub(super) fn run() {
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
             return; // already running
         }
+        if let Some(mins) = autodark_rt::parse_sandbox_minutes(&argv) {
+            let _ = winrust_common::ipc::write_sandbox_lease(mins * 60);
+        }
         winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut mm: MINIMIZEDMETRICS = zeroed();

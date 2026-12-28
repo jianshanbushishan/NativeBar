@@ -49,8 +49,6 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)),
         SHOWDESK if left => winrust_common::desktop::toggle(),
-        POW_R | POW_S | POW_H if left => power_click(h),
-        POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
         KEYB if left => fly::touch_keyboard(),
         TRASH if left => { open(&wide("shell:RecycleBinFolder")); }
         TRASH => {

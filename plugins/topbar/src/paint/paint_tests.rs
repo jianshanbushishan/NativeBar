@@ -160,8 +160,9 @@ fn power_buttons_at_rest_keep_translucent_bar_background() {
             crate::HV.with_borrow_mut(|m| m.clear());
             let f_glyph = bar_fonts()[2];
             let prev = SelectObject(dc, f_glyph);
+            crate::opt_vals()[crate::Opt::Keyboard as usize].store(1, std::sync::atomic::Ordering::Relaxed);
             let keys = power_keys();
-            assert!(keys.len() >= 2, "expected restart and shutdown buttons");
+            assert_eq!(keys, [crate::KEYB], "bare power buttons must not appear on the primary bar");
             let alpha = 128u8;
             let mut l = layout(1920);
             l.power = (16, 16 + keys.len() as i32 * sc(32));
@@ -190,10 +191,10 @@ fn power_buttons_at_rest_keep_translucent_bar_background() {
                 let drawn = (span_rect.top..span_rect.bottom)
                     .flat_map(|y| (span_rect.left..span_rect.right).map(move |x| (y * w + x) as usize))
                     .filter(|&i| px[i] != bg[i]).count();
-                assert!(drawn > 0, "style={style:?} power button glyphs should still be drawn");
+                assert!(drawn > 0, "style={style:?} pill button glyph should still be drawn");
             }
 
-            // Hovering one power button highlights only its cell; the neighbouring resting cell keeps the translucent bar.
+            // Hovering the pill button highlights its cell; the neighbouring empty cell keeps the translucent bar.
             fill(dc, cr, pal().bg, 0);
             let mut bg = Vec::new();
             background(bits, w, h, &mut bg);
@@ -201,9 +202,9 @@ fn power_buttons_at_rest_keep_translucent_bar_background() {
             GdiFlush();
             let px = std::slice::from_raw_parts(bits, (w * h) as usize);
             let expected_bg = composite_pixel(bg[0], bg[0], alpha);
-            let second_corner = (4 * w + l.power.0 + sc(32)) as usize;
-            assert_eq!(composite_pixel(bg[second_corner], px[second_corner], alpha), expected_bg,
-                "style={style:?} non-hovered power button should keep translucent background");
+            let beside = (4 * w + l.power.0 + sc(32)) as usize;
+            assert_eq!(composite_pixel(bg[beside], px[beside], alpha), expected_bg,
+                "style={style:?} neighbouring cell beside hovered button should keep translucent background");
 
             SelectObject(dc, prev);
         }

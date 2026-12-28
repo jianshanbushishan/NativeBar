@@ -24,11 +24,13 @@ pub(crate) const GEAR: i32 = -12;
 /// Registers shell and Settings IPC messages on the main bar window and allows them through UIPI.
 pub(crate) unsafe fn register_bar_msgs(hwnd: HWND) {
     TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
-    OPEN_BAR_SETTINGS_MSG.set(RegisterWindowMessageW(wide("WinRustOpenBarSettings").as_ptr()));
-    RELOAD_OPTS_MSG.set(RegisterWindowMessageW(wide("WinRustReloadBarOpts").as_ptr()));
+    OPEN_BAR_SETTINGS_MSG.set(winrust_common::ipc::open_studio_msg());
+    RELOAD_OPTS_MSG.set(winrust_common::ipc::reload_opts_msg());
+    SANDBOX_STOP_MSG.set(winrust_common::ipc::sandbox_stop_msg());
     ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut());
     ChangeWindowMessageFilterEx(hwnd, OPEN_BAR_SETTINGS_MSG.get(), MSGFLT_ALLOW, null_mut());
     ChangeWindowMessageFilterEx(hwnd, RELOAD_OPTS_MSG.get(), MSGFLT_ALLOW, null_mut());
+    ChangeWindowMessageFilterEx(hwnd, SANDBOX_STOP_MSG.get(), MSGFLT_ALLOW, null_mut());
 }
 pub(crate) const GEAR_X: (i32, i32) = (6, 36);
 pub(crate) const POW_R: i32 = -15;
@@ -242,6 +244,7 @@ thread_local! {
     pub(crate) static TB_MSG: Cell<u32> = const { Cell::new(0) };
     pub(crate) static OPEN_BAR_SETTINGS_MSG: Cell<u32> = const { Cell::new(0) };
     pub(crate) static RELOAD_OPTS_MSG: Cell<u32> = const { Cell::new(0) };
+    pub(crate) static SANDBOX_STOP_MSG: Cell<u32> = const { Cell::new(0) };
     pub(crate) static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(crate) static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
     pub(crate) static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };

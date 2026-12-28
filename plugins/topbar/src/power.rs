@@ -9,7 +9,7 @@ mod dialog;
 mod close;
 mod paint;
 
-pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_confirm, power_question, power_verb, power_cancel, ask_power, power_click, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
+pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_confirm, power_question, power_verb, power_cancel, ask_power, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
 pub(crate) use close::{close_bar};
 pub(crate) use dialog::confirm;
 pub(crate) use paint::{paint_power, symbol_font, lead_icon, lead_keys, paint_lead, search_field, search_slots, SEARCH_GLYPH};
@@ -73,8 +73,7 @@ mod tests {
                     cols.next_back().unwrap_or(first) - first + 1
                 };
                 [span(cell(l.gear_x, GEAR_X.1)), span(cell(l.lead_pos(SEARCH).unwrap(), l.bw)),
-                    span(cell(l.lead_pos(TASKVIEW).unwrap(), l.bw)), span(cell(l.lead_pos(TRASH).unwrap(), l.bw)),
-                    span(cell(l.power.0 + 3, 26))]
+                    span(cell(l.lead_pos(TASKVIEW).unwrap(), l.bw)), span(cell(l.lead_pos(TRASH).unwrap(), l.bw))]
             };
             let auto = draw(0);
             let fixed = draw(24);
@@ -83,10 +82,11 @@ mod tests {
             SelectObject(dc, old);
             DeleteObject(bitmap);
             DeleteDC(dc);
-            eprintln!("gear/search/task view/recycle bin/power: {auto:?} -> {fixed:?}, tray: {tray:?}");
+            eprintln!("gear/search/task view/recycle bin: {auto:?} -> {fixed:?}, tray: {tray:?}");
             assert_eq!(auto, reset);
             assert!(fixed.into_iter().zip(auto).all(|(new, old)| new > old));
             assert_eq!(tray, [22, 22]);
+            assert!(!power_shown() && power_keys().iter().all(|&k| k == KEYB));
 
             // Network, volume and battery stand next to the tray icons and have their size, whatever "Icons" says.
             assert_eq!(status_sc(16), 22);

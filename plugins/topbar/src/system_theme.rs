@@ -79,6 +79,7 @@ pub(crate) fn sync() {
     if created_backup && !save_backup(current) {
         return; // do not modify Windows settings without a saved rollback value
     }
+    winrust_common::autodark::mark_self_theme_write();
     if !i18n::reg::set_dword(PERSONALIZE, KEY, want) {
         if created_backup {
             let _ = std::fs::remove_file(backup_file());

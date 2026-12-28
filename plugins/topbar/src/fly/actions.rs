@@ -176,16 +176,22 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 }
             }
                 10 => {
-                    if crate::quick::toggle_windows_theme() {
-                        quick_changed();
-                    } else {
-                        open(&wide("ms-settings:colors"));
-                        close();
+                    let want_light = winrust_common::autodark::toggle_quick_tile();
+                    crate::autodark_rt::sync_windows_global_theme(want_light);
+                    let bar = crate::BAR.load(Relaxed) as HWND;
+                    if !bar.is_null() {
+                        crate::bar_timer::apply_style_change(bar);
                     }
+                    quick_changed();
+                    invalidate();
                 }
             11 => crate::quiet::toggle(),
             _ => {}
         },
+        Act::AutoDarkSettings => {
+            close();
+            crate::settings::open_studio_at(winrust_common::ipc::StudioAnchor::AutoDark);
+        }
         Act::NightMenu => {
             let now = if crate::quick::night_light() == Some(true) { crate::quick::night_kelvin() } else { 0 };
             let mut items = vec![MItem::new(t!("Выкл.", "Off", ar: "إيقاف", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимк.", pl: "Wył.")).on(now == 0)];

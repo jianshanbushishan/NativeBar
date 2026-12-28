@@ -339,6 +339,7 @@ mod tests {
     fn a_built_in_pill_is_measured_at_its_widest() {
         assert_eq!(super::sample("CPU 9%"), "CPU 100%");
         assert_eq!(super::sample("RAM 7%"), "RAM 100%");
+        assert_eq!(super::sample("GPU 5%"), "GPU 100%");
         assert_eq!(super::sample("CPU 100%"), "CPU 100%");
         assert_eq!(super::sample("↓34K ↑12K"), "↓999M ↑999M");
         assert_eq!(super::sample("↓1.4MB/s ↑0.2MB/s"), "↓999MB/s ↑999MB/s");

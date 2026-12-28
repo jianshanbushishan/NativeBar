@@ -179,6 +179,31 @@ pub(super) unsafe fn menu_heads(dc: HDC, f_small: HFONT, line: u32) {
 /// A slider: a thick rounded track filled in the accent up to `frac`, and a white knob with a soft shadow.
 /// What the nine tiles show now: the Wi-Fi signal (-1: not connected), which are switched on, and of each its icon,
 /// name and state line.
+/// Visual glyph, primary label, and mode subtitle for Quick Settings tile 10 (3-Mode AutoDark split tile).
+pub(super) fn autodark_tile_face(
+    is_light: bool,
+    mode: winrust_common::autodark::AutoDarkMode,
+    override_active: bool,
+) -> (&'static str, &'static str, &'static str) {
+    use winrust_common::autodark::AutoDarkMode;
+    let glyph = if is_light { "\u{E706}" } else { "\u{E708}" };
+    let title = if is_light {
+        t!("Светлая", "Light", ar: "فاتح", zh: "浅色", tw: "淺色", ja: "ライト", pt: "Claro", cs: "Světlý", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", ko: "라이트", uk: "Світлий", pl: "Jasny")
+    } else {
+        t!("Тёмная", "Dark", ar: "داكن", zh: "深色", tw: "深色", ja: "ダーク", pt: "Escuro", cs: "Tmavý", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", ko: "다크", uk: "Темний", pl: "Ciemny")
+    };
+    let sub = if override_active {
+        t!("Временно", "Override", ar: "تجاوز مؤقت", zh: "临时覆盖", tw: "暫時覆蓋", ja: "一時上書き", pt: "Temporário", es: "Temporal", de: "Überschrieben", fr: "Temporaire", tr: "Geçici", uk: "Тимчасово", pl: "Tymczasowo")
+    } else {
+        match mode {
+            AutoDarkMode::Fixed => t!("Фиксировано", "Fixed", ar: "ثابت", zh: "固定", tw: "固定", ja: "固定", pt: "Fixo", es: "Fijo", de: "Fest", fr: "Fixe", tr: "Sabit", uk: "Фіксовано", pl: "Stały"),
+            AutoDarkMode::FollowSystem => t!("Авто · Windows", "Auto · System", ar: "تلقائي · النظام", zh: "自动 · 系统", tw: "自動 · 系統", ja: "自動 · システム", pt: "Auto · Sistema", es: "Auto · Sistema", de: "Auto · System", fr: "Auto · Système", tr: "Oto · Sistem", uk: "Авто · Система", pl: "Auto · System"),
+            AutoDarkMode::Schedule => t!("Авто · График", "Auto · Schedule", ar: "تلقائي · جدول", zh: "自动 · 定时", tw: "自動 · 排程", ja: "自動 · 時間", pt: "Auto · Agenda", es: "Auto · Horario", de: "Auto · Zeitplan", fr: "Auto · Horaire", tr: "Oto · Zaman", uk: "Авто · Графік", pl: "Auto · Harmonogram"),
+        }
+    };
+    (glyph, title, sub)
+}
+
 unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, String); TILES as usize]) {
     let (q, won) = (WIFI.get(), wifi_on());
     let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
@@ -188,7 +213,11 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         _ if !won => t!("Выключен", "Off", ar: "إيقاف", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимкнено", pl: "Wył.").into(),
         _ => t!("Не подключено", "Not connected", ar: "غير متصل", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", uk: "Не підключено", pl: "Nie połączono").into(),
     };
-    let QuickState { access: acc, saver: eco, night_light: night, night_k, light } = QUICK_CACHE.get();
+    let QuickState { access: acc, saver: eco, night_light: night, night_k } = QUICK_CACHE.get();
+    let cur_light = style().light();
+    let ad_cfg = winrust_common::autodark::config();
+    let ad_ov = winrust_common::autodark::manual_override_active();
+    let (ad_glyph, ad_title, ad_sub) = autodark_tile_face(cur_light, ad_cfg.mode, ad_ov);
     let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
     let onoff = |b: Option<bool>| match b {
         Some(true) => t!("Вкл.", "On", ar: "مفعّل", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟", uk: "Увімк.", pl: "Wł.").to_string(),
@@ -200,13 +229,8 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         let connected: Vec<String> = BT_DEVS.with_borrow(|d| d.iter().filter(|x| x.connected).map(|x| x.name.clone()).collect());
         if bt == Some(true) && !connected.is_empty() { connected.join(", ") } else { onoff(bt) }
     };
-    let states = [won, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true), !light[0], crate::quiet::on()];
+    let states = [won, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true), !cur_light, crate::quiet::on()];
     let vpn_sub = if crate::quick::vpn_connecting() { t!("Подключение…", "Connecting…", ar: "جارٍ الاتصال…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung wird hergestellt…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…", uk: "Підключення…", pl: "Łączenie…").to_string() } else { onoff(vpn) };
-    let mode = match light {
-        [true, true] => t!("Светлый", "Light", ar: "فاتح", zh: "浅色", tw: "淺色", ja: "ライト", pt: "Claro", cs: "Světlý", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", ko: "라이트", uk: "Світлий", pl: "Jasny"),
-        [false, false] => t!("Тёмный", "Dark", ar: "داكن", zh: "深色", tw: "深色", ja: "ダーク", pt: "Escuro", cs: "Tmavý", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", ko: "다크", uk: "Темний", pl: "Ciemny"),
-        _ => t!("Особый", "Custom", ar: "مخصص", zh: "自定义", tw: "自訂", ja: "カスタム", pt: "Personalizado", cs: "Vlastní", es: "Personalizado", de: "Benutzerdefiniert", fr: "Personnalisé", tr: "Özel", ko: "사용자 지정", uk: "Настроюваний", pl: "Własny"),
-    };
     let tiles = [
         ("\u{E701}", "Wi‑Fi".to_string(), wsub),
         ("\u{E702}", t!("Bluetooth", "Bluetooth", ar: "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", es: "Bluetooth", tw: "藍牙", uk: "Bluetooth", de: "Bluetooth", pl: "Bluetooth").to_string(), bt_sub),
@@ -218,7 +242,7 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         ("\u{E708}", t!("Ночной свет", "Night light", ar: "الإضاءة الليلية", ja: "夜間モード", pt: "Luz noturna", zh: "去蓝光模式", cs: "Noční osvětlení", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드", uk: "Нічне світло", pl: "Tryb nocny").to_string(), if night == Some(true) && night_k > 0 { format!("{night_k} K") } else { onoff(night) }),
         ("\u{E7F4}", t!("Проецировать", "Project", ar: "العرض", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影", uk: "Проєктувати", pl: "Wyświetlanie").to_string(), String::new()),
         ("\u{E705}", "VPN".to_string(), vpn_sub),
-        ("\u{E793}", t!("Режим Windows", "Windows mode", ar: "وضع Windows", zh: "深浅色模式", tw: "深淺色模式", ja: "Windows のモード", pt: "Modo do Windows", cs: "Režim Windows", es: "Modo de Windows", de: "Windows-Modus", fr: "Mode Windows", tr: "Windows modu", ko: "Windows 모드", uk: "Режим Windows", pl: "Tryb Windows").to_string(), mode.to_string()),
+        (ad_glyph, ad_title.to_string(), ad_sub.to_string()),
         ("\u{E7ED}", t!("Не беспокоить", "Do not disturb", ar: "عدم الإزعاج", ja: "応答不可", pt: "Não incomodar", zh: "勿扰", cs: "Nerušit", es: "No molestar", de: "Nicht stören", fr: "Ne pas déranger", tr: "Rahatsız etmeyin", tw: "勿擾模式", ko: "방해 금지", uk: "Не турбувати", pl: "Nie przeszkadzać").to_string(), onoff(Some(crate::quiet::on()))),
     ];
     (q, states, tiles)

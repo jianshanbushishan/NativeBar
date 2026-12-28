@@ -1,19 +1,16 @@
 use super::*;
-fn power_off_marker() -> PathBuf {
-    appdata_file("topbar-no-power.txt")
-}
 
 /// Whether the taskbar power pill includes Hibernate: Windows must support hibernation
 /// and `Opt::NoBarHibernate` must be 0 (default = shown).
+#[cfg(test)]
 pub(crate) fn show_pill_hibernate(can_hibernate: bool, hide_opt: u32) -> bool {
     can_hibernate && hide_opt == 0
 }
 
-/// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
+/// The buttons of the pill: only the touch keyboard when enabled. Bare power buttons (`POW_R`, `POW_S`, `POW_H`)
+/// are retired from the main taskbar to prevent accidental shutdowns; power actions live in the Start menu with inline confirmation.
 pub(crate) fn power_keys() -> Vec<i32> {
-    static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let show_hib = show_pill_hibernate(*HIB.get_or_init(winrust_common::power::can_hibernate), opt(Opt::NoBarHibernate));
-    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), show_hib, opt(Opt::PowerOrder))
+    pill_keys(opt(Opt::Keyboard) != 0, false, false, 0)
 }
 
 /// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button,
@@ -54,13 +51,12 @@ pub(crate) fn hibernate_glyph() -> &'static str {
     "\u{E823}"
 }
 
+/// Bare power buttons are permanently retired from the main taskbar (Start menu and Win+X own power actions).
 pub(crate) fn power_shown() -> bool {
-    !power_off_marker().exists()
+    false
 }
 
-pub(crate) fn set_power_shown(on: bool) {
-    let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
-}
+pub(crate) fn set_power_shown(_on: bool) {}
 
 /// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
 /// the PC can), restart, shut down.
@@ -154,6 +150,8 @@ pub(crate) unsafe fn ask_power(p: u8) -> bool {
 }
 
 /// Restart, shut down or hibernate only when the selected key is still available.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) unsafe fn power_click(key: i32) {
     if !power_keys().contains(&key) {
         return;

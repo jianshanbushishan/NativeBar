@@ -16,7 +16,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         return 0;
     }
     if msg != 0 && msg == i18n::style::bar_settings_msg() {
-        bar_settings();
+        settings::open_studio_at(winrust_common::ipc::StudioAnchor::from_wparam(wp));
         return 0;
     }
     if msg == WM_SETTINGCHANGE {
@@ -25,8 +25,11 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         if wp == SPI_SETNONCLIENTMETRICS as usize && BAR.load(Relaxed) == hwnd as isize {
             i18n::style::broadcast();
         }
+        if autodark_rt::is_immersive_color_set(lp) && autodark_rt::on_system_theme_change(hwnd) {
+            return 0;
+        }
     }
-    if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && i18n::style::refresh_windows_look() {
+    if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && !winrust_common::autodark::is_self_theme_echo() && i18n::style::refresh_windows_look() {
         if BAR.load(Relaxed) != 0 { relook(true); }
         i18n::style::broadcast();
         fly::invalidate();
@@ -71,8 +74,17 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         return 0;
     }
-    if msg != 0 && msg == OPEN_BAR_SETTINGS_MSG.get() { settings::bar_settings(); return 0; }
+    if msg != 0 && msg == OPEN_BAR_SETTINGS_MSG.get() {
+        settings::open_studio_at(winrust_common::ipc::StudioAnchor::from_wparam(wp));
+        return 0;
+    }
     if msg != 0 && msg == RELOAD_OPTS_MSG.get() { reload_bar_opts(hwnd); return 0; }
+    if msg != 0 && msg == SANDBOX_STOP_MSG.get() {
+        if winrust_common::ipc::sandbox_remaining_secs().is_some() {
+            autodark_rt::stop_sandbox(hwnd);
+        }
+        return 0;
+    }
     match msg {
         msg if msg == winrust_common::fg::WM_FORCE => {
             winrust_common::fg::take_foreground(hwnd);
@@ -196,6 +208,9 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             system_theme::restore();
             show_taskbar(OLD_STATE.get());
             forget_taskbar_state();
+            if winrust_common::ipc::sandbox_remaining_secs().is_some() {
+                winrust_common::ipc::clear_sandbox_lease();
+            }
             announce();
             PostQuitMessage(0);
         }

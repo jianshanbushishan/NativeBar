@@ -7,6 +7,10 @@ pub(crate) unsafe fn is_open() -> bool {
     !w.is_null() && IsWindow(w) != 0 && IsWindowVisible(w) != 0 && IsIconic(w) == 0
 }
 
+pub(crate) unsafe fn open_studio_at(_anchor: winrust_common::ipc::StudioAnchor) {
+    bar_settings();
+}
+
 pub(crate) unsafe fn bar_settings() {
     let w = WIN.get();
     if !w.is_null() && IsWindow(w) != 0 {

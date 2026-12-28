@@ -913,4 +913,25 @@ mod classic_flyout_tests {
             BRIGHT.set(prev_bright);
         }
     }
+
+    #[test]
+    fn autodark_tile_is_split_and_reports_mode_and_override() {
+        use winrust_common::autodark::AutoDarkMode;
+        assert_eq!(more(10), Some(Act::AutoDarkSettings));
+        let (tile_rc, (more_rc, more_act)) = (tile_rect(10).unwrap(), more_rect(10).unwrap());
+        assert_eq!(more_act, Act::AutoDarkSettings);
+        assert_eq!(act_at(Kind::Quick, tile_rc.left + sc(16), tile_rc.top + sc(20)).map(|(_, a)| a), Some(Act::Tile(10)));
+        assert_eq!(act_at(Kind::Quick, (more_rc.left + more_rc.right) / 2, (more_rc.top + more_rc.bottom) / 2).map(|(_, a)| a), Some(Act::AutoDarkSettings));
+
+        let (g_l, t_l, s_fix) = draw::autodark_tile_face(true, AutoDarkMode::Fixed, false);
+        let (g_d, t_d, s_sys) = draw::autodark_tile_face(false, AutoDarkMode::FollowSystem, false);
+        let (_, _, s_sch) = draw::autodark_tile_face(false, AutoDarkMode::Schedule, false);
+        let (_, _, s_ovr) = draw::autodark_tile_face(true, AutoDarkMode::Schedule, true);
+        assert_ne!(g_l, g_d);
+        assert_ne!(t_l, t_d);
+        assert_eq!(s_fix, "Фиксировано");
+        assert_eq!(s_sys, "Авто · Windows");
+        assert_eq!(s_sch, "Авто · График");
+        assert_eq!(s_ovr, "Временно");
+    }
 }

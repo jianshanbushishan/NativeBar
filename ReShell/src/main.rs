@@ -5,14 +5,25 @@ fn main() {
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["hotkeys"] | [] => {
             // one watchdog per session: the copy in Program Files and the one in the user folder must not both run
-            unsafe {
-                use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
+            let _heartbeat = unsafe {
+                use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
                 let name: Vec<u16> = "Local\\reshell-hotkeys\0".encode_utf16().collect();
-                CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-                if GetLastError() == ERROR_ALREADY_EXISTS { std::process::exit(0); }
-            }
+                let single = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    if !single.is_null() { CloseHandle(single); }
+                    std::process::exit(0);
+                }
+                let hb_name: Vec<u16> = winrust_common::ipc::RESHELL_HEARTBEAT_MUTEX.encode_utf16().chain([0]).collect();
+                let hb = CreateMutexW(std::ptr::null(), 0, hb_name.as_ptr());
+                (single, hb)
+            };
             detach_console(); // console exe, but the watchdog needs no window
             watchdog::run(); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar's elevated hook)
+            unsafe {
+                use windows_sys::Win32::Foundation::CloseHandle;
+                if !_heartbeat.1.is_null() { CloseHandle(_heartbeat.1); }
+                if !_heartbeat.0.is_null() { CloseHandle(_heartbeat.0); }
+            }
             0
         }
         _ => {
@@ -72,5 +83,11 @@ mod tests {
         super::detach_console();
         let run = Command::new("cmd").args(["/c", "exit", "7"]).creation_flags(NO_WINDOW).status();
         assert_eq!(run.map(|s| s.code()).map_err(|e| e.raw_os_error()), Ok(Some(7)));
+    }
+
+    #[test]
+    fn heartbeat_mutex_name_uses_local_session_namespace() {
+        let name = winrust_common::ipc::RESHELL_HEARTBEAT_MUTEX;
+        assert!(!name.is_empty() && name.starts_with("Local\\"));
     }
 }

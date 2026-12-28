@@ -45,7 +45,7 @@ impl Look {
             _ => {
                 let selected = match own {
                     OwnStyle::Fixed(s) => s,
-                    _ if crate::quick::windows_light()[0] => Style::Win11Light,
+                    _ if winrust_common::autodark::windows_apps_use_light() => Style::Win11Light,
                     _ => Style::Win11Dark,
                 };
                 let i = ALL.iter().position(|&s| s == selected).unwrap_or(0);

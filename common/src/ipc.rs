@@ -100,10 +100,13 @@ pub fn request_stop_sandbox() {
     }
 }
 
+/// Named session mutex held by `reshell.exe` while the crash-recovery watchdog is active.
+pub const RESHELL_HEARTBEAT_MUTEX: &str = "Local\\winrust-reshell-heartbeat";
+
 /// Zero-cost (< 5 µs) probe checking whether `reshell.exe` holds its session watchdog mutex.
 pub fn reshell_is_alive() -> bool {
-    for name in ["Local\\winrust-reshell-heartbeat\0", "Local\\reshell-hotkeys\0"] {
-        let wide: Vec<u16> = name.encode_utf16().collect();
+    for name in [RESHELL_HEARTBEAT_MUTEX, "Local\\reshell-hotkeys"] {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let h = unsafe { OpenMutexW(SYNCHRONIZE_ACCESS, 0, wide.as_ptr()) };
         if !h.is_null() {
             unsafe { CloseHandle(h) };
@@ -111,6 +114,40 @@ pub fn reshell_is_alive() -> bool {
         }
     }
     false
+}
+
+pub fn sandbox_lease_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("WinRust-Trial").join("lease.txt")
+}
+
+/// Parses a lease file's unix deadline string against `now_secs`.
+pub(crate) fn parse_lease_remaining(text: &str, now_secs: u64) -> Option<u64> {
+    let deadline: u64 = text.trim().parse().ok()?;
+    (deadline > 0).then(|| deadline.saturating_sub(now_secs))
+}
+
+/// Writes the sandbox trial deadline atomically so `topbar` and `plugin-launcher` share countdown state.
+pub fn write_sandbox_lease(duration_secs: u64) -> std::io::Result<()> {
+    let path = sandbox_lease_path();
+    let deadline = if duration_secs == 0 {
+        0
+    } else {
+        now_unix_secs().saturating_add(duration_secs)
+    };
+    crate::style::write_atomic_bytes(&path, deadline.to_string().as_bytes())?;
+    set_sandbox_duration_secs(duration_secs);
+    Ok(())
+}
+
+pub fn clear_sandbox_lease() {
+    let _ = std::fs::remove_file(sandbox_lease_path());
+    set_sandbox_duration_secs(0);
+}
+
+/// Reads the cross-process sandbox trial deadline file, returning remaining seconds if active.
+pub fn read_sandbox_lease_remaining_secs() -> Option<u64> {
+    let text = std::fs::read_to_string(sandbox_lease_path()).ok()?;
+    parse_lease_remaining(&text, now_unix_secs())
 }
 
 static SANDBOX_DEADLINE_SECS: AtomicU64 = AtomicU64::new(0);
@@ -159,5 +196,14 @@ mod tests {
         let rem = sandbox_remaining_secs().unwrap();
         assert!((895..=900).contains(&rem), "unexpected remaining {rem}");
         set_sandbox_duration_secs(0);
+    }
+
+    #[test]
+    fn lease_parser_and_heartbeat_mutex_are_well_formed() {
+        assert!(RESHELL_HEARTBEAT_MUTEX.starts_with("Local\\") && RESHELL_HEARTBEAT_MUTEX.len() > 6);
+        assert_eq!(parse_lease_remaining("1900\n", 1000), Some(900));
+        assert_eq!(parse_lease_remaining("900", 1000), Some(0));
+        assert_eq!(parse_lease_remaining("0", 1000), None);
+        assert_eq!(parse_lease_remaining("invalid", 1000), None);
     }
 }
