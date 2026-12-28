@@ -148,6 +148,26 @@ impl CloseEnv for RealCloseEnv {
     }
 }
 
+/// Closes the bar immediately without showing a confirmation prompt (for callers that already
+/// completed an inline two-step confirmation, such as WinRust Studio's safety footer).
+pub(crate) fn close_bar_confirmed() {
+    if CLOSING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    if crate::fly::PREVIEW.load(Relaxed) {
+        CLOSING.store(false, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let bar = BAR.load(Relaxed);
+    let started = crate::shared::spawn(move || {
+        let mut env = RealCloseEnv { bar: bar as HWND };
+        let _ = close_bar_with(&mut env, EXPLORER_WAIT_TICKS);
+    });
+    if !started {
+        CLOSING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// "Close the bar" (#302): releases our tray host and desktop so Explorer can take over the shell,
 /// verifies Explorer is actually ready, and rolls back to WinRust if starting Explorer fails or times out.
 pub(crate) fn close_bar() {

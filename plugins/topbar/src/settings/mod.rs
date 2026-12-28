@@ -1,281 +1,485 @@
-//! topbar: the bar's settings window (the gear, "Bar settings" in the bar's right-click menu): sections on the left, the
-//! rows of the chosen one on the right, drawn like rust-settings in the WinRust style. Every change applies at once.
-//! Keys: Up/Down move, Left/Right pick in a row of choices, Enter/Space switch, Tab goes between the two sides, Esc closes.
+//! WinRust Studio — 5-Pillar Visual Settings Workbench built on `winrust-ui`.
+//!
+//! Replaces the legacy 10-section text list and eliminates all external text-editor delegates.
+//! Preserves `CLASS = "WinRustBarSettings"` so fullscreen detection and idle dimming never misclassify
+//! the Studio window.
+
 use super::*;
-use std::rc::Rc;
+use std::collections::HashMap;
+use winrust_common::{
+    autodark::{AutoDarkMode, ScheduleKind},
+    ipc::StudioAnchor,
+    profile::{TrayRule, WorkspacePreset},
+    shortcuts::Action as ScAction,
+    style::{AutoHide, Corners, Side, Style},
+};
+use winrust_ui::{
+    FocusTree, RectI, ScrollViewport, SpringBank, Tokens,
+    layout::FlexCol,
+    widgets::{UiCtx, draw_button, draw_card_shell, draw_scrollbar, draw_search_input, draw_sidebar_tab, ButtonKind},
+    TextAlign,
+};
 
-const CLASS: &str = "WinRustBarSettings"; // fg_covers() never takes it for a fullscreen app
-const SIDE_W: i32 = 220; // the section list, logical px
-const NAV_TOP: i32 = 12;
-const NAV_H: i32 = 40;
-const TOP: i32 = 76; // the first row under the section title
-const ROW: i32 = 44;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Hit {
-    Side(usize),
-    Row(usize),
-    MenuRow(usize), // a row of the Bar menu editor's picture of the menu
-    Chip(usize, usize),
-    Search,
-    Scroll, // the strip of the scrollbar at the right edge
-    Reset, // the section's reset, at the top right corner of the content
-}
-
-enum Kind {
-    Head,
-    Note, // a paragraph under the rows: wraps, and its row grows to fit it
-    MenuList, // the Bar menu editor's picture of the menu: it grows to fit the menu it draws
-    PosPicker, // four clickable monitor previews for taskbar edge (Bottom, Top, Left, Right)
-    Radio(bool),
-    Toggle(bool),
-    Choice(Vec<String>, Option<usize>), // chips at the right end, the current one lit
-    Action,
-    Danger,
-    Field, // an inline text box (rename a look, paste a look code); its text and hint come from FIELD
-}
-
-struct Row {
-    label: String,
-    hint: String,
-    kind: Kind,
-    swatch: Option<u32>,
-    confirm: bool, // a second click does it ("click again")
-    preference: Option<&'static str>,
-    act: Rc<dyn Fn(usize)>, // the chip's index for a Choice, 0 otherwise
-}
-
-impl Row {
-    fn new(label: impl Into<String>, kind: Kind, act: impl Fn(usize) + 'static) -> Row {
-        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, preference: None, act: Rc::new(act) }
-    }
-    fn preference(mut self, key: &'static str) -> Row {
-        self.preference = Some(key);
-        self
-    }
-    fn hint(mut self, h: impl Into<String>) -> Row {
-        self.hint = h.into();
-        self
-    }
-    fn swatch(mut self, c: u32) -> Row {
-        self.swatch = Some(c);
-        self
-    }
-    fn live(&self) -> bool {
-        !matches!(self.kind, Kind::Head | Kind::Note)
-    }
-}
-
-fn head(label: &str) -> Row {
-    Row::new(label, Kind::Head, |_| {})
-}
-fn radio(label: impl Into<String>, on: bool, f: impl Fn() + 'static) -> Row {
-    Row::new(label, Kind::Radio(on), move |_| f())
-}
-fn toggle(label: impl Into<String>, on: bool, f: impl Fn() + 'static) -> Row {
-    Row::new(label, Kind::Toggle(on), move |_| f())
-}
-fn choice<T: Copy + PartialEq + 'static>(label: &str, opts: &[(T, String)], cur: T, f: impl Fn(T) + 'static) -> Row {
-    let vals: Vec<T> = opts.iter().map(|o| o.0).collect();
-    Row::new(label, Kind::Choice(opts.iter().map(|o| o.1.clone()).collect(), vals.iter().position(|&v| v == cur)), move |i| {
-        if let Some(&v) = vals.get(i) {
-            f(v)
-        }
-    })
-}
-fn flip(o: Opt) {
-    // Start layout now lives in the shared typed preferences, not in the legacy options atomics.
-    let on = if matches!(o, Opt::StartGrid) { crate::start_prefs::grid() } else { crate::opt(o) != 0 };
-    crate::set_opt(o, (!on) as u32);
-}
-
-/// The timers of the settings window: the middle button's autoscroll, the section names' slide and the wheel's glide.
-const MID_TIMER: usize = 1;
-const SLIDE_TIMER: usize = 2;
-const GLIDE_TIMER: usize = 3;
+const CLASS: &str = "WinRustBarSettings";
 
 pub(crate) mod clock_format;
-mod about;
+mod actions;
 mod dialogs;
-mod draw;
-mod draw_rows;
-mod field;
-mod line;
-mod nav;
+mod pillar_appearance;
+mod pillar_interaction;
+mod pillar_layout;
+mod pillar_modules;
+mod pillar_system;
 mod preferences;
 mod reset;
-mod rows;
-mod rows_bar;
-mod rows_extra;
-mod rows_look;
-mod scroll;
-mod snapshot;
+mod stage;
 mod wnd;
 #[cfg(test)]
 mod tests;
 
-use dialogs::*;
-use draw::paint; // ours, not the bar's of the same name
-use field::*;
-use line::Line;
-use nav::*;
-use nav::{activate, frame, hit}; // ours, not the bar's of the same name
-use reset::*;
-use rows::*;
-
 pub(crate) use dialogs::{ask_color, pick_file};
-pub(crate) use wnd::{bar_settings, is_open, open_studio_at};
+pub(crate) use wnd::{bar_settings, invalidate, is_open, open_studio_at};
 
-/// True when the "Prevent changes to Taskbar and Start Menu Settings" GPO is on: the bar's settings are read-only.
-fn bar_settings_locked() -> bool {
-    i18n::policy::read_shell_policy().no_set_taskbar
-}
-
-/// A setting answers the search when the typed text is part of its label or its hint (case does not matter).
-fn row_matches(label: &str, hint: &str, q: &str) -> bool {
-    let q = q.trim().to_lowercase();
-    !q.is_empty() && (label.to_lowercase().contains(&q) || hint.to_lowercase().contains(&q))
-}
-
-mod cache;
-use cache::*;
-
-/// The rows the content shows: the chosen section's, or, while there is text in the search, every setting of every
-/// section whose label or hint carries it — each one an action that opens the row in its own section, in view and
-/// with the focus ring on.
-unsafe fn current_rows() -> Vec<Row> {
-    let q = Q.with_borrow(|q| q.text.clone());
-    if q.trim().is_empty() {
-        return rows(SEC.get());
-    }
-    let secs = sections();
-    let mut v: Vec<Row> = Vec::new();
-    for s in 0..secs.len() {
-        for (i, r) in rows(s).into_iter().enumerate() {
-            if r.live() && row_matches(&r.label, &r.hint, &q) {
-                let name = secs[s].1;
-                v.push(Row::new(r.label, Kind::Action, move |_| {
-                    let h = WIN.get();
-                    Q.take(); // the list is the row's own section's rows again
-                    SEARCH_F.set(false);
-                    goto(h, s); // a change of section clears the focus and the scroll
-                    IN_SIDE.set(false);
-                    KEYS.set(true);
-                    FOCUS.set(Some(i)); // the found row, in view at once
-                    SEEK.set(Some(i)); // its real tops are the next paint's: a note may be taller than a row
-                    InvalidateRect(h, null(), 0);
-                })
-                .hint(name));
-            }
-        }
-    }
-    if v.is_empty() {
-        v.push(head(t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何设置", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何設定", ko: "결과가 없습니다", uk: "Нічого не знайдено", pl: "Nic nie znaleziono")));
-    }
-    v
-}
-
-thread_local! {
-    static WIN: Cell<HWND> = const { Cell::new(null_mut()) };
-    static SEC: Cell<usize> = const { Cell::new(0) };
-    static FOCUS: Cell<Option<usize>> = const { Cell::new(None) }; // the keyboard's row in the content
-    static IN_SIDE: Cell<bool> = const { Cell::new(true) }; // the keyboard is in the section list
-    static KEYS: Cell<bool> = const { Cell::new(false) }; // the last input was a key: the focus ring shows
-    static HOVER: Cell<Option<Hit>> = const { Cell::new(None) }; // last hit, to skip repaints on mouse moves within it
-    static POINTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
-    static SCROLL: Cell<i32> = const { Cell::new(0) }; // logical px
-    static ARMED: Cell<bool> = const { Cell::new(false) }; // a confirm row was clicked once
-    static RESET_ARMED: Cell<bool> = const { Cell::new(false) }; // the section reset was clicked once (it asks twice)
-    static Q: RefCell<Line> = RefCell::default(); // what is typed to find a setting
-    static SEARCH_F: Cell<bool> = const { Cell::new(false) }; // the search field holds the keyboard (its caret shows)
-    static SLIDE: Cell<u32> = const { Cell::new(0) }; // the section names' slide: ms since it began
-    static ANIM: Cell<bool> = const { Cell::new(false) }; // the last paint drew a sliding name
-    static SLIDE_AT: Cell<u64> = const { Cell::new(0) }; // when the slide moved last
-    static MID_AT: Cell<(u64, f32)> = const { Cell::new((0, 0.0)) }; // when autoscroll moved last, and the part of a px left over
-    static SLIDE_T: Cell<bool> = const { Cell::new(false) }; // the slide timer is armed
-    static MID_ON: Cell<bool> = const { Cell::new(false) }; // the middle button's autoscroll is on
-    static MIDS: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // its anchor (device px)
-    static MID_V: Cell<i32> = const { Cell::new(0) }; // its speed (logical px in 25 ms)
-    static SEEK: Cell<Option<usize>> = const { Cell::new(None) }; // a search result to bring into view on the next paint (its real tops)
-    static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
-    static TOPS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) }; // the last paint's row tops (logical px from the first row), and the end
-}
-
-pub unsafe fn invalidate() {
-    let h = WIN.get();
-    if !h.is_null() && IsWindow(h) != 0 {
-        refresh_page();
-        InvalidateRect(h, null(), 0);
-    }
-}
-
-fn title() -> &'static str {
-    t!("Настройки панели", "Bar settings", ar: "إعدادات الشريط", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정", uk: "Налаштування панелі", pl: "Ustawienia paska")
-}
-
-/// (glyph, name, what it holds) of each section, in order.
-fn sections() -> [(&'static str, &'static str, &'static str); 10] {
-    [
-        ("\u{E790}", t!("Тема и цвета", "Theme and colors", ar: "السمة والألوان", ja: "テーマと色", pt: "Tema e cores", zh: "主题与颜色", es: "Tema y colores", de: "Design und Farben", fr: "Thème et couleurs", tr: "Tema ve renkler", tw: "佈景主題與色彩", ko: "테마 및 색상", uk: "Тема й кольори", pl: "Motyw i kolory"), t!("Готовый вид панели и окон и ваши цвета поверх него", "A ready-made look for the bar and windows, and your colors on top", ar: "مظهر جاهز للشريط والنوافذ، وألوانك فوقه", ja: "バーとウィンドウのできあいの外観と、その上に適用する色", pt: "Uma aparência pronta para a barra e as janelas, e suas cores por cima", zh: "任务栏和窗口的现成外观，以及在其上的自定义颜色", es: "Un aspecto listo para la barra y las ventanas, y tus colores encima", de: "Ein fertiges Aussehen für Leiste und Fenster, darüber Ihre Farben", fr: "Une apparence prête à l’emploi pour la barre et les fenêtres, personnalisée avec vos couleurs", tr: "Çubuk ve pencereler için hazır görünüm; üstüne kendi renklerini ekle", tw: "工作列與視窗的現成外觀，以及套用在其上的自訂色彩", ko: "작업 표시줄과 창의 기본 모양 및 사용자 지정 색상", uk: "Готовий вигляд панелі й вікон та ваші кольори поверх нього", pl: "Gotowy wygląd paska i okien, a na nim Twoje kolory")),
-        ("\u{E8F1}", t!("Сохранённые виды", "Saved looks", ar: "المظاهر المحفوظة", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观", es: "Aspectos guardados", de: "Gespeicherte Designs", fr: "Apparences enregistrées", tr: "Kayıtlı görünümler", tw: "已儲存的外觀", ko: "저장된 모양", uk: "Збережені вигляди", pl: "Zapisane wyglądy"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ar: "مظاهرك الخاصة لأي مزاج", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观", es: "Tus propias apariencias para cada momento", de: "Eigene Designs für jede Stimmung", fr: "Vos apparences, selon vos envies", tr: "Her ruh hâline bir görünüm", tw: "依心情儲存自己的外觀", ko: "원하는 모양을 저장하고 다시 사용", uk: "Власні набори під будь-який настрій", pl: "Własne wyglądy na każdy nastrój")),
-        ("\u{E740}", t!("Положение и размер", "Position and size", ar: "الموضع والحجم", ja: "位置とサイズ", pt: "Posição e tamanho", zh: "位置与大小", es: "Posición y tamaño", de: "Position und Größe", fr: "Position et taille", tr: "Konum ve boyut", tw: "位置與大小", ko: "위치 및 크기", uk: "Положення та розмір", pl: "Położenie i rozmiar"), t!("У какого края экрана и насколько крупно", "Which edge of the screen, and how big", ar: "أي حافة من الشاشة، وما حجمها", ja: "画面のどの端に置くか、どのくらいの大きさか", pt: "Em qual borda da tela e de que tamanho", zh: "位于屏幕哪一边，以及大小", es: "En qué borde de la pantalla y de qué tamaño", de: "An welchem Bildschirmrand und wie groß", fr: "Bord de l’écran et dimensions", tr: "Ekranın hangi kenarında, ne kadar büyük?", tw: "螢幕的哪一側，以及大小", ko: "작업 표시줄을 둘 화면 가장자리와 크기", uk: "Біля якого краю екрана та якого розміру", pl: "Która krawędź ekranu i jak duży")),
-        ("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ar: "الأزرار على الشريط", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮", es: "Botones de la barra", de: "Schaltflächen in der Leiste", fr: "Boutons de la barre", tr: "Çubuktaki düğmeler", tw: "工作列按鈕", ko: "작업 표시줄 버튼", uk: "Кнопки на панелі", pl: "Przyciski na pasku"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ar: "مكانها وأيها يُعرض", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些", es: "Dónde van y cuáles se muestran", de: "Wo sie stehen und welche angezeigt werden", fr: "Leur position et ceux qui sont affichés", tr: "Nerede duracaklar ve hangileri görünecek?", tw: "按鈕的位置與顯示項目", ko: "버튼 위치와 표시할 항목", uk: "Де розташовані та які показано", pl: "Gdzie są i które są widoczne")),
-        ("\u{E7F4}", t!("Окна и уведомления", "Windows and notifications", ar: "النوافذ والإشعارات", ja: "ウィンドウと通知", pt: "Janelas e notificações", zh: "窗口与通知", es: "Ventanas y notificaciones", de: "Fenster und Benachrichtigungen", fr: "Fenêtres et notifications", tr: "Pencereler ve bildirimler", tw: "視窗與通知", ko: "창 및 알림", uk: "Вікна та сповіщення", pl: "Okna i powiadomienia"), t!("Как ведут себя окна, мониторы и уведомления", "How windows, monitors and notifications behave", ar: "كيفية تصرف النوافذ والشاشات والإشعارات", ja: "ウィンドウ、モニター、通知の動作", pt: "Como janelas, monitores e notificações se comportam", zh: "窗口、显示器和通知的行为", es: "Cómo se comportan las ventanas, los monitores y las notificaciones", de: "Wie sich Fenster, Monitore und Benachrichtigungen verhalten", fr: "Comportement des fenêtres, des écrans et des notifications", tr: "Pencereler, ekranlar ve bildirimler nasıl davransın?", tw: "視窗、顯示器與通知的運作方式", ko: "창, 모니터 및 알림 동작 설정", uk: "Як поводяться вікна, монітори та сповіщення", pl: "Jak zachowują się okna, monitory i powiadomienia")),
-        ("\u{E774}", t!("Язык", "Language", ar: "اللغة", ja: "言語", pt: "Idioma", zh: "语言", es: "Idioma", de: "Sprache", fr: "Langue", tr: "Dil", tw: "語言", ko: "언어", uk: "Мова", pl: "Język"), t!("Язык всех программ WinRust", "The language of every WinRust program", ar: "لغة كل برامج WinRust", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言", es: "El idioma de todos los programas de WinRust", de: "Die Sprache aller WinRust-Programme", fr: "Langue de tous les programmes WinRust", tr: "Tüm WinRust programlarının dili", tw: "所有 WinRust 程式的語言", ko: "모든 WinRust 프로그램의 언어", uk: "Мова всіх програм WinRust", pl: "Język wszystkich programów WinRust")),
-        ("\u{E777}", t!("Сброс", "Reset", ar: "إعادة تعيين", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화", uk: "Скидання", pl: "Resetuj"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ar: "السمة والألوان والشريط. تبقى المظاهر المحفوظة", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留", es: "Tema, colores, barra. Los aspectos guardados se conservan", de: "Design, Farben, Leiste. Gespeicherte Designs bleiben erhalten", fr: "Thème, couleurs et barre. Les apparences enregistrées sont conservées", tr: "Tema, renkler ve çubuk sıfırlanır. Kayıtlı görünümler kalır", tw: "佈景主題、色彩、工作列。已儲存的外觀會保留", ko: "테마, 색상, 작업 표시줄을 초기화합니다. 저장한 모양은 유지됩니다.", uk: "Тема, кольори, панель. Збережені вигляди залишаться", pl: "Motyw, kolory, pasek. Zapisane wyglądy zostają")),
-        ("\u{E700}", t!("Меню панели", "Bar menu", ar: "قائمة الشريط", ja: "バーのメニュー", pt: "Menu da barra", zh: "任务栏菜单", es: "Menú de la barra", de: "Leistenmenü", fr: "Menu de la barre", tr: "Çubuk menüsü", tw: "工作列選單", ko: "작업 표시줄 메뉴", uk: "Меню панелі", pl: "Menu paska"), t!("Что открывает правый клик по панели, и в каком порядке", "What a right click on the bar opens, and in what order", ar: "ما يفتحه النقر الأيمن على الشريط، وبأي ترتيب", ja: "バーを右クリックしたときの項目とその順序", pt: "O que um clique direito na barra abre, e em que ordem", zh: "右键点击任务栏打开的内容及其顺序", es: "Lo que abre un clic derecho en la barra, y en qué orden", de: "Was ein Rechtsklick auf die Leiste öffnet, und in welcher Reihenfolge", fr: "Ce qu'ouvre un clic droit sur la barre, et dans quel ordre", tr: "Çubuğa sağ tıklamanın açtığı şey ve sırası", tw: "在工作列上按一下滑鼠右鍵時會開啟的項目及其順序", ko: "작업 표시줄을 오른쪽 클릭했을 때 열리는 항목과 순서", uk: "Що відкриває правий клік по панелі та в якому порядку", pl: "Co otwiera prawy przycisk na pasku i w jakiej kolejności")),
-        ("\u{E823}", clock_format::label(), t!("Дата и время", "Date and time", ar: "التاريخ والوقت", tw: "日期與時間格式", zh: "日期和时间格式", ja: "日付と時刻", ko: "날짜 및 시간", de: "Datum und Uhrzeit", fr: "Date et heure", es: "Fecha y hora", pt: "Data e hora", cs: "Datum a čas", tr: "Tarih ve saat", uk: "Дата й час", pl: "Data i godzina")),
-        ("\u{E946}", t!("О программе", "About", ar: "حول", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보", uk: "Про програму", pl: "Informacje"), t!("Версия и обновления WinRust", "The version of WinRust and its updates", ar: "إصدار WinRust وتحديثاته", ja: "WinRust のバージョンと更新", pt: "A versão do WinRust e suas atualizações", zh: "WinRust 的版本与更新", es: "La versión de WinRust y sus actualizaciones", de: "Die Version von WinRust und Updates", fr: "La version de WinRust et ses mises à jour", tr: "WinRust sürümü ve güncellemeleri", tw: "WinRust 的版本與更新", ko: "WinRust 버전 및 업데이트", uk: "Версія WinRust та оновлення", pl: "Wersja WinRust i jej aktualizacje")),
-    ]
-}
-
-pub(crate) fn style_name(s: i18n::style::Style) -> &'static str {
+pub(crate) fn style_name(s: Style) -> &'static str {
     s.title()
 }
 
-pub(crate) fn side_name(s: i18n::style::Side) -> &'static str {
-    use i18n::style::Side::*;
+pub(crate) fn side_name(s: Side) -> &'static str {
     match s {
-        Bottom => t!("Снизу", "Bottom", ar: "الأسفل", ja: "下", pt: "Embaixo", zh: "底部", es: "Abajo", de: "Unten", fr: "Bas", tr: "Alt", tw: "底部", ko: "아래", uk: "Знизу", pl: "Dół"),
-        Top => t!("Сверху", "Top", ar: "الأعلى", ja: "上", pt: "Em cima", zh: "顶部", es: "Arriba", de: "Oben", fr: "Haut", tr: "Üst", tw: "頂端", ko: "위", uk: "Зверху", pl: "Góra"),
-        Left => t!("Слева", "Left", ar: "اليسار", ja: "左", pt: "Esquerda", zh: "左侧", es: "Izquierda", de: "Links", fr: "Gauche", tr: "Sol", tw: "左側", ko: "왼쪽", uk: "Ліворуч", pl: "Lewo"),
-        Right => t!("Справа", "Right", ar: "اليمين", ja: "右", pt: "Direita", zh: "右侧", es: "Derecha", de: "Rechts", fr: "Droite", tr: "Sağ", tw: "右側", ko: "오른쪽", uk: "Праворуч", pl: "Prawo"),
+        Side::Bottom => t!("Снизу", "Bottom", zh: "底部", tw: "底部", ja: "下"),
+        Side::Top => t!("Сверху", "Top", zh: "顶部", tw: "頂端", ja: "上"),
+        Side::Left => t!("Слева", "Left", zh: "左侧", tw: "左側", ja: "左"),
+        Side::Right => t!("Справа", "Right", zh: "右侧", tw: "右側", ja: "右"),
     }
 }
 
 pub(crate) fn size_name(n: u8) -> &'static str {
     match n {
-        3 => t!("Очень маленькая", "Very small", ar: "صغير جدًا", ja: "極小", pt: "Muito pequena", zh: "极小", es: "Muy pequeña", de: "Sehr klein", fr: "Très petit", tr: "Çok küçük", tw: "極小", ko: "아주 작게", uk: "Дуже мала", pl: "Bardzo mały"),
-        0 => t!("Маленькая", "Small", ar: "صغير", ja: "小", pt: "Pequena", zh: "小", es: "Pequeña", de: "Klein", fr: "Petit", tr: "Küçük", tw: "小", ko: "작게", uk: "Мала", pl: "Mały"),
-        2 => t!("Большая", "Large", ar: "كبير", ja: "大", pt: "Grande", zh: "大", es: "Grande", de: "Groß", fr: "Grand", tr: "Büyük", tw: "大", ko: "크게", uk: "Велика", pl: "Duży"),
-        _ => t!("Обычная", "Normal", ar: "عادي", ja: "通常", pt: "Normal", zh: "正常", es: "Normal", tw: "標準", ko: "보통", uk: "Звичайна", de: "Normal", pl: "Normalna"),
+        3 => t!("Мин.", "XS", zh: "极小", tw: "極小", ja: "極小"),
+        0 => t!("Малая", "Small", zh: "小", tw: "小", ja: "小"),
+        2 => t!("Больш.", "Large", zh: "大", tw: "大", ja: "大"),
+        _ => t!("Обычн.", "Normal", zh: "标准", tw: "標準", ja: "通常"),
     }
 }
 
-/// Repaints the bar in the new look; `moved` = its place or size may have changed too.
+/// Repaints the live primary taskbar (and updates work area when `moved`).
 pub(crate) unsafe fn relook(moved: bool) {
     let bar = BAR.load(Relaxed) as HWND;
-    if bar.is_null() { return; } // `--preview settings`: no bar to move, and no work area of anyone else's to reserve
+    if bar.is_null() {
+        return;
+    }
     place(bar);
     if moved {
-        fs_update(bar); bar_anim(bar);
+        fs_update(bar);
+        bar_anim(bar);
     }
-    crate::system_theme::sync(); apply_opacity(bar);
+    crate::system_theme::sync();
+    apply_opacity(bar);
     InvalidateRect(bar, null(), 0);
 }
 
-/// Bar transparency. Below 100 % only the background fades: the bar is then drawn with per-pixel alpha (see `present`).
 pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
     layer(hwnd, crate::paint::bar_alpha() < 255);
 }
 
-fn pct(v: impl std::fmt::Display) -> String {
-    format!("{v} %")
+pub(super) fn bar_settings_locked() -> bool {
+    i18n::policy::read_shell_policy().no_set_taskbar
 }
 
-/// Height of the Bar menu editor's picture of the menu, in logical px: the menu's own paddings, its rows, and
-/// the room a divider takes above the row it breaks.
-fn menu_preview_h() -> i32 {
-    let preview = MENU_ROWS.with_borrow(|entries| crate::barmenu::shown(entries, |_| true));
-    12 + preview.iter().map(|(_, sep)| if *sep { 9 } else { 0 } + crate::fly::menu_row_h()).sum::<i32>()
+pub(super) fn flip(o: Opt) {
+    let on = if matches!(o, Opt::StartGrid) { crate::start_prefs::grid() } else { crate::opt(o) != 0 };
+    crate::set_opt(o, u32::from(!on));
 }
+
+pub(super) fn opt_name(o: Opt) -> &'static str {
+    match o {
+        Opt::CompactStats => "CompactStats",
+        Opt::CpuWidget => "CpuWidget",
+        Opt::DimIdle => "DimIdle",
+        Opt::FitContent => "FitContent",
+        Opt::FlatBar => "FlatBar",
+        Opt::GpuWidget => "GpuWidget",
+        Opt::IndicatorStyle => "IndicatorStyle",
+        Opt::MemWidget => "MemWidget",
+        Opt::NetWidget => "NetWidget",
+        Opt::NeverCombine => "NeverCombine",
+        Opt::NoSearch => "NoSearch",
+        Opt::Spacing => "Spacing",
+        _ => "",
+    }
+}
+
+pub(super) fn capture_bar_opts() -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    for &(o, _) in &crate::OPTS {
+        let name = opt_name(o);
+        if !name.is_empty() {
+            let val = crate::opt(o);
+            if val != 0 {
+                out.push((name.to_string(), val));
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn apply_bar_opts(pairs: &[(String, u32)]) {
+    // Reset preset-controlled options first so switching presets leaves no stale flags behind.
+    for &(o, _) in &crate::OPTS {
+        if !opt_name(o).is_empty() {
+            crate::set_opt(o, 0);
+        }
+    }
+    for (k, v) in pairs {
+        if let Some(&(o, _)) = crate::OPTS.iter().find(|&&(opt, _)| opt_name(opt) == k) {
+            crate::set_opt(o, *v);
+        }
+    }
+    crate::widgets::poll();
+}
+
+pub(super) fn pillar_meta(idx: usize) -> (char, &'static str) {
+    match idx {
+        0 => ('\u{E790}', t!("Внешний вид и AutoDark", "Appearance", zh: "外观与 AutoDark", tw: "外觀與 AutoDark", ja: "外観と AutoDark")),
+        1 => ('\u{E740}', t!("Макет и экраны", "Layout & Screens", zh: "布局与多屏", tw: "版面與多螢幕", ja: "レイアウト")),
+        2 => ('\u{E8A9}', t!("Модули, трей и часы", "Modules & Tray", zh: "模块、托盘与时钟", tw: "模組、系統匣與時鐘", ja: "モジュールとトレイ")),
+        3 => ('\u{E765}', t!("Ввод и клавиши", "Input & Keys", zh: "交互与快捷键", tw: "互動與快捷鍵", ja: "操作とキー")),
+        _ => ('\u{E713}', t!("Система и защита", "System & Safety", zh: "系统、无障碍与安全", tw: "系統、無障礙與安全", ja: "システムと保護")),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum StudioAction {
+    SelectPillar(usize),
+    JumpAnchor(StudioAnchor),
+    FocusSearch,
+    ClearSearch,
+    ApplyPreset(WorkspacePreset),
+    ExportProfile,
+    ImportProfile,
+    CopyShareCode,
+    PasteShareCode,
+    SetAutoDarkMode(AutoDarkMode),
+    SetScheduleKind(ScheduleKind),
+    CycleDayStyle,
+    CycleNightStyle,
+    StepLightMins(i16),
+    StepDarkMins(i16),
+    ToggleSyncGlobalApps,
+    SetStyle(Style),
+    StepOpacity(i16),
+    SetCorners(Corners),
+    ToggleOpt(Opt),
+    SetOpt(Opt, u32),
+    SetDimStrength(u32),
+    SetDimDelay(u32),
+    PickColor(usize),
+    ResetColors,
+    SetSide(Side),
+    ToggleFloating,
+    SetAutoHide(AutoHide),
+    SetHideDelay(u32),
+    SetHideSlide(u32),
+    SetBarSize(u8),
+    SetIconSize(u8),
+    SetMonitor(String),
+    ToggleSecondBars,
+    ToggleAltTabMon,
+    SetAlignLeft(bool),
+    ToggleStartLeft,
+    ToggleTrayAll,
+    ToggleStartPowerBit(u8),
+    SetTrayRule(String, TrayRule),
+    SetClockHour(u8),
+    SetClockDate(u8),
+    ToggleClockSeconds,
+    ToggleClockWeekday,
+    ToggleClockDateFirst,
+    ToggleClockInline,
+    TogglePref(&'static str, bool),
+    RecordShortcut(ScAction),
+    ResetShortcut(ScAction),
+    ToggleBarMenuItem(crate::barmenu::Item),
+    ShiftBarMenuItem(crate::barmenu::Item, bool),
+    ResetBarMenu,
+    SetCustomFont(String),
+    SetLang(i18n::Lang),
+    PauseAndRestore,
+    ResetPillar(usize),
+    ResetAll,
+    DismissStatus,
+}
+
+/// Complete encapsulated mutable state for the WinRust Studio window (ADR-0002).
+pub(super) struct StudioState {
+    pub(super) hwnd: HWND,
+    pub(super) dpi_scale: f32,
+    pub(super) active_pillar: usize,
+    pub(super) anchor_highlight: Option<StudioAnchor>,
+    pub(super) search_query: String,
+    pub(super) search_focused: bool,
+    pub(super) scroll: ScrollViewport,
+    pub(super) focus: FocusTree,
+    pub(super) springs: SpringBank<u32>,
+    pub(super) hover_id: Option<u32>,
+    pub(super) pressed_id: Option<u32>,
+    pub(super) recording_action: Option<ScAction>,
+    pub(super) armed_confirm: Option<u32>,
+    pub(super) status_msg: Option<(String, bool)>,
+    pub(super) slider_tracks: Vec<(u32, RectI)>,
+    pub(super) dragging_slider: Option<(u32, RectI)>,
+    pub(super) scroll_track: RectI,
+    pub(super) dragging_scroll: Option<(i32, i32)>,
+    pub(super) actions: HashMap<u32, StudioAction>,
+    pub(super) locked: bool,
+    pub(super) pending_scroll_anchor: Option<StudioAnchor>,
+    pub(super) anchor_tops: Vec<(StudioAnchor, i32)>,
+}
+
+impl Default for StudioState {
+    fn default() -> Self {
+        Self {
+            hwnd: null_mut(),
+            dpi_scale: 1.0,
+            active_pillar: 0,
+            anchor_highlight: None,
+            search_query: String::new(),
+            search_focused: false,
+            scroll: ScrollViewport::default(),
+            focus: FocusTree::new(),
+            springs: SpringBank::new(),
+            hover_id: None,
+            pressed_id: None,
+            recording_action: None,
+            armed_confirm: None,
+            status_msg: None,
+            slider_tracks: Vec::new(),
+            dragging_slider: None,
+            scroll_track: RectI::default(),
+            dragging_scroll: None,
+            actions: HashMap::new(),
+            locked: false,
+            pending_scroll_anchor: None,
+            anchor_tops: Vec::new(),
+        }
+    }
+}
+
+impl StudioState {
+    pub(super) fn bind(&mut self, id: u32, act: StudioAction) {
+        self.actions.insert(id, act);
+    }
+
+    pub(super) fn set_status(&mut self, text: impl Into<String>, ok: bool) {
+        self.status_msg = Some((text.into(), ok));
+    }
+
+    pub(super) fn note_anchor(&mut self, anchor: StudioAnchor, top: i32) {
+        self.anchor_tops.push((anchor, top));
+    }
+
+    pub(super) fn is_highlighted(&self, anchor: StudioAnchor) -> bool {
+        self.anchor_highlight == Some(anchor)
+    }
+
+    pub(super) fn switch_val(&mut self, id: u32, on: bool) -> f32 {
+        self.springs.track(id, if on { 1.0 } else { 0.0 }, winrust_ui::SpringSpec::SNAPPY)
+    }
+}
+
+fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
+    vec![
+        ("Presets & Profiles", "工作区预设 .wrprofile share code", StudioAnchor::Appearance),
+        ("AutoDark Mode", "自动深浅色 fixed follow windows schedule sunrise sunset", StudioAnchor::AutoDark),
+        ("Bar Opacity & Colors", "透明度 配色 圆角 扁平 OLED dim", StudioAnchor::Appearance),
+        ("Docking & Floating", "四边停靠 悬浮 自适应 自动隐藏 autohide", StudioAnchor::Layout),
+        ("Multi-Monitor", "多显示器 副屏 任务栏 Alt+Tab", StudioAnchor::MultiMonitor),
+        ("Start Menu & Navigation", "开始菜单 搜索 任务视图 回收站 居中", StudioAnchor::Modules),
+        ("Hardware Telemetry", "CPU RAM GPU 网速 遥测 波形图", StudioAnchor::Telemetry),
+        ("System Tray Manager", "托盘 图标 常驻 抽屉 隐藏 tray rules", StudioAnchor::TrayManager),
+        ("Clock & Calendar Format", "时钟 日期 秒数 星期 单行 日历", StudioAnchor::ClockFormat),
+        ("Window & Pointer Behavior", "合并 中键 滚轮 亮度 预览 F1", StudioAnchor::Interaction),
+        ("Keyboard Shortcuts", "快捷键 录制 冲突 hotkey recorder", StudioAnchor::Shortcuts),
+        ("Accessibility & Watchdog", "无障碍 高对比度 字体 语言 ReShell 恢复", StudioAnchor::SystemSafety),
+    ]
+}
+
+/// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene` tests.
+pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
+    state.actions.clear();
+    state.slider_tracks.clear();
+    state.anchor_tops.clear();
+
+    let m = ctx.tok.metrics;
+    let bounds = ctx.cv.bounds();
+    let footer_h = m.px(48);
+    let (body_r, footer_r) = (
+        RectI::new(bounds.left, bounds.top, bounds.right, (bounds.bottom - footer_h).max(bounds.top)),
+        RectI::new(bounds.left, (bounds.bottom - footer_h).max(bounds.top), bounds.right, bounds.bottom),
+    );
+    let side_w = m.px(214).min(body_r.w() / 3);
+    let (side_r, main_r) = (
+        RectI::new(body_r.left, body_r.top, body_r.left + side_w, body_r.bottom),
+        RectI::new(body_r.left + side_w, body_r.top, body_r.right, body_r.bottom),
+    );
+
+    // Sidebar background & pillar tabs
+    ctx.cv.fill_rect(side_r, ctx.tok.bg_sidebar);
+    ctx.cv.hline((side_r.right - 1) as f32, side_r.right as f32, side_r.top as f32, ctx.tok.border_subtle, 0.0);
+    let mut nav = FlexCol::new(side_r.inset(m.px(12), m.px(14)), m.px(6));
+    let brand_r = nav.next(m.px(32));
+    ctx.cv.text("WinRust Studio", brand_r, m.font_title, 700, ctx.tok.ink_primary, TextAlign::Left, false);
+
+    let search_r = nav.next(m.px(34));
+    state.bind(1, StudioAction::FocusSearch);
+    state.bind(2, StudioAction::ClearSearch);
+    draw_search_input(
+        ctx,
+        1,
+        Some(2),
+        search_r,
+        &state.search_query,
+        t!("Поиск настроек…", "Search settings…", zh: "搜索设置…", tw: "搜尋設定…", ja: "設定を検索…"),
+        state.search_focused,
+    );
+    nav.skip(m.px(6));
+
+    for idx in 0..5usize {
+        let (glyph, label) = pillar_meta(idx);
+        let tab_r = nav.next(m.px(40));
+        let tab_id = 10 + idx as u32;
+        state.bind(tab_id, StudioAction::SelectPillar(idx));
+        draw_sidebar_tab(ctx, tab_id, tab_r, glyph, label, state.search_query.trim().is_empty() && state.active_pillar == idx);
+    }
+
+    // Subtle divider between sidebar and main workspace
+    ctx.cv.fill_rect(RectI::new(side_r.right - 1, side_r.top, side_r.right, side_r.bottom), ctx.tok.border_subtle);
+
+    // Right pane: Top Live Bar Stage + optional status banner + clipped ScrollViewport
+    let main_inner = main_r.inset(m.px(16), m.px(14));
+    let (stage_r, rest_r) = main_inner.split_top(m.px(76), m.px(12));
+    stage::draw_top_stage(state, ctx, stage_r);
+
+    let content_area = if let Some((msg, ok)) = state.status_msg.clone() {
+        let (banner_r, after_r) = rest_r.split_top(m.px(34), m.px(10));
+        let col = if ok { ctx.tok.good } else { ctx.tok.bad };
+        ctx.cv.round_box(banner_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, col, 0.16)), Some((col, 1.0)));
+        let (txt_r, close_r) = banner_r.inset(m.px(10), 0).split_right(m.px(56), m.px(8));
+        ctx.cv.text(&msg, txt_r, m.font_caption, 600, ctx.tok.ink_primary, TextAlign::Left, false);
+        state.bind(31, StudioAction::DismissStatus);
+        draw_button(ctx, 31, close_r.inset(0, m.px(4)), "OK", ButtonKind::Subtle, true);
+        after_r
+    } else {
+        rest_r
+    };
+
+    let sb_w = m.px(6);
+    let (view_r, sb_track) = content_area.split_right(sb_w, m.px(6));
+    state.scroll.view_h = view_r.h().max(1);
+    state.scroll_track = sb_track;
+
+    let origin_y = view_r.top - state.scroll.offset;
+    let total_h = {
+        let mut total = 0;
+        let query = state.search_query.trim().to_lowercase();
+        let pillar = state.active_pillar;
+        ctx.cv.with_clip(view_r, |cv| {
+            let mut sub_ctx = UiCtx {
+                cv,
+                tok: ctx.tok,
+                focus: ctx.focus,
+                hover_id: ctx.hover_id,
+                pressed_id: ctx.pressed_id,
+            };
+            let mut col = FlexCol::new(RectI::new(view_r.left, origin_y, view_r.right, origin_y + 10_000), m.gap_section);
+            if !query.is_empty() {
+                draw_search_results(state, &mut sub_ctx, &mut col, &query);
+            } else {
+                match pillar {
+                    0 => pillar_appearance::draw(state, &mut sub_ctx, &mut col),
+                    1 => pillar_layout::draw(state, &mut sub_ctx, &mut col),
+                    2 => pillar_modules::draw(state, &mut sub_ctx, &mut col),
+                    3 => pillar_interaction::draw(state, &mut sub_ctx, &mut col),
+                    _ => pillar_system::draw(state, &mut sub_ctx, &mut col),
+                }
+            }
+            total = col.total_height();
+        });
+        total
+    };
+
+    state.scroll.content_h = total_h;
+    if let Some(target_anchor) = state.pending_scroll_anchor.take() {
+        if let Some(&(_, abs_top)) = state.anchor_tops.iter().find(|(a, _)| *a == target_anchor) {
+            let rel = (abs_top - origin_y).max(0);
+            state.scroll.offset = rel.clamp(0, state.scroll.max_offset());
+        }
+    }
+    state.scroll.clamp();
+    draw_scrollbar(ctx.cv, ctx.tok, sb_track, state.scroll);
+
+    stage::draw_safety_footer(state, ctx, footer_r);
+}
+
+fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, query: &str) {
+    let m = ctx.tok.metrics;
+    let matches: Vec<_> = search_catalog()
+        .into_iter()
+        .filter(|(t, kw, _)| t.to_lowercase().contains(query) || kw.to_lowercase().contains(query))
+        .collect();
+    if matches.is_empty() {
+        let r = col.next(m.px(58));
+        draw_card_shell(ctx, r, false);
+        ctx.cv.text(
+            t!("Ничего не найдено", "No matching settings found", zh: "未找到匹配的设置项"),
+            r.inset(m.pad_card, 0),
+            m.font_body,
+            500,
+            ctx.tok.ink_secondary,
+            TextAlign::Center,
+            false,
+        );
+        return;
+    }
+    let card_h = m.pad_card * 2 + matches.len() as i32 * (m.row_min_h + m.gap_row) - m.gap_row;
+    let card = col.next(card_h);
+    draw_card_shell(ctx, card, false);
+    let mut rows = FlexCol::new(card.inset(m.pad_card, m.pad_card), m.gap_row);
+    for (idx, (title, keywords, anchor)) in matches.into_iter().enumerate() {
+        let id = 100 + idx as u32;
+        let row_r = rows.next(m.row_min_h);
+        state.bind(id, StudioAction::JumpAnchor(anchor));
+        let (lbl_r, btn_r) = row_r.split_right(m.px(88), m.px(8));
+        ctx.cv.text(title, lbl_r, m.font_body, 600, ctx.tok.ink_primary, TextAlign::Left, false);
+        let _ = keywords;
+        draw_button(ctx, id, btn_r.inset(0, m.px(4)), t!("Открыть", "Open", zh: "前往"), ButtonKind::Secondary, true);
+    }
+}
+
+pub(super) fn draw_card_block(
+    ctx: &mut UiCtx<'_>,
+    col: &mut FlexCol,
+    highlighted: bool,
+    header: (char, &str, Option<(&str, u32)>),
+    row_heights: &[i32],
+    draw_rows: impl FnOnce(&mut UiCtx<'_>, &mut FlexCol),
+) -> RectI {
+    let m = ctx.tok.metrics;
+    let hdr_h = m.px(26);
+    let rows_sum: i32 = row_heights.iter().sum::<i32>() + (row_heights.len().saturating_sub(1) as i32) * m.gap_row;
+    let total_h = m.pad_card * 2 + hdr_h + m.gap_row + rows_sum;
+    let card = col.next(total_h);
+    draw_card_shell(ctx, card, highlighted);
+    let mut inner = FlexCol::new(card.inset(m.pad_card, m.pad_card), m.gap_row);
+    let hr = inner.next(hdr_h);
+    winrust_ui::widgets::draw_section_header(ctx, hr, header.0, header.1, header.2);
+    draw_rows(ctx, &mut inner);
+    card
+}
+
+/// Converts a `COLORREF` to a readable `#RRGGBB` label for color-picker buttons.
+pub(super) fn hex_rgb(c: u32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+}
+
+pub(super) fn _unused_marker(_tok: &Tokens) {}

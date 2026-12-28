@@ -52,6 +52,10 @@ impl<'a> UiCtx<'a> {
         if vis.is_empty() {
             return false;
         }
+        // Skip scroll-edge slivers clipped below minimum clickable size while keeping genuinely undersized widgets auditable.
+        if rect.w() >= 16 && rect.h() >= 16 && (vis.w() < 16 || vis.h() < 16) {
+            return false;
+        }
         self.focus.register(id, role, label, vis, enabled, checked)
     }
 

@@ -1,250 +1,113 @@
+//! Headless visual, WCAG AA/AAA contrast, multi-DPI, non-overlap, and zero-`notepad.exe`
+//! regression suite for the 5-pillar WinRust Studio workbench.
+
 use super::*;
+use winrust_common::{ipc::StudioAnchor, style::ALL};
+use winrust_ui::{Tokens, headless::audit_scene};
 
 #[test]
-fn the_slide_stays_inside_its_area_and_comes_back() {
-    // out to the end of its room at 24 px/s, then back to the start, again and again, never past the span
-    assert_eq!(slide_offset(0, 100_000), 0);
-    assert_eq!(slide_offset(-5, 0), 0);
-    assert_eq!(slide_offset(100, 0), 0);
-    assert_eq!(slide_offset(100, 1000), 24);
-    assert_eq!(slide_offset(100, 4167), 100); // the end of its room
-    assert_eq!(slide_offset(100, 5000), 80); // on the way back
-    assert_eq!(slide_offset(100, 8334), 0); // home again: 8334 ms is a full out-and-back
-    assert_eq!(slide_offset(100, 20_000), 80); // the second run, still inside
-    assert!(slide_offset(37, 123_456) <= 37);
-}
-
-#[test]
-fn look_names_are_clean_and_unique() {
-    let list = vec![i18n::style::Theme { name: "Night".into(), style: i18n::style::Style::Normal, colors: [u32::MAX; 8], opacity: 100 }];
-    assert_eq!(clean_name("  a\tb\n "), "a b");
-    assert_eq!(clean_name(""), "");
-    assert_eq!(unique_look_name(&list, "Day"), "Day");
-    assert_eq!(unique_look_name(&list, "night"), "night (2)");
-}
-
-#[test]
-fn a_look_stays_on_over_another_base_theme() {
-    use i18n::style::{Style, Theme};
-    let mut colors = [u32::MAX; 8];
-    colors[0] = 0x112233;
-    let look = Theme { name: "Mine".into(), style: Style::Normal, colors, opacity: 100 };
-    let mut other = Theme { style: Style::Win11Dark, ..look.clone() };
-    assert!(look_is_on(&look, &look));
-    assert!(look_is_on(&look, &other)); // same colors, another base
-    other.colors[0] = 0x445566;
-    assert!(!look_is_on(&look, &other));
-    let theme_only = Theme { name: "Win11Dark".into(), style: Style::Win11Dark, colors: [u32::MAX; 8], opacity: 100 };
-    assert!(!look_is_on(&theme_only, &look.clone()));
-    assert!(look_is_on(&theme_only, &Theme { style: Style::Win11Dark, ..theme_only.clone() }));
-}
-
-#[test]
-fn a_sections_reset_covers_the_options_its_rows_set() {
-    let reset = include_str!("reset.rs");
-    // one section's arm of `reset_section`: from its number to the next one's
-    let arm = |n: usize| reset.split(&format!("\n        {n} => ")).nth(1).unwrap().split(&format!("\n        {} => ", n + 1)).next().unwrap();
-    let missed: Vec<&str> = [(0, "FlatBar"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (4, "DragCancel"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (8, "CalClock"), (8, "CalNoNotifs")]
-        .into_iter()
-        .filter(|&(s, o)| !arm(s).contains(&format!("Opt::{o}")))
-        .map(|(_, o)| o)
-        .collect();
-    assert!(missed.is_empty(), "left as they were by their section's reset: {missed:?}");
-}
-
-#[test]
-fn keys_skip_captions_and_stop_at_the_ends() {
-    let live = [false, true, true, false, true];
-    assert_eq!(step(&live, None, true), Some(1)); // the caption on top is skipped
-    assert_eq!(step(&live, Some(2), true), Some(4));
-    assert_eq!(step(&live, Some(4), true), Some(4)); // the last row stays
-    assert_eq!(step(&live, Some(1), false), Some(1)); // so does the first
-    assert_eq!(step(&live, None, false), Some(4));
-    assert_eq!(step(&[false], None, true), None);
-}
-
-#[test]
-fn scrolling_keeps_the_focused_row_in_view() {
-    let tops = row_tops(&[ROW; 20]);
-    assert_eq!(max_scroll(tops[3], 600), 0);
-    assert_eq!(max_scroll(tops[20], 600), TOP + ROW * 20 + 24 - 600);
-    assert_eq!(keep_visible(0, tops[2], tops[3], 600), 0); // already in view
-    let s = keep_visible(0, tops[19], tops[20], 600);
-    assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
-    assert_eq!(keep_visible(s, tops[0], tops[1], 600), 0); // and back up for the first row
-}
-
-#[test]
-fn a_tall_note_pushes_the_rows_after_it_down() {
-    let tops = row_tops(&[ROW, 90, ROW]);
-    assert_eq!(tops, vec![0, ROW, ROW + 90, 2 * ROW + 90]);
-    assert_eq!(max_scroll(tops[3], 100), TOP + 2 * ROW + 90 + 24 - 100); // the whole note can be scrolled into view
-    assert_eq!(keep_visible(0, tops[2], tops[3], 200), TOP + 2 * ROW + 90 + 12 - 200);
-}
-
-#[test]
-fn a_stationary_pointer_follows_the_new_layout_after_a_wheel_step() {
-    let row = |i: i32, scroll: i32| {
-        let top = TOP + i * ROW - scroll;
-        RECT { left: 250, right: 800, top, bottom: top + ROW }
-    };
-    let pointer = Some((300, TOP + ROW / 2));
-    assert!(over(&row(0, 0), pointer));
-    assert!(!over(&row(0, 2 * ROW), pointer));
-    let next = row(2, 2 * ROW);
-    assert!(over(&next, pointer));
-    assert!(!over(&next, None));
-    assert!(!over(&next, Some((next.right, next.top))));
-    assert!(!over(&next, Some((next.left, next.bottom))));
-}
-
-#[test]
-fn a_click_on_a_chip_picks_the_chip_not_its_row() {
-    let rc = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
-    // the order paint() records them in: the side list, then each chip of a row, then the whole row on top
-    let v = [(rc(0, 0, 100, 400), Hit::Side(0)), (rc(300, 10, 350, 30), Hit::Chip(2, 0)), (rc(360, 10, 410, 30), Hit::Chip(2, 1)), (rc(120, 0, 420, 40), Hit::Row(2)), (rc(120, 40, 420, 80), Hit::Row(3))];
-    assert!(pick(&v, 380, 20) == Some(Hit::Chip(2, 1)));
-    assert!(pick(&v, 310, 20) == Some(Hit::Chip(2, 0)));
-    assert!(pick(&v, 200, 20) == Some(Hit::Row(2)), "beside the chips: the row");
-    assert!(pick(&v, 355, 20) == Some(Hit::Row(2)), "the gap between two chips: the row");
-    assert!(pick(&v, 200, 60) == Some(Hit::Row(3)));
-    assert!(pick(&v, 50, 60) == Some(Hit::Side(0)));
-    assert!(pick(&v, 500, 500).is_none());
-}
-
-#[test]
-fn the_search_answers_a_part_of_the_label_or_hint_and_ignores_blank_text() {
-    assert!(row_matches("Restart and shut down buttons", "", "shut"));
-    assert!(row_matches("Restart and shut down buttons", "", "RESTART"));
-    assert!(row_matches("Tile the open windows", "Ctrl+Alt+T", "ctrl"));
-    assert!(!row_matches("Tile the open windows", "Ctrl+Alt+T", "restart"));
-    assert!(!row_matches("Anything at all", "hint", "   "));
-    assert!(!row_matches("Anything at all", "", ""));
-}
-
-#[test]
-fn every_section_has_a_title_and_rows() {
-    assert_eq!(title(), "Настройки панели");
-    for s in 0..sections().len() {
-        assert!(unsafe { rows(s) }.iter().any(Row::live), "section {s} has nothing to change");
-    }
-}
-
-#[test]
-fn navigation_icons_have_a_separate_size_picker() {
-    let page = unsafe { rows(2) };
-    let row = page.iter().find(|r| r.label == "Значки кнопок панели").expect("navigation icon size picker");
-    let Kind::Choice(values, _) = &row.kind else { panic!("expected size choices") };
-    assert_eq!(values, &["Как у значков", "16 px", "20 px", "24 px", "28 px", "32 px"]);
-}
-
-#[test]
-fn idle_dimming_controls_appear_in_theme_section() {
-    let page = unsafe { rows(0) };
-    let toggle_row = page.iter().find(|r| r.label == "Затемнять панель при простое").expect("idle dim toggle");
-    assert!(matches!(toggle_row.kind, Kind::Toggle(_)));
-    let strength_row = page.iter().find(|r| r.label == "Степень затемнения").expect("dim strength picker");
-    let Kind::Choice(strengths, _) = &strength_row.kind else { panic!("expected dim strength choices") };
-    assert_eq!(strengths, &["40 %", "50 %", "60 %", "70 %", "80 %", "90 %"]);
-    let delay_row = page.iter().find(|r| r.label == "Затемнять после ухода курсора").expect("dim delay picker");
-    let Kind::Choice(delays, _) = &delay_row.kind else { panic!("expected dim delay choices") };
-    assert_eq!(delays, &["Сразу", "0.3 с", "0.6 с", "1.5 с", "3 с"]);
-}
-
-#[test]
-fn the_wheel_glides_to_its_place_and_stops_there() {
-    assert_eq!(glide_step(0, 0, 16), 0);
-    let first = glide_step(0, 100, 16);
-    assert!(first > 0 && first < 100); // on the way, not there at once
-    assert!(glide_step(0, 100, 32) > first); // a slower machine takes bigger steps, not more time
-    for (from, to) in [(0, 100), (900, 13), (5, 6)] {
-        let (mut at, mut frames) = (from, 0);
-        while at != to {
-            let next = glide_step(at, to, 16);
-            assert!((to - next).abs() < (to - at).abs() && (to - next).signum() * (to - at).signum() >= 0);
-            at = next;
-            frames += 1;
+fn studio_all_five_pillars_pass_wcag_and_non_overlap_across_styles_and_dpi() {
+    for st in ALL {
+        for hc in [false, true] {
+            for scale in [1.0_f32, 1.25, 1.5] {
+                let tok = Tokens::for_style(st, hc, scale, 100);
+                let w = (960.0 * scale).round() as i32;
+                let h = (680.0 * scale).round() as i32;
+                for pillar in 0..5usize {
+                    let mut state = StudioState {
+                        dpi_scale: scale,
+                        active_pillar: pillar,
+                        ..StudioState::default()
+                    };
+                    let (_frame, audit) = audit_scene(&tok, w, h, |ctx| {
+                        render_studio(&mut state, ctx);
+                    });
+                    assert!(
+                        audit.is_ok(),
+                        "style={st:?} hc={hc} scale={scale} pillar={pillar} violations: {:?}",
+                        audit.violations
+                    );
+                    assert!(audit.node_count >= 10, "pillar={pillar} registered too few nodes");
+                }
+            }
         }
-        assert!(frames < 40);
     }
 }
 
 #[test]
-fn system_icon_choices_are_in_persisted_order() {
-    let page = unsafe { rows(2) };
-    let row = page.iter().find(|r| r.label == "Системные значки").unwrap();
-    let Kind::Choice(values, _) = &row.kind else { panic!("expected system icon themes") };
-    assert_eq!(values, &["Classic", "Lucide", "Fluent", "Rounded", "ItsHover", "Compact"]);
-    assert_eq!(crate::OPTS[Opt::SystemIcons as usize].1, "topbar-system-icons.txt");
+fn studio_search_mode_and_anchor_highlighting_audit_cleanly() {
+    let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
+    let mut state = StudioState {
+        search_query: "auto".into(),
+        search_focused: true,
+        anchor_highlight: Some(StudioAnchor::AutoDark),
+        ..StudioState::default()
+    };
+    let (_frame, audit) = audit_scene(&tok, 960, 680, |ctx| {
+        render_studio(&mut state, ctx);
+    });
+    assert!(audit.is_ok(), "search audit violations: {:?}", audit.violations);
+    assert!(audit.node_count >= 12);
 }
 
 #[test]
-fn start_power_visibility_toggles_appear_in_buttons_section() {
-    let page = unsafe { rows(3) };
-    assert!(page.iter().any(|r| r.label == "Кнопки питания в меню Пуск" && matches!(r.kind, Kind::Head)));
-    for &id in crate::fly::base_power_order() {
-        let (_, label) = crate::fly::power_face(id);
-        let row = page.iter().find(|r| r.label == label && matches!(r.kind, Kind::Toggle(_)));
-        assert!(row.is_some(), "missing Start power toggle for id {id} ({label})");
+fn settings_module_contains_zero_notepad_fallbacks() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("settings");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "tests.rs") {
+            let text = std::fs::read_to_string(&path).unwrap().to_lowercase();
+            assert!(
+                !text.contains("notepad.exe") && !text.contains("open_file_in_notepad"),
+                "legacy notepad delegate found in {}",
+                path.display()
+            );
+        }
     }
-    assert_eq!(crate::OPTS[Opt::HideStartPower as usize].1, "topbar-hide-start-power.txt");
 }
 
 #[test]
-fn hide_slide_row_offers_normal_fast_and_off() {
-    let row = rows_bar::hide_slide_row();
-    assert_eq!(row.label, "Анимация выдвижения");
-    let Kind::Choice(values, _) = &row.kind else { panic!("expected slide speed choices") };
-    assert_eq!(values, &["Обычная", "Быстрая", "Выкл."]);
-    assert_eq!(crate::OPTS[Opt::HideSlide as usize].1, "topbar-hide-slide.txt");
-}
-
-#[test]
-fn search_on_the_other_monitors_has_its_own_file() {
-    assert_eq!(crate::OPTS[Opt::SecondNoSearch as usize].1, "topbar-second-no-search.txt");
-}
-
-#[test]
-fn start_logo_option_and_choices_stay_consistent() {
-    assert_eq!(crate::OPTS[Opt::StartLogo as usize].1, "topbar-start-icon.txt");
-    let page = unsafe { rows(2) };
-    let row = page.iter().find(|r| r.label == "Логотип кнопки «Пуск»").expect("start logo picker");
-    let Kind::Choice(values, selected) = &row.kind else { panic!("expected start logo choices") };
-    assert_eq!(values, &["Как в теме", "Windows 10", "Windows 11"]);
-    assert!(selected.is_some());
-}
-
-#[test]
-fn classic_flyout_and_calendar_options_have_stable_filenames_and_settings_rows() {
-    assert_eq!(crate::OPTS[Opt::ClassicFlyouts as usize].1, "topbar-classic-flyouts.txt");
-    assert_eq!(crate::OPTS[Opt::CalClock as usize].1, "topbar-cal-clock.txt");
-    assert_eq!(crate::OPTS[Opt::CalNoNotifs as usize].1, "topbar-cal-no-notifs.txt");
-    let tray_page = unsafe { rows(3) };
-    assert!(tray_page.iter().any(|r| r.label == "Отдельные всплывающие панели звука и сети (Windows 10)" && matches!(r.kind, Kind::Toggle(_))));
-    let clock_page = unsafe { rows(8) };
-    for label in [
-        "Крупные часы с секундами в календаре",
-        "Скрыть уведомления в календаре",
+fn gpo_lock_allows_navigation_export_and_restore_only() {
+    for safe in [
+        StudioAction::SelectPillar(1),
+        StudioAction::JumpAnchor(StudioAnchor::AutoDark),
+        StudioAction::FocusSearch,
+        StudioAction::ClearSearch,
+        StudioAction::DismissStatus,
+        StudioAction::ExportProfile,
+        StudioAction::CopyShareCode,
+        StudioAction::PauseAndRestore,
+        StudioAction::SetLang(i18n::Lang::En),
     ] {
-        assert!(clock_page.iter().any(|r| r.label == label && matches!(r.kind, Kind::Toggle(_))), "missing clock row: {label}");
+        assert!(!actions::is_mutating(&safe), "{safe:?} must stay available when locked");
+    }
+    for mutating in [
+        StudioAction::ApplyPreset(winrust_common::profile::WorkspacePreset::Win11Pro),
+        StudioAction::ImportProfile,
+        StudioAction::PasteShareCode,
+        StudioAction::SetStyle(Style::Win11Dark),
+        StudioAction::StepOpacity(5),
+        StudioAction::ToggleOpt(Opt::FlatBar),
+        StudioAction::ResetPillar(0),
+        StudioAction::ResetAll,
+    ] {
+        assert!(actions::is_mutating(&mutating), "{mutating:?} must be blocked when locked");
     }
 }
 
 #[test]
-fn bar_hibernate_option_has_stable_filename_and_settings_row() {
-    assert_eq!(crate::OPTS[Opt::NoBarHibernate as usize].1, "topbar-no-bar-hibernate.txt");
-    let buttons = unsafe { rows(3) };
-    let row = buttons.iter().find(|r| r.label == "Кнопка гибернации на панели").expect("missing bar hibernate toggle");
-    assert!(matches!(row.kind, Kind::Toggle(_)));
-}
-
-#[test]
-fn wheel_brightness_option_has_stable_filename_and_settings_row() {
-    assert_eq!(crate::OPTS[Opt::WheelBright as usize].1, "topbar-wheel-brightness.txt");
+fn bar_opts_capture_and_opt_discriminants_stay_aligned() {
     for (i, &(o, _)) in crate::OPTS.iter().enumerate() {
-        assert_eq!(o as usize, i, "OPTS[{i}] does not match Opt discriminant");
+        assert_eq!(o as usize, i, "OPTS[{i}] discriminant mismatch");
     }
-    let page = unsafe { rows(4) };
-    let row = page.iter().find(|r| r.label == "Колесо на левой половине панели меняет яркость").expect("wheel brightness toggle");
-    assert!(matches!(row.kind, Kind::Toggle(_)));
+    let preset = winrust_common::profile::ProfileSnapshot::for_preset(
+        winrust_common::profile::WorkspacePreset::DevTopbar,
+    );
+    assert!(!preset.bar_opts.is_empty());
+    for (k, _) in &preset.bar_opts {
+        assert!(
+            crate::OPTS.iter().any(|&(o, _)| opt_name(o) == k),
+            "preset opt '{k}' is missing from settings::opt_name"
+        );
+    }
 }

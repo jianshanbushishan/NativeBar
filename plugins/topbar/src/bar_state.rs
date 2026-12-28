@@ -124,7 +124,7 @@ pub(crate) struct Cds {
     pub(crate) p: *const u8,
 }
 /// The bar's small settings: a number in a file of its own, 0 = the default.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Opt {
     NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts,
     CpuWidget, MemWidget, NoAltHover, MenuClick, OwnMonitor, NoKill, NeverCombine, PreviewGlass, AppIconPx,

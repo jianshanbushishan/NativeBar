@@ -55,7 +55,7 @@ pub use panel::{close, close_now, init, preview_start, toggle, toggle_click};
 pub(crate) use panel::{move_over_pill, preview_type, sweep_ghost, typed};
 pub(crate) use pos::{move_menu, move_to_bar};
 pub use state::{MItem, sleep_now};
-pub(crate) use state::{active_hwnd, menu_row_h, menu_width};
+pub(crate) use state::active_hwnd;
 pub(crate) use sync::{brightness_changed, bt_changed, radios_changed, wifi_changed};
 use reads::ReadSlot;
 pub(crate) use appicons::*;
@@ -245,6 +245,7 @@ pub(super) unsafe fn start_preferences_changed() {
 pub(crate) fn clear_windows_recent() { start::clear_windows_recent(); }
 
 /// Update Start without clearing its session history when switching between enabled layouts.
+#[allow(dead_code)]
 pub(crate) fn set_windows_recent_layout(layout: crate::StartRecentLayout) {
     crate::set_opt(crate::Opt::StartRecent, layout as u32);
     if is_open(Kind::Start) {

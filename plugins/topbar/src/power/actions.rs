@@ -56,8 +56,6 @@ pub(crate) fn power_shown() -> bool {
     false
 }
 
-pub(crate) fn set_power_shown(_on: bool) {}
-
 /// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
 /// the PC can), restart, shut down.
 pub(crate) fn start_power(hibernate: bool, other_accounts: bool) -> Vec<u8> {

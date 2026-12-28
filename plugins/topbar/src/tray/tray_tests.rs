@@ -635,5 +635,44 @@ mod tray_cases {
         assert!(!rect_changed(Some(rc), rc));
         assert!(rect_changed(Some(rc), [0, 1032, 1920, 1079]));
     }
+
+    #[test]
+    fn tray_rules_route_bar_overflow_and_hidden_dynamically() {
+        use winrust_common::profile::{self, TrayRule};
+        let dir = std::env::temp_dir().join(format!("winrust-tray-rules-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("WinRust")).unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        profile::reload_tray_rules();
+
+        profile::set_tray_rule("pinned-app.exe", Some(TrayRule::Bar)).unwrap();
+        profile::set_tray_rule("drawer-app.exe", Some(TrayRule::Overflow)).unwrap();
+        profile::set_tray_rule("muted-app.exe", Some(TrayRule::Hidden)).unwrap();
+
+        let mk = |uid, key: &str| TIcon {
+            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            hidden: false, standard_tip: false, tip: key.into(), key: key.into(), overflow_key: format!("{uid}:{key}"),
+        };
+        let prev_apps = TAPPS.replace(vec![mk(1, "pinned-app.exe"), mk(2, "drawer-app.exe"), mk(3, "muted-app.exe")]);
+        let prev_all = TEST_SHOW_ALL.replace(Some(true));
+        let prev_shown = SHOWN.replace(None);
+
+        assert_eq!(bar_idx(), vec![0], "only Bar rule stays on bar");
+        assert_eq!(over_idx(), vec![1], "Overflow rule moves to drawer even when Show All is on");
+        assert!(chevron_shown());
+        assert_eq!(tray_count(), 2, "1 bar icon + chevron");
+        assert_eq!(snapshot_icons().len(), 3, "Studio still lists Hidden apps for instant restore");
+
+        TAPPS.set(prev_apps);
+        SHOWN.set(prev_shown);
+        TEST_SHOW_ALL.set(prev_all);
+        match prev_appdata {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        profile::reload_tray_rules();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

@@ -17,7 +17,7 @@ pub(crate) struct WorkFit {
 // ---------- data: windows, pins, tray apps, volume, wifi, battery ----------
 
 
-pub(crate) use app_icon::APP_ICON_SIZES;
+
 
 
 thread_local! {

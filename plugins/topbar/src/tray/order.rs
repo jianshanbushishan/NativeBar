@@ -64,21 +64,68 @@ fn with_tray<R>(f: impl FnOnce(&[TIcon], &[String], bool) -> R) -> R {
     SHOWN.with_borrow(|shown| TAPPS.with_borrow(|icons| f(icons, shown.as_deref().unwrap_or_default(), all)))
 }
 
-fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {
-    all || shown.contains(&icon.key)
+fn effective_rule(icon: &TIcon) -> Option<winrust_common::profile::TrayRule> {
+    if let Some(r) = winrust_common::profile::tray_rule_for(&icon.key) {
+        return Some(r);
+    }
+    if icon.guid != [0; 16] {
+        let hex: String = icon.guid.iter().map(|b| format!("{b:02x}")).collect();
+        return winrust_common::profile::tray_rule_for(&hex);
+    }
+    None
 }
 
-/// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there).
+fn is_user_hidden(icon: &TIcon) -> bool {
+    icon.hidden || effective_rule(icon) == Some(winrust_common::profile::TrayRule::Hidden)
+}
+
+fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {
+    match effective_rule(icon) {
+        Some(winrust_common::profile::TrayRule::Bar) => true,
+        Some(winrust_common::profile::TrayRule::Overflow) => false,
+        Some(winrust_common::profile::TrayRule::Hidden) => false,
+        None => all || shown.contains(&icon.key),
+    }
+}
+
+/// Deduplicated `(key, display_title)` entries of registered tray icons for Studio's Visual Tray Manager.
+pub(crate) fn snapshot_icons() -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    TAPPS.with_borrow(|t| {
+        for icon in t {
+            let key = winrust_common::profile::normalize_tray_key(&icon.key);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            let title = if !icon.tip.trim().is_empty() {
+                icon.tip.lines().next().unwrap_or(&icon.key).trim().to_string()
+            } else {
+                icon.key.trim_end_matches(".exe").to_string()
+            };
+            out.push((key, title));
+        }
+    });
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there unless explicitly set to Overflow).
 pub(crate) fn bar_idx() -> Vec<usize> {
     with_tray(|t, shown, all| {
-        let visible = t.iter().enumerate().filter(|(_, icon)| !icon.hidden);
+        let visible = t.iter().enumerate().filter(|(_, icon)| !is_user_hidden(icon));
         if shown.is_empty() {
-            return if all { visible.map(|(i, _)| i).collect() } else { Vec::new() };
+            return visible.filter(|(_, icon)| kept(icon, shown, all)).map(|(i, _)| i).collect();
         }
         // Look up each rank once. The registration index breaks ties for duplicate and unsaved keys.
         let mut ranked: Vec<_> = visible.filter_map(|(i, icon)| {
             let rank = shown.iter().position(|key| *key == icon.key);
-            (all || rank.is_some()).then_some((rank.unwrap_or(usize::MAX), i))
+            let show = match effective_rule(icon) {
+                Some(winrust_common::profile::TrayRule::Bar) => true,
+                Some(winrust_common::profile::TrayRule::Overflow) | Some(winrust_common::profile::TrayRule::Hidden) => false,
+                None => all || rank.is_some(),
+            };
+            show.then_some((rank.unwrap_or(usize::MAX), i))
         }).collect();
         ranked.sort_unstable();
         ranked.into_iter().map(|(_, i)| i).collect()
@@ -130,7 +177,7 @@ pub(crate) fn windows_promoted() -> Option<Vec<String>> {
 }
 /// True when the chevron has something to show: at least one tray icon lives only in its flyout.
 pub(crate) fn chevron_shown() -> bool {
-    with_tray(|icons, shown, all| !all && icons.iter().any(|x| !x.hidden && !kept(x, shown, all)))
+    with_tray(|icons, shown, all| icons.iter().any(|x| !is_user_hidden(x) && !kept(x, shown, all)))
 }
 
 /// Bar slots of the tray: the icons kept on the bar, plus the chevron when it is shown.
@@ -139,7 +186,7 @@ pub(crate) fn tray_count() -> usize {
     with_tray(|icons, shown, all| {
         let mut count = 0;
         let mut overflow = false;
-        for icon in icons.iter().filter(|x| !x.hidden) {
+        for icon in icons.iter().filter(|x| !is_user_hidden(x)) {
             if kept(icon, shown, all) { count += 1; } else { overflow = true; }
         }
         count + usize::from(overflow)
@@ -230,8 +277,7 @@ pub(crate) fn drag_overflow(keys: impl IntoIterator<Item = String>, key: &str, t
 /// Indices into TAPPS of the icons only the flyout shows (everything not kept on the bar).
 pub(crate) fn over_idx() -> Vec<usize> {
     with_tray(|t, shown, all| {
-        if all { return Vec::new(); }
-        let mut cells: Vec<_> = (0..t.len()).filter(|&i| !t[i].hidden && !kept(&t[i], shown, all)).collect();
+        let mut cells: Vec<_> = (0..t.len()).filter(|&i| !is_user_hidden(&t[i]) && !kept(&t[i], shown, all)).collect();
         OVER_ORDER.with_borrow(|order| {
             if !order.keys.is_empty() {
                 cells.sort_by_key(|&i| order.keys.iter().position(|k| *k == t[i].overflow_key).unwrap_or(usize::MAX));

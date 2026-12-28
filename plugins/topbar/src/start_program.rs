@@ -30,6 +30,7 @@ pub(crate) fn chosen() -> Option<(String, String)> {
     CHOSEN.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|s| parse(&s))).clone()
 }
 
+#[allow(dead_code)]
 pub(crate) fn choose(exe: &str) {
     let line = line_for(exe);
     let _ = std::fs::write(file(), &line);

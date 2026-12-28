@@ -3,7 +3,9 @@
 
 use super::*;
 
-pub(crate) use winrust_common::barmenu::{CATALOG, Entry, Item, default_order, divided, has_divider_above, parse, serialize, shifted, shown};
+pub(crate) use winrust_common::barmenu::{CATALOG, Entry, Item, default_order, parse, serialize, shifted, shown};
+#[cfg(test)]
+pub(crate) use winrust_common::barmenu::{divided, has_divider_above};
 
 pub(crate) fn file() -> PathBuf {
     appdata_file("topbar-barmenu.txt")

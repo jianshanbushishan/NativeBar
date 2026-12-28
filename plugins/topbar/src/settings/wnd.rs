@@ -1,282 +1,481 @@
-//! Bar settings: window creation and Win32 message procedure.
+//! WinRust Studio Win32 window host, double-buffered Direct2D painting, inline hotkey capture,
+//! and spring timer gating (0 idle wakeups). Action dispatch lives in `actions.rs`.
 
 use super::*;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use winrust_common::{
+    ipc::{self, StudioAnchor},
+    shortcuts::{self, Shortcut},
+};
+use winrust_ui::D2dCanvas;
+
+const ANIM_TIMER: usize = 1;
+const SANDBOX_TIMER: usize = 2;
+
+thread_local! {
+    static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::default());
+}
 
 pub(crate) unsafe fn is_open() -> bool {
-    let w = WIN.get();
+    let w = STUDIO.with_borrow(|s| s.hwnd);
     !w.is_null() && IsWindow(w) != 0 && IsWindowVisible(w) != 0 && IsIconic(w) == 0
 }
 
-pub(crate) unsafe fn open_studio_at(_anchor: winrust_common::ipc::StudioAnchor) {
-    bar_settings();
+pub(crate) unsafe fn invalidate() {
+    let w = STUDIO.with_borrow(|s| s.hwnd);
+    if !w.is_null() && IsWindow(w) != 0 {
+        STUDIO.with_borrow_mut(|s| s.locked = bar_settings_locked());
+        InvalidateRect(w, null(), 0);
+    }
 }
 
 pub(crate) unsafe fn bar_settings() {
-    let w = WIN.get();
-    if !w.is_null() && IsWindow(w) != 0 {
-        if IsIconic(w) != 0 {
-            ShowWindow(w, SW_RESTORE);
+    open_studio_at(StudioAnchor::Overview);
+}
+
+pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
+    let existing = STUDIO.with_borrow(|s| s.hwnd);
+    if !existing.is_null() && IsWindow(existing) != 0 {
+        STUDIO.with_borrow_mut(|s| {
+            s.active_pillar = anchor.pillar_index();
+            s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
+            s.pending_scroll_anchor = (anchor != StudioAnchor::Overview).then_some(anchor);
+            s.search_query.clear();
+            s.search_focused = false;
+            s.recording_action = None;
+            s.armed_confirm = None;
+            s.locked = bar_settings_locked();
+        });
+        if IsIconic(existing) != 0 {
+            ShowWindow(existing, SW_RESTORE);
         }
-        SetForegroundWindow(w);
+        SetForegroundWindow(existing);
+        InvalidateRect(existing, null(), 0);
         return;
     }
-    fly::close(); // a flyout still open (the clock's, a menu) fades out
+
+    fly::close();
     let (hi, class) = (GetModuleHandleW(null()), wide(CLASS));
-    let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hIcon: LoadIconW(hi, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
-    RegisterClassW(&wc); // 0 the second time: the class is there already
-    // in the middle of the monitor the bar is on
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: hi,
+        hIcon: LoadIconW(hi, 1 as _),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        lpszClassName: class.as_ptr(),
+        ..zeroed()
+    };
+    RegisterClassW(&wc);
+
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(crate::barmon::hmon(), &mut mi); // not the hidden bar's own place: that can be on another monitor
+    let hmon = crate::barmon::hmon();
+    GetMonitorInfoW(hmon, &mut mi);
+    let (mut dx, mut dy) = (96u32, 96u32);
+    if !hmon.is_null() {
+        let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    let dpi_scale = (dx.max(72) as f32 / 96.0).clamp(0.75, 4.0);
     let a = mi.rcWork;
-    let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
-    SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None); POINTER.set(None);
-    let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
+    let ww = ((960.0 * dpi_scale).round() as i32).min(a.right - a.left);
+    let wh = ((680.0 * dpi_scale).round() as i32).min(a.bottom - a.top);
+
+    let h = CreateWindowExW(
+        0,
+        class.as_ptr(),
+        wide("WinRust Studio").as_ptr(),
+        WS_OVERLAPPEDWINDOW,
+        a.left + (a.right - a.left - ww) / 2,
+        a.top + (a.bottom - a.top - wh) / 2,
+        ww,
+        wh,
+        null_mut(),
+        null_mut(),
+        hi,
+        null(),
+    );
     if h.is_null() {
         return;
     }
-    WIN.set(h);
-    refresh_page();
-    frame(h);
+
+    STUDIO.with_borrow_mut(|s| {
+        *s = StudioState {
+            hwnd: h,
+            dpi_scale,
+            active_pillar: anchor.pillar_index(),
+            anchor_highlight: (anchor != StudioAnchor::Overview).then_some(anchor),
+            pending_scroll_anchor: (anchor != StudioAnchor::Overview).then_some(anchor),
+            locked: bar_settings_locked(),
+            ..StudioState::default()
+        };
+    });
+
+    actions::apply_window_frame(h);
     winrust_common::icons::apply(h, 1);
+    if ipc::sandbox_remaining_secs().is_some() {
+        SetTimer(h, SANDBOX_TIMER, 1000, None);
+    }
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
 }
 
-unsafe fn track_pointer(h: HWND, x: i32, y: i32) {
-    let mut te = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
-    TrackMouseEvent(&mut te);
-    POINTER.set(Some((x, y)));
+unsafe fn paint_studio(h: HWND) {
+    let mut ps: PAINTSTRUCT = zeroed();
+    let wdc = BeginPaint(h, &mut ps);
+    let mut cr: RECT = zeroed();
+    GetClientRect(h, &mut cr);
+    let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
+
+    let mem = CreateCompatibleDC(wdc);
+    let bmp = CreateCompatibleBitmap(wdc, cw, ch);
+    if !mem.is_null() && !bmp.is_null() {
+        let old = SelectObject(mem, bmp as HGDIOBJ);
+        let bounds = RectI::from_xywh(0, 0, cw, ch);
+        let dpi_scale = STUDIO.with_borrow(|s| s.dpi_scale);
+        let font_pct = match crate::opt(Opt::FontPct) { 0 => 100, v => v };
+        let tok = Tokens::active(dpi_scale, font_pct);
+
+        let mut cv = D2dCanvas::new(mem, bounds);
+        cv.fill_rect(bounds, tok.bg_window);
+
+        let any_active = STUDIO.with_borrow_mut(|state| {
+            let mut focus = std::mem::take(&mut state.focus);
+            focus.begin_frame();
+            {
+                let mut ctx = UiCtx {
+                    cv: &mut cv,
+                    tok: &tok,
+                    focus: &mut focus,
+                    hover_id: state.hover_id,
+                    pressed_id: state.pressed_id,
+                };
+                render_studio(state, &mut ctx);
+            }
+            state.focus = focus;
+            state.springs.any_active()
+        });
+
+        BitBlt(wdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(mem);
+
+        if any_active {
+            SetTimer(h, ANIM_TIMER, 16, None);
+        } else {
+            KillTimer(h, ANIM_TIMER);
+        }
+    } else {
+        if !bmp.is_null() { DeleteObject(bmp as HGDIOBJ); }
+        if !mem.is_null() { DeleteDC(mem); }
+    }
+    EndPaint(h, &ps);
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16 & 0xFFFF) as i16 as i32);
+    let x = (lp & 0xFFFF) as i16 as i32;
+    let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match msg {
-        WM_PAINT => paint(h),
+        WM_PAINT => paint_studio(h),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
-            clear_measurements();
             InvalidateRect(h, null(), 0);
         }
+        WM_GETMINMAXINFO => {
+            let mm = &mut *(lp as *mut MINMAXINFO);
+            let s = STUDIO.with_borrow(|st| st.dpi_scale);
+            mm.ptMinTrackSize = POINT {
+                x: (760.0 * s).round() as i32,
+                y: (520.0 * s).round() as i32,
+            };
+        }
         WM_DPICHANGED => {
-            clear_measurements();
+            let dpi = GetDpiForWindow(h);
+            let new_scale = if dpi > 0 { dpi as f32 / 96.0 } else { (wp & 0xFFFF) as f32 / 96.0 };
+            STUDIO.with_borrow_mut(|s| s.dpi_scale = new_scale.clamp(0.75, 4.0));
             if lp != 0 {
                 let r = &*(lp as *const RECT);
                 SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             InvalidateRect(h, null(), 0);
         }
-        WM_GETMINMAXINFO => {
-            let mm = &mut *(lp as *mut MINMAXINFO);
-            mm.ptMinTrackSize = POINT { x: sc(620), y: sc(480) }; // the section list and the search field under it
+        WM_TIMER => {
+            if wp == ANIM_TIMER {
+                let active = STUDIO.with_borrow_mut(|s| s.springs.tick(crate::now_ms()));
+                if !active {
+                    KillTimer(h, ANIM_TIMER);
+                }
+                InvalidateRect(h, null(), 0);
+            } else if wp == SANDBOX_TIMER {
+                if ipc::sandbox_remaining_secs().is_none() {
+                    KillTimer(h, SANDBOX_TIMER);
+                }
+                InvalidateRect(h, null(), 0);
+            }
         }
-        WM_LBUTTONUP if SELECTING.replace(false) => {
-            point(h, x, false);
-            ReleaseCapture();
-        }
-        WM_LBUTTONUP if scroll::release(h) => {}
         WM_MOUSEMOVE => {
-            track_pointer(h, x, y);
-            if scroll::drag(h, y) {
+            let mut te = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut te);
+            let handled_drag = STUDIO.with_borrow_mut(|s| {
+                if let Some((_id, track)) = s.dragging_slider {
+                    if !s.locked {
+                        let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
+                        let pct = (frac * 100.0).round() as u8;
+                        actions::apply_opacity_pct(pct);
+                        return true;
+                    }
+                    s.dragging_slider = None;
+                    return false;
+                }
+                if let Some((start_y, start_off)) = s.dragging_scroll {
+                    let travel = s.scroll_track.h().max(1);
+                    let delta = ((y - start_y) as i64 * s.scroll.content_h.max(1) as i64 / travel as i64) as i32;
+                    s.scroll.offset = (start_off + delta).clamp(0, s.scroll.max_offset());
+                    return true;
+                }
+                false
+            });
+            if handled_drag {
+                relook(false);
+                InvalidateRect(h, null(), 0);
                 return 0;
             }
-            if SELECTING.get() {
-                point(h, x, false);
-                return 0;
-            }
-            let now = hit(x, y);
-            if HOVER.replace(now) != now {
+            let changed = STUDIO.with_borrow_mut(|s| {
+                let now = s.focus.hit_test(x, y).map(|n| n.id);
+                let prev = std::mem::replace(&mut s.hover_id, now);
+                prev != now
+            });
+            if changed {
                 InvalidateRect(h, null(), 0);
             }
         }
         WM_MOUSELEAVE => {
-            POINTER.set(None);
-            if HOVER.replace(None).is_some() {
+            let changed = STUDIO.with_borrow_mut(|s| s.hover_id.take().is_some());
+            if changed {
                 InvalidateRect(h, null(), 0);
             }
         }
         WM_LBUTTONDOWN => {
-            KEYS.set(false);
-            autoscroll(h, false, x, y);
-            let clicked = hit(x, y);
-            if clicked == Some(Hit::Scroll) {
-                scroll::press(h, y); // an open text box stays open
+            SetFocus(h);
+            enum Press { Slider(u32, RectI, u8), Scroll(i32, i32), Node(u32), None }
+            let press = STUDIO.with_borrow_mut(|s| {
+                s.focus.set_pointer_mode();
+                if s.scroll_track.contains(x, y) && s.scroll.max_offset() > 0 {
+                    return Press::Scroll(y, s.scroll.offset);
+                }
+                if let Some(&(id, track)) = s.slider_tracks.iter().find(|(_, tr)| tr.contains(x, y)) {
+                    if !s.locked {
+                        let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
+                        return Press::Slider(id, track, (frac * 100.0).round() as u8);
+                    }
+                }
+                if let Some(id) = s.focus.hit_test(x, y).map(|n| n.id) {
+                    s.pressed_id = Some(id);
+                    if id != 1 {
+                        s.search_focused = false;
+                    }
+                    return Press::Node(id);
+                }
+                s.search_focused = false;
+                s.recording_action = None;
+                s.armed_confirm = None;
+                Press::None
+            });
+            match press {
+                Press::Slider(id, track, pct) => {
+                    STUDIO.with_borrow_mut(|s| s.dragging_slider = Some((id, track)));
+                    SetCapture(h);
+                    actions::apply_opacity_pct(pct);
+                    relook(false);
+                }
+                Press::Scroll(sy, off) => {
+                    STUDIO.with_borrow_mut(|s| s.dragging_scroll = Some((sy, off)));
+                    SetCapture(h);
+                }
+                Press::Node(id) => {
+                    let act = STUDIO.with_borrow(|s| s.actions.get(&id).cloned());
+                    if let Some(a) = act {
+                        STUDIO.with(|studio| actions::dispatch_action(studio, h, id, a));
+                    }
+                }
+                Press::None => {}
+            }
+            InvalidateRect(h, null(), 0);
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            STUDIO.with_borrow_mut(|s| {
+                s.pressed_id = None;
+                s.dragging_slider = None;
+                s.dragging_scroll = None;
+            });
+            if msg == WM_LBUTTONUP {
+                ReleaseCapture();
+            }
+            InvalidateRect(h, null(), 0);
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (wp >> 16) as i16 as i32;
+            let step = STUDIO.with_borrow_mut(|s| {
+                let px = ((delta as f32 / 120.0) * -64.0 * s.dpi_scale).round() as i32;
+                s.scroll.scroll_by(px);
+                px
+            });
+            if step != 0 {
+                InvalidateRect(h, null(), 0);
+            }
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wp as u32;
+            if let Some(act) = STUDIO.with_borrow(|s| s.recording_action) {
+                handle_shortcut_key(h, act, vk);
                 return 0;
             }
-            if FIELD.with(|f| f.borrow().is_some()) {
-                let on_field = matches!(clicked, Some(Hit::Row(i)) if matches!(page().get(i).map(|r| &r.kind), Some(Kind::Field)));
-                if !on_field {
-                    FIELD.with(|f| *f.borrow_mut() = None); // a click elsewhere drops the open text box
-                } else {
-                    point(h, x, true);
-                    return 0;
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            if ctrl && vk == b'F' as u32 {
+                STUDIO.with_borrow_mut(|s| {
+                    s.search_focused = true;
+                    s.focus.set_focus(Some(1), true);
+                });
+                InvalidateRect(h, null(), 0);
+                return 0;
+            }
+            let search_on = STUDIO.with_borrow(|s| s.search_focused);
+            if search_on {
+                match vk {
+                    0x1B => {
+                        STUDIO.with_borrow_mut(|s| {
+                            if s.search_query.is_empty() {
+                                s.search_focused = false;
+                            } else {
+                                s.search_query.clear();
+                            }
+                        });
+                        InvalidateRect(h, null(), 0);
+                        return 0;
+                    }
+                    0x08 => {
+                        STUDIO.with_borrow_mut(|s| { s.search_query.pop(); });
+                        InvalidateRect(h, null(), 0);
+                        return 0;
+                    }
+                    0x0D | 0x09 => {
+                        STUDIO.with_borrow_mut(|s| s.search_focused = false);
+                    }
+                    _ => return 0,
                 }
             }
-            match clicked {
-                Some(Hit::Search) => {
-                    point(h, x, true);
-                    SEARCH_F.set(true); // the caret comes up: what is typed goes to the search
-                    IN_SIDE.set(false);
+            match vk {
+                0x1B => {
+                    DestroyWindow(h);
+                }
+                0x09 => {
+                    let shift = GetKeyState(VK_SHIFT as i32) < 0;
+                    step_and_reveal(!shift);
                     InvalidateRect(h, null(), 0);
                 }
-                Some(Hit::Reset) => {
-                    // the first click asks (the pill turns red), the second resets this section's settings
-                    if RESET_ARMED.replace(false) {
-                        let sec = SEC.get().min(sections().len() - 1);
-                        reset_section(h, sec);
-                        if IsWindow(h) != 0 {
-                            SetWindowTextW(h, wide(title()).as_ptr()); // the language may have changed
-                            frame(h);
-                        }
-                    } else {
-                        RESET_ARMED.set(true);
+                0x28 | 0x27 => {
+                    step_and_reveal(true);
+                    InvalidateRect(h, null(), 0);
+                }
+                0x26 | 0x25 => {
+                    step_and_reveal(false);
+                    InvalidateRect(h, null(), 0);
+                }
+                0x20 | 0x0D => {
+                    let hit = STUDIO.with_borrow(|s| {
+                        let id = s.focus.focused_id()?;
+                        Some((id, s.actions.get(&id).cloned()?))
+                    });
+                    if let Some((id, a)) = hit {
+                        STUDIO.with(|studio| actions::dispatch_action(studio, h, id, a));
                         InvalidateRect(h, null(), 0);
                     }
                 }
-                Some(Hit::Side(s)) => {
-                    RESET_ARMED.set(false);
-                    IN_SIDE.set(true);
-                    goto(h, s);
-                }
-                Some(Hit::Row(i)) => {
-                    SEARCH_F.set(false);
-                    IN_SIDE.set(false); FOCUS.set(Some(i));
-                    activate(h, i, None);
-                }
-                Some(Hit::MenuRow(_)) => {} // a row of the menu's picture: only its chips edit it
-                Some(Hit::Chip(i, k)) => {
-                    SEARCH_F.set(false);
-                    IN_SIDE.set(false); FOCUS.set(Some(i));
-                    activate(h, i, Some(k));
-                }
-                Some(Hit::Scroll) | None => {
-                    SEARCH_F.set(false); // a click outside the field blurs it
-                    InvalidateRect(h, null(), 0);
-                }
-            }
-        }
-        WM_MBUTTONDOWN => {
-            KEYS.set(false);
-            autoscroll(h, true, x, y);
-        }
-        WM_MBUTTONUP | WM_RBUTTONDOWN => {
-            autoscroll(h, false, x, y);
-        }
-        WM_CAPTURECHANGED => {
-            SELECTING.set(false);
-            scroll::forget();
-            MID_ON.set(false);
-            KillTimer(h, MID_TIMER);
-            InvalidateRect(h, null(), 0);
-        }
-        WM_TIMER => {
-            if wp == MID_TIMER as WPARAM && MID_ON.get() {
-                // the pointer's distance from the anchor is the speed: near it nothing moves, at the dead
-                // zone's edge it crawls, further out it runs (about a screen of rows in a second and a half)
-                let mut pt: POINT = zeroed();
-                GetCursorPos(&mut pt);
-                _ = ScreenToClient(h, &mut pt);
-                let dy = ((pt.y - MIDS.get().1) as f32 / SCALE.get()) as i32;
-                let dead = sc(8);
-                MID_V.set(if dy.abs() <= dead { 0 } else { (dy - dead * dy.signum()) / 5 });
-                let now = crate::now_ms();
-                let (last, rest) = MID_AT.get();
-                let by = rest + MID_V.get() as f32 * now.saturating_sub(last).min(50) as f32 / 25.0;
-                MID_AT.set((now, by.fract()));
-                winrust_common::frames::next(h, MID_TIMER);
-                if by as i32 != 0 {
-                    let total = TOPS.with_borrow(|v| v.last().copied().unwrap_or(0));
-                    let max = max_scroll(total, content_h(h));
-                    SCROLL.set((SCROLL.get() + by as i32).clamp(0, max));
-                    POINTER.set(None);
-                    InvalidateRect(h, null(), 0);
-                }
-            } else if wp == SLIDE_TIMER as WPARAM && ANIM.get() {
-                let now = crate::now_ms();
-                SLIDE.set(SLIDE.get().wrapping_add(now.saturating_sub(SLIDE_AT.replace(now)).min(50) as u32));
-                InvalidateRect(h, null(), 0);
-                winrust_common::frames::next(h, SLIDE_TIMER);
-            } else if wp == GLIDE_TIMER as WPARAM {
-                glide(h);
-            }
-        }
-        WM_MOUSEWHEEL => {
-            let d = (wp >> 16) as i16 as i32;
-            wheel(h, d);
-            let mut pt = POINT { x, y }; // wheel coordinates are screen pixels
-            if ScreenToClient(h, &mut pt) != 0 {
-                track_pointer(h, pt.x, pt.y);
-            }
-            InvalidateRect(h, null(), 0);
-        }
-        winrust_common::touch::WM_GESTURENOTIFY => {
-            winrust_common::touch::allow_vertical_pan(h);
-            return DefWindowProcW(h, msg, wp, lp);
-        }
-        winrust_common::touch::WM_GESTURE => {
-            if let Some(dy) = winrust_common::touch::vertical_pan_logical(h, lp, crate::sc(96).max(96) as u32) {
-                if dy != 0 {
-                    SCROLL.set(SCROLL.get().saturating_add(dy).max(0)); // paint clamps the bottom end
-                    POINTER.set(None);
-                    InvalidateRect(h, null(), 0);
-                }
-                return 0;
-            }
-            return DefWindowProcW(h, msg, wp, lp);
-        }
-        WM_KEYDOWN => {
-            autoscroll(h, false, 0, 0); // any key lets go of the autoscroll, Esc included
-            SPACE_USED.set(false);
-            if SELECTING.replace(false) {
-                ReleaseCapture();
-            }
-            if !edit_key(h, wp as u16) {
-                key(h, wp as u16);
+                _ => return DefWindowProcW(h, msg, wp, lp),
             }
         }
         WM_CHAR => {
-            // Editing shortcuts (including Backspace) already ran in WM_KEYDOWN.
-            if wp >= 32 && wp != 127 && !(wp == 32 && SPACE_USED.get()) {
-                RESET_ARMED.set(false);
-                edit_char(h, wp as u16);
+            let ch = char::from_u32(wp as u32);
+            let typing = STUDIO.with_borrow_mut(|s| {
+                if !s.search_focused || s.recording_action.is_some() {
+                    return false;
+                }
+                if let Some(c) = ch {
+                    if !c.is_control() && s.search_query.len() < 80 {
+                        s.search_query.push(c);
+                        s.scroll.offset = 0;
+                        return true;
+                    }
+                }
+                false
+            });
+            if typing {
+                InvalidateRect(h, null(), 0);
+                return 0;
             }
         }
         WM_DESTROY => {
-            super::cache::PAGE.take();
-            MENU_ROWS.take();
-            clear_measurements();
-            super::draw::CANVAS.take();
-            autoscroll(h, false, 0, 0);
-            KillTimer(h, SLIDE_TIMER);
-            SLIDE_T.set(false);
-            stop_glide(h);
-            scroll::forget();
-            WIN.set(null_mut());
-            HITS.set(Vec::new());
-            SELECTING.set(false);
-            Q.take(); // the next window opens on a section, not on the last search
-            SEARCH_F.set(false);
-            FIELD.with(|f| *f.borrow_mut() = None);
-            COPIED.set(None);
-        }
-        m if m == i18n::style::msg() => {
-            i18n::style::reload(); // the bar's own window procedure may not have run yet
-            SetWindowTextW(h, wide(title()).as_ptr());
-            frame(h);
-            winrust_common::icons::apply(h, 1);
-            InvalidateRect(h, null(), 0);
-        }
-        m if m == i18n::shortcuts::msg() => {
-            i18n::shortcuts::reload();
-            InvalidateRect(h, null(), 0);
+            KillTimer(h, ANIM_TIMER);
+            KillTimer(h, SANDBOX_TIMER);
+            STUDIO.with_borrow_mut(|s| {
+                s.hwnd = null_mut();
+                s.recording_action = None;
+                s.armed_confirm = None;
+            });
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
-    }
-    if !WIN.get().is_null() && (matches!(msg, WM_LBUTTONDOWN | WM_CHAR)
-        || (msg == WM_KEYDOWN && matches!(wp as u16, VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT))
-        || msg == i18n::style::msg() || msg == i18n::shortcuts::msg()) {
-        refresh_page();
     }
     0
 }
 
+unsafe fn step_and_reveal(forward: bool) {
+    STUDIO.with_borrow_mut(|s| {
+        if let Some(id) = s.focus.step_focus(forward) {
+            if let Some(node) = s.focus.nodes().iter().find(|n| n.id == id) {
+                if node.id >= 1000 {
+                    let rel_top = s.scroll.offset + (node.rect.top - 120);
+                    s.scroll.ensure_visible(rel_top, rel_top + node.rect.h(), 24);
+                }
+            }
+        }
+    });
+}
+
+unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
+    if shortcuts::is_modifier_vk(vk) {
+        return;
+    }
+    if vk == VK_ESCAPE as u32 {
+        STUDIO.with_borrow_mut(|s| s.recording_action = None);
+        InvalidateRect(h, null(), 0);
+        return;
+    }
+    let next = if vk == VK_BACK as u32 {
+        shortcuts::NONE
+    } else {
+        Shortcut::new(shortcuts::current_mods(), vk)
+    };
+    if act.global() && !next.valid_global() {
+        STUDIO.with_borrow_mut(|s| {
+            s.set_status(t!("Нужен модификатор (Ctrl / Alt / Shift / Win)", "Global shortcut requires a modifier key", zh: "全局快捷键需搭配修饰键（Ctrl/Alt/Shift/Win）"), false);
+        });
+        InvalidateRect(h, null(), 0);
+        return;
+    }
+    let _ = shortcuts::set(act, next);
+    let table = shortcuts::snapshot();
+    let conflict = shortcuts::conflict_for(act, next, &table, false);
+    STUDIO.with_borrow_mut(|s| {
+        s.recording_action = None;
+        if let Some(other) = conflict {
+            s.set_status(tf!("Конфликт с «{}»", "Conflicts with {}", zh: "警告：与「{}」冲突", other.label()), false);
+        } else {
+            s.set_status(tf!("Сохранено: {}", "Saved: {}", zh: "已保存快捷键：{}", next.display()), true);
+        }
+    });
+    InvalidateRect(h, null(), 0);
+}

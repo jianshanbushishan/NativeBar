@@ -86,10 +86,7 @@ pub(crate) fn sync_windows_global_theme(light: bool) {
         }
     }
     if changed {
-        let change = wide("ImmersiveColorSet");
-        unsafe {
-            SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, change.as_ptr() as isize);
-        }
+        crate::shared::spawn(crate::system_theme::broadcast_theme_change);
     }
 }
 

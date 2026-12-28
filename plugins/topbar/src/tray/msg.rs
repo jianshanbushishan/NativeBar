@@ -3,13 +3,7 @@
 use super::*;
 use super::order::overflow_key;
 
-/// Tray icons the user chose to hide, from topbar-hide-tray-icons.txt (in %APPDATA%, like the other settings): one icon
-/// per line, either the owner's exe name ("steam.exe") or the icon's GUID as 32 hex digits; "#" starts a comment.
-/// Most apps register with a zero GUID, so those are matched by exe name only.
-fn hidden_by_user(guid: &[u8; 16], exe: &str) -> bool {
-    std::fs::read_to_string(appdata_file("topbar-hide-tray-icons.txt")).is_ok_and(|c| hidden_line(&c, guid, exe))
-}
-
+#[cfg(test)]
 pub(super) fn hidden_line(content: &str, guid: &[u8; 16], exe: &str) -> bool {
     let hex: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     content
@@ -113,9 +107,8 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                         if (n == "explorer.exe" && own_icon(&guid)) || n == "topbar.exe" {
                             return true; // the system's own icons are drawn by the bar itself; report success so they don't retry
                         }
-                        if hidden_by_user(&guid, n) {
-                            return true; // the user hid this icon (topbar-hide-tray-icons.txt, #1214)
-                        }
+                        // User tray visibility rules (`Bar`/`Overflow`/`Hidden`) are applied dynamically in `tray/order.rs`
+                        // so WinRust Studio toggles take effect instantly without restarting `topbar`.
                         // TaskbarCreated can change the window (#799). Apps can also re-add an
                         // existing icon with a new uid (e.g. Intel Graphics Software) or right
                         // after destroying the old tray window before the 1s cleanup tick. While the old
