@@ -167,6 +167,7 @@ static OPACITY: CachedU8 = CachedU8::new("bar-opacity.txt", 100);
 
 /// How opaque the topbar's background is, percent (0..=100; 0 = only the icons and texts show).
 pub fn bar_opacity() -> u8 {
+    if let Some((_, op, _)) = crate::autodark::active_look() { return op; }
     if let Some(look) = windows_looks::active() { return look.opacity; }
     OPACITY.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.min(100)))
 }

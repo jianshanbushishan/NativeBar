@@ -105,6 +105,8 @@ pub fn reload() {
     invalidate_fonts();
     invalidate_corners();
     reload_manual_style();
+    crate::autodark::reload();
+    crate::profile::reload_tray_rules();
     if windows_looks::reload() {
         invalidate_colors();
         invalidate_opacity();
@@ -124,6 +126,7 @@ pub fn style() -> Style {
 
 /// The shared style, which the bar shows. The file is read again within a second of a change.
 pub fn bar_style() -> Style {
+    if let Some((st, _, _)) = crate::autodark::active_look() { return st; }
     if let Some(look) = windows_looks::active() { return look.style; }
     if CUR.load(Relaxed) == u8::MAX || stale(READ_AT.load(Relaxed)) {
         reload_manual_style();

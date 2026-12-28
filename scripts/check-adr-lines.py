@@ -1,8 +1,11 @@
-"""ADR-0001 check: Rust source files stay at or below 300 lines, excluding inline `#[cfg(test)]` test blocks.
+"""ADR-0002 architecture & module size check (supersedes mechanical 300-line ADR-0001).
 
-The full tree is checked, so the ceiling holds for every file, not only the ones a pull request touched:
-a new file may not start over 300 lines, and a file already over it (GRANDFATHERED, from before this check)
-may shrink but not grow. The generated/static data tables the ADR names are listed in TABLES.
+Checks every non-test Rust source file in the workspace (excluding inline `#[cfg(test)]` blocks
+and registered static lookup tables):
+  - Hard ceiling: 1,200 lines (prevents monolithic regressions while allowing cohesive deep modules).
+  - Soft advisory note: > 800 lines (logged as informational, non-blocking).
+  - Layering hygiene: `common/` must not depend on `winrust_ui`, and `crates/winrust-ui` must not
+    launch external `notepad.exe` editors.
 
 Run from the repository root:  python -X utf8 scripts/check-adr-lines.py
 """
@@ -12,23 +15,17 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMIT = 300
+SOFT_WARN = 800
+HARD_LIMIT = 1200
 
-# ADR-0001 exception: static or generated data tables.
 TABLES = {
     'common/src/tables.rs',
 }
-
-# Files already over the ceiling when the check was added: the count they had then. They may shrink, not grow.
-# Remove an entry once the file is at or below LIMIT.
-GRANDFATHERED = {}
 
 MOD_OPEN = re.compile(r'\s*mod\s+\w+\s*\{')
 
 
 def block_end(lines, start):
-    """Index of the line closing the `{` block opened at or after `start`; None if the file ends first.
-    Skips line and nested block comments, strings (with escapes and r#"..."# raw strings) and char literals."""
     depth = 0
     started = False
     i = start
@@ -54,7 +51,6 @@ def block_end(lines, start):
                         j += 1
                 continue
             if ch == '"':
-                # raw string: r"..." / r#"..."# (the r may follow b or c)
                 k = j - 1
                 hashes = 0
                 while k >= 0 and s[k] == '#':
@@ -82,7 +78,6 @@ def block_end(lines, start):
                 j += 1
                 continue
             if ch == "'":
-                # char literal '{' / '\'' / '\u{..}' is three or more chars; a lifetime like 'a is not
                 if j + 2 < len(s) and s[j + 1] != '\\' and s[j + 2] == "'":
                     j += 3
                     continue
@@ -103,8 +98,7 @@ def block_end(lines, start):
     return None
 
 
-def code_lines(text):
-    """Lines of `text` without the inline `#[cfg(test)] mod name { ... }` blocks."""
+def strip_inline_tests(text):
     lines = text.splitlines()
     kept = []
     i = 0
@@ -121,18 +115,17 @@ def code_lines(text):
                     continue
         kept.append(lines[i])
         i += 1
-    return len(kept)
+    return kept
 
 
 def is_test_file(rel):
     parts = rel.split('/')
-    # integration tests (tests/*.rs) and test-only modules declared under #[cfg(test)] (foo_tests.rs, tests.rs)
     return 'tests' in parts[:-1] or parts[-1] == 'tests.rs' or parts[-1].endswith('_tests.rs')
 
 
 def main():
     errors = []
-    stale = []
+    notes = []
     files = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [d for d in dirnames if d not in ('target', '.git', 'node_modules') and not (d == 'vendor' and Path(dirpath) == ROOT)]
@@ -141,20 +134,23 @@ def main():
         rel = path.relative_to(ROOT).as_posix()
         if rel in TABLES or is_test_file(rel):
             continue
-        count = code_lines(path.read_text(encoding='utf-8'))
-        allowed = max(LIMIT, GRANDFATHERED.get(rel, 0))
-        if count > allowed:
-            if rel in GRANDFATHERED:
-                errors.append(f'{rel}: {count} lines, over its grandfathered {GRANDFATHERED[rel]} (ADR-0001 ceiling is {LIMIT})')
-            else:
-                errors.append(f'{rel}: {count} lines (ADR-0001 ceiling is {LIMIT}); split it, or add the file to the ADR exceptions')
-        elif rel in GRANDFATHERED and count <= LIMIT:
-            stale.append(rel)
+        raw = path.read_text(encoding='utf-8')
+        kept = strip_inline_tests(raw)
+        count = len(kept)
+        body = '\n'.join(kept)
+        if count > HARD_LIMIT:
+            errors.append(f'{rel}: {count} lines (ADR-0002 hard ceiling is {HARD_LIMIT})')
+        elif count > SOFT_WARN:
+            notes.append(f'note: {rel}: {count} lines (above {SOFT_WARN}-line deep-module advisory)')
+        if rel.startswith('common/') and 'winrust_ui' in body:
+            errors.append(f'{rel}: layering violation — common/ must not depend on winrust_ui')
+        if rel.startswith('crates/winrust-ui/') and 'notepad.exe' in body.lower():
+            errors.append(f'{rel}: layering violation — winrust-ui must not shell out to notepad.exe')
+    for note in notes:
+        print(note)
     for error in errors:
         print(error)
-    for rel in stale:
-        print(f'note: {rel} is at or below {LIMIT} lines now; remove it from GRANDFATHERED')
-    print(f'ADR-0001: {len(errors)} file(s) over the line ceiling')
+    print(f'ADR-0002: {len(errors)} violation(s) across {len(files)} Rust files')
     return bool(errors)
 
 

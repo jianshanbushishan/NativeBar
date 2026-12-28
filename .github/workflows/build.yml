@@ -42,7 +42,7 @@ jobs:
           cache-all-crates: true
           # Save caches only from main so PR branches do not evict main against the 10 GB limit
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check ADR-0001 300-line file ceiling
+      - name: Check ADR-0002 deep-module & layering rules
         run: python -X utf8 scripts/check-adr-lines.py
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1

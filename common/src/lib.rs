@@ -9,6 +9,7 @@ mod i18n;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod apps;
+pub mod autodark;
 pub mod barmenu;
 pub mod brightness;
 pub mod bt;
@@ -22,6 +23,7 @@ pub mod frames;
 pub mod hdr;
 pub mod icons;
 pub mod install;
+pub mod ipc;
 pub mod launch;
 pub mod motion;
 pub mod msg;
@@ -30,6 +32,7 @@ pub mod policy;
 pub mod power;
 pub mod power_mode;
 pub mod proc;
+pub mod profile;
 pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;

@@ -9,7 +9,7 @@ use std::{
 pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
-    "lang.txt", "icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt",
+    "lang.txt", "icons.txt", "windows-looks.txt", "autodark.txt", "tray-all.txt", "alttab-monitor.txt",
     "ui-font.txt", "corners.txt",
 ];
 
