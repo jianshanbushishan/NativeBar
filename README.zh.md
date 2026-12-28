@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
-<h1 align="center">WinRust Taskbar</h1>
+<h1 align="center">WinRust Bar 1.0</h1>
 
 <p align="center"><b>基于 Rust + 原生 Win32 构建的轻量级 Windows 10 / 11 任务栏替代工具。</b></p>
 
@@ -10,18 +10,19 @@
 
 ## 包含内容
 
-本仓库已精简为聚焦任务栏核心体验的 4 个 Rust crate：
+本仓库由 5 个 Rust crate 组成（~7 MB 原生 Win32，零 Electron、零 .NET、零 WebView2）：
 
-- **`topbar`**（`plugins/topbar`）：纯原生 Win32 任务栏，无 Electron、无 .NET、无 WebView2。
+- **`topbar`**（`plugins/topbar`）：纯原生 Win32 任务栏。
   - **自由布局**：支持底/顶/左/右四边停靠、悬浮 Dock 模式、智能自动隐藏（仅窗口遮挡时隐藏）以及多显示器独立任务栏。
-  - **4 套核心风格**：`Normal`、`Dock`、`Win11Light`、`Win11Dark`。
-  - **内置原生态弹层**：开始菜单（固定应用、分组、搜索、所有应用、电源菜单）、快捷设置（Wi-Fi、蓝牙、音量与混音器、亮度、媒体控制）、日历与通知中心（含勿扰模式）。
-  - **窗口管理与托盘**：DWM 实时窗口预览（含媒体/缩略图工具栏）、Jump List、任务栏拖拽放置（OLE）、按显示器筛选的 Alt+Tab 切换器、系统托盘与折叠区、Win+X 菜单。
+  - **4 套核心风格与三态 AutoDark**：内置 `Normal`、`Dock`、`Win11Light`、`Win11Dark`，支持固定主题、跟随系统（含防回声保护）与定时切换（自定义时间 / 离线日出日落推算），并可自由组合日/夜双主题。
+  - **内置原生态弹层**：开始菜单（固定应用、分组、搜索、所有应用、内联确认电源栏）、快捷设置（Wi-Fi、蓝牙、音量与混音器、亮度、媒体控制、三态 AutoDark 分体磁贴）、日历与通知中心（含勿扰模式）。
+  - **窗口管理与托盘**：DWM 实时窗口预览（含媒体/缩略图工具栏）、Jump List、任务栏拖拽放置（OLE）、按显示器筛选的 Alt+Tab 切换器、托盘三态动态路由（`Bar` / `Overflow` / `Hidden`）、Win+X 菜单。
   - **内置硬件监控组件**：任务栏直接展示轻量级 CPU、内存、GPU、网速读数。
-  - **内置任务栏设置窗口**：右键任务栏即可打开设置，无需额外外部设置程序。
-- **`reshell`**（`ReShell`）：极简守护进程，在 `topbar` 异常退出时自动拉起并在需要时恢复系统原生任务栏。
-- **`winrust-common`**（`common`）：共享的 Win32 封装、多语言、样式、快捷键、音频、蓝牙与 DirectWrite 文本渲染。
-- **`plugin-launcher`**（`src`）：离线单文件安装/卸载器（GUI + CLI），内嵌 `topbar.exe` 与 `reshell.exe`。
+  - **WinRust Studio**：基于 `winrust-ui` 构建的五支柱可视化设置中心，集成顶部实时可点击任务栏舞台（Live Bar Stage）、工作区一键预设、`.wrprofile` 配置快照与 `WINRUST-PROFILE-1` 分享码、可视化三态托盘管理器、内联快捷键录制与冲突检测，以及 ReShell 守护状态栏。
+- **`winrust-ui`**（`crates/winrust-ui`）：共享的原生 Direct2D/DirectWrite 设计系统，提供三层 WCAG AA/AAA 令牌、布局原语、解析弹簧动画、键盘/无障碍焦点树、通用控件与无头离屏对比度/重叠审计工具。
+- **`reshell`**（`ReShell`）：极简守护进程，持有 `Local\winrust-reshell-heartbeat` 心跳互斥体，在 `topbar` 异常退出时自动拉起并在需要时恢复系统原生任务栏。
+- **`winrust-common`**（`common`）：共享的 Win32 封装、15 国多语言、样式、三态 `autodark`、`.wrprofile` 配置快照与托盘规则（`profile`）、`ipc`、快捷键、音频、蓝牙与 DirectWrite 文本渲染。
+- **`plugin-launcher`**（`src`）：离线单文件安装与 15 分钟零注册表沙盒试用中心（基于 `winrust-ui` 的 GUI + CLI），内嵌 `topbar.exe` 与 `reshell.exe`，附带可展开的系统变更透明审计面板。
 
 ## 内置风格
 
@@ -40,22 +41,28 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 # 运行 clippy（警告视为错误）与全部单元/集成测试
 powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 
-# 检查 ADR-0001 300 行文件上限
+# 检查 ADR-0002 深模块阈值（800 行软警告 / 1200 行硬上限）与 crate 分层约束
 python -X utf8 scripts/check-adr-lines.py
 ```
 
-## 安装与卸载
+## 试用、安装与卸载
 
 运行 `target\release\plugin-launcher.exe`（需要管理员权限）：
 
 ```powershell
+# 15 分钟零注册表沙盒试用（不写入注册表、Program Files 或计划任务）
+plugin-launcher try
+plugin-launcher try 20
+plugin-launcher try --stop
+
+# 正式安装、预览与卸载
 plugin-launcher install topbar
-plugin-launcher uninstall topbar
 plugin-launcher install topbar --dry-run --json
+plugin-launcher uninstall topbar
 ```
 
 > [!WARNING]
-> 运行期间 `topbar` 会隐藏 Windows 原生任务栏；卸载后会自动恢复系统原生任务栏。
+> 运行期间 `topbar` 会隐藏 Windows 原生任务栏；停止沙盒试用或卸载后会自动恢复系统原生任务栏。
 
 ## 许可证
 

@@ -1,22 +1,15 @@
-mod actions;
-mod boxes;
-mod desk;
-mod draw;
-mod input;
+mod hub;
 mod lang;
 mod layout;
-mod paint;
 mod state;
+mod wnd;
 
-pub(crate) use actions::*;
-pub(crate) use boxes::*;
-pub(crate) use draw::*;
-pub(crate) use input::*;
-pub(crate) use lang::*;
-pub(crate) use paint::*;
-pub(crate) use state::*;
-pub(crate) use draw::ACCENT;
-pub(crate) use paint::paint;
 use crate::*;
-use desk::*;
-use layout::*;
+pub(crate) use hub::*;
+pub(crate) use lang::*;
+pub(crate) use state::*;
+pub(crate) use wnd::run_hub_window;
+
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}

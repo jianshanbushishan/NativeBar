@@ -1,0 +1,452 @@
+//! Pure `winrust-ui` layout and scene renderer for the WinRust 1.0 Installer & Sandbox Trial Hub.
+//!
+//! Shared between the live installer window (`wnd.rs`) and headless WCAG/DPI/non-overlap audit
+//! tests (`[[test]] installer-hub-ui`). Contains zero Win32 window handles or blocking I/O.
+
+use std::collections::HashMap;
+use winrust_common::{
+    profile::{PRESETS, WorkspacePreset},
+    style::{PALS, mix},
+    t,
+};
+use winrust_ui::{
+    FocusTree, RectI, SpringBank, SpringSpec, TextAlign,
+    layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
+    widgets::{ButtonKind, StageZoneSpec, UiCtx, draw_button, draw_card_shell, draw_live_bar_stage, draw_preset_card, draw_switch_row},
+};
+
+pub(crate) const HUB_W: i32 = 900;
+pub(crate) const HUB_H: i32 = 680;
+pub(crate) const DEFAULT_TRIAL_SECS: u64 = 15 * 60;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HubMode {
+    Fresh,
+    TrialRunning { remaining_secs: u64 },
+    Installed { stale: bool, reshell_alive: bool },
+    Working { label: String, progress_pct: u8 },
+    Done { ok: bool, message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HubAction {
+    SelectPreset(WorkspacePreset),
+    Install,
+    StartTrial,
+    StopTrial,
+    KeepAndInstall,
+    OpenStudio,
+    HotUpdate,
+    PauseBar,
+    ToggleKeepSettings,
+    UninstallArmed,
+    ToggleAudit,
+    OpenLangMenu,
+    BackToHub,
+    CloseApp,
+}
+
+/// Complete encapsulated mutable state for the Installer Hub window.
+pub(crate) struct HubState {
+    pub(crate) mode: HubMode,
+    pub(crate) selected_preset: WorkspacePreset,
+    pub(crate) keep_settings: bool,
+    pub(crate) audit_expanded: bool,
+    pub(crate) armed_uninstall: bool,
+    pub(crate) dpi_scale: f32,
+    pub(crate) version: String,
+    pub(crate) lang_name: &'static str,
+    pub(crate) touch_lines: Vec<String>,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) focus: FocusTree,
+    pub(crate) springs: SpringBank<u32>,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) hover_id: Option<u32>,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) pressed_id: Option<u32>,
+    pub(crate) actions: HashMap<u32, HubAction>,
+    pub(crate) lang_btn_rect: RectI,
+}
+
+impl HubState {
+    pub(crate) fn new(mode: HubMode, version: String, lang_name: &'static str, touch_lines: Vec<String>) -> Self {
+        Self {
+            mode,
+            selected_preset: WorkspacePreset::Win11Pro,
+            keep_settings: true,
+            audit_expanded: false,
+            armed_uninstall: false,
+            dpi_scale: 1.0,
+            version,
+            lang_name,
+            touch_lines,
+            focus: FocusTree::new(),
+            springs: SpringBank::new(),
+            hover_id: None,
+            pressed_id: None,
+            actions: HashMap::new(),
+            lang_btn_rect: RectI::default(),
+        }
+    }
+
+    pub(crate) fn bind(&mut self, id: u32, act: HubAction) {
+        self.actions.insert(id, act);
+    }
+}
+
+fn preset_preview(p: WorkspacePreset) -> (u32, u32, bool) {
+    match p {
+        WorkspacePreset::Win11Pro => (PALS[3].bg, PALS[3].accent, false),
+        WorkspacePreset::FloatingDock => (PALS[1].bg, PALS[1].accent, true),
+        WorkspacePreset::DevTopbar => (PALS[0].bg, PALS[0].accent, false),
+        WorkspacePreset::OledStealth => (0x000A_0A0C, PALS[3].accent, false),
+    }
+}
+
+fn format_mm_ss(secs: u64) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+fn draw_badge(ctx: &mut UiCtx<'_>, r: RectI, text: &str, color: u32) {
+    let m = ctx.tok.metrics;
+    let bg = mix(ctx.tok.bg_card, color, if ctx.tok.is_light { 0.16 } else { 0.24 });
+    let fg = winrust_ui::ensure_contrast(color, bg, 4.6);
+    ctx.cv.round_box(r, m.radius_pill, Some(bg), Some((mix(bg, color, 0.45), 1.0)));
+    ctx.cv.text(text, r.inset(m.px(6), 0), m.font_caption, 650, fg, TextAlign::Center, false);
+}
+
+fn draw_stage_preview(ctx: &mut UiCtx<'_>, r: RectI, preset: WorkspacePreset, caption: &str) {
+    let (bg, acc, floating) = preset_preview(preset);
+    let fg = if winrust_ui::is_light_color(bg) { 0x001A_1A1A } else { 0x00F4_F4F4 };
+    let zones = [
+        StageZoneSpec { id: 901, label: t!("Пуск", "Start", zh: "开始"), glyph: '\u{E700}', weight: 1, highlighted: false },
+        StageZoneSpec { id: 902, label: t!("Окна", "Apps", zh: "应用"), glyph: '\u{E8A9}', weight: 2, highlighted: true },
+        StageZoneSpec { id: 903, label: "CPU", glyph: '\u{E9D9}', weight: 1, highlighted: false },
+        StageZoneSpec { id: 904, label: t!("Трей", "Tray", zh: "托盘"), glyph: '\u{E968}', weight: 1, highlighted: false },
+        StageZoneSpec { id: 905, label: "12:00", glyph: '\u{E823}', weight: 1, highlighted: false },
+    ];
+    draw_live_bar_stage(ctx, r, caption, &zones, floating, bg, fg, acc);
+}
+
+/// Pure scene renderer for all 5 Hub lifecycle modes.
+pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
+    state.actions.clear();
+    let m = ctx.tok.metrics;
+    let bounds = ctx.cv.bounds();
+    ctx.cv.fill_rect(bounds, ctx.tok.bg_window);
+
+    let pad = m.px(16);
+    let inner = bounds.inset(pad, pad);
+    let (header_r, rest) = inner.split_top(m.px(44), m.px(12));
+
+    let audit_h = if state.audit_expanded {
+        m.px(38) + m.px(8) + (state.touch_lines.len().max(1) as i32) * m.px(19) + m.px(8)
+    } else {
+        m.px(38)
+    };
+    let audit_top = (rest.bottom - audit_h).max(rest.top);
+    let main_r = RectI::new(rest.left, rest.top, rest.right, (audit_top - m.px(10)).max(rest.top));
+    let audit_r = RectI::new(rest.left, audit_top, rest.right, rest.bottom);
+
+    draw_header(state, ctx, header_r);
+    match state.mode.clone() {
+        HubMode::Fresh => draw_fresh(state, ctx, main_r),
+        HubMode::TrialRunning { remaining_secs } => draw_trial(state, ctx, main_r, remaining_secs),
+        HubMode::Installed { stale, reshell_alive } => draw_installed(state, ctx, main_r, stale, reshell_alive),
+        HubMode::Working { label, progress_pct } => draw_working(ctx, main_r, &label, progress_pct),
+        HubMode::Done { ok, message } => draw_done(state, ctx, main_r, ok, &message),
+    }
+    draw_audit_footer(state, ctx, audit_r);
+}
+
+fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
+    let m = ctx.tok.metrics;
+    let mut row = FlexRow::new(r, m.px(10));
+    let logo_r = RectI::from_xywh(row.take_left(m.px(38)).left, r.top + (r.h() - m.px(38)) / 2, m.px(38), m.px(38));
+    ctx.cv.round_box(logo_r, m.radius_ctrl, Some(ctx.tok.accent), None);
+    ctx.cv.glyph('\u{E740}', logo_r, m.font_section, ctx.tok.on_accent);
+
+    let lang_w = m.px(116);
+    let lang_slot = row.take_right(lang_w);
+    let lang_r = RectI::from_xywh(lang_slot.left, r.top + (r.h() - m.ctrl_h) / 2, lang_slot.w(), m.ctrl_h);
+    state.lang_btn_rect = lang_r;
+    state.bind(1, HubAction::OpenLangMenu);
+    draw_button(ctx, 1, lang_r, state.lang_name, ButtonKind::Secondary, true);
+
+    let badge_h = m.px(24);
+    let by = r.top + (r.h() - badge_h) / 2;
+    let b1 = row.take_right(m.px(126));
+    draw_badge(ctx, RectI::from_xywh(b1.left, by, b1.w(), badge_h), "~7 MB Native Win32", ctx.tok.accent);
+
+    let b2_col = match state.mode {
+        HubMode::Installed { reshell_alive: true, .. } => ctx.tok.good,
+        HubMode::Installed { reshell_alive: false, .. } => ctx.tok.warn,
+        _ => ctx.tok.ink_secondary,
+    };
+    let b2 = row.take_right(m.px(108));
+    draw_badge(ctx, RectI::from_xywh(b2.left, by, b2.w(), badge_h), "ReShell Guard", b2_col);
+
+    let title_area = row.remaining();
+    let mid = title_area.top + m.px(24);
+    ctx.cv.text("WinRust Bar 1.0", RectI::new(title_area.left, title_area.top, title_area.right, mid), m.font_title, 700, ctx.tok.ink_primary, TextAlign::Left, false);
+    let sub = format!("{} · {}", state.version, t!("Лёгкая панель задач Win32 на Rust", "Lightweight native Win32 taskbar in Rust", zh: "基于 Rust + 原生 Win32 构建的轻量任务栏"));
+    ctx.cv.text(&sub, RectI::new(title_area.left, mid, title_area.right, title_area.bottom), m.font_caption, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
+}
+
+fn draw_fresh(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, false);
+    let mut col = FlexCol::new(r.inset(m.px(18), m.px(16)), m.px(10));
+
+    let hdr_r = col.next(m.px(42));
+    let mid = hdr_r.top + m.px(22);
+    ctx.cv.text(
+        t!("Выберите стартовый пресет и попробуйте без следов", "Choose a starting preset or try zero-registry first", zh: "选择起始预设，或先体验 15 分钟零注册表沙盒"),
+        RectI::new(hdr_r.left, hdr_r.top, hdr_r.right, mid),
+        m.font_section,
+        650,
+        ctx.tok.ink_primary,
+        TextAlign::Left,
+        false,
+    );
+    ctx.cv.text(
+        t!("Режим песочницы не меняет реестр, Program Files и планировщик задач.", "Sandbox trial leaves registry, Program Files, and Task Scheduler completely untouched.", zh: "沙盒试用不会写入任何注册表键、Program Files 或计划任务。"),
+        RectI::new(hdr_r.left, mid, hdr_r.right, hdr_r.bottom),
+        m.font_caption,
+        450,
+        ctx.tok.ink_secondary,
+        TextAlign::Left,
+        false,
+    );
+
+    let stage_r = col.next(m.px(76));
+    draw_stage_preview(ctx, stage_r, state.selected_preset, state.selected_preset.title());
+
+    let card_h = m.px(78);
+    let grid_h = grid_total_height(2, card_h, m.px(10), PRESETS.len());
+    let gr = col.next(grid_h);
+    let cells = grid_cells(gr, 2, card_h, m.px(10), m.px(10), PRESETS.len());
+    for (idx, (&preset, &cell)) in PRESETS.iter().zip(cells.iter()).enumerate() {
+        let id = 100 + idx as u32;
+        let (pbg, pacc, pfloat) = preset_preview(preset);
+        state.bind(id, HubAction::SelectPreset(preset));
+        draw_preset_card(ctx, id, cell, preset.title(), preset.subtitle(), pbg, pacc, pfloat, state.selected_preset == preset);
+    }
+
+    col.skip(m.px(4));
+    let btn_row = col.next(m.px(40));
+    let slots = grid_cells(btn_row, 2, m.px(40), m.px(12), 0, 2);
+    state.bind(120, HubAction::Install);
+    draw_button(
+        ctx,
+        120,
+        slots[0],
+        t!("Установить и включить WinRust Bar", "Install & Enable WinRust Bar", zh: "安装并启用 WinRust Bar"),
+        ButtonKind::Primary,
+        true,
+    );
+    state.bind(121, HubAction::StartTrial);
+    draw_button(
+        ctx,
+        121,
+        slots[1],
+        t!("Песочница 15 мин (без реестра)", "Try 15-Min Zero-Registry Sandbox", zh: "15 分钟零注册表沙盒体验"),
+        ButtonKind::Secondary,
+        true,
+    );
+}
+
+fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_secs: u64) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, true);
+    let mut col = FlexCol::new(r.inset(m.px(20), m.px(18)), m.px(14));
+
+    let hero = col.next(m.px(64));
+    let mut hr = FlexRow::new(hero, m.px(12));
+    let cd_r = hr.take_right(m.px(110));
+    let cd_box = RectI::from_xywh(cd_r.left, hero.top + (hero.h() - m.px(42)) / 2, cd_r.w(), m.px(42));
+    ctx.cv.round_box(cd_box, m.radius_ctrl, Some(ctx.tok.accent_soft), Some((ctx.tok.accent, 1.4)));
+    ctx.cv.text(&format_mm_ss(remaining_secs), cd_box, m.font_title, 700, ctx.tok.ink_primary, TextAlign::Center, false);
+
+    let txt_r = hr.remaining();
+    let mid = txt_r.top + m.px(26);
+    ctx.cv.text(
+        t!("Песочница активна — реестр не изменён", "Zero-Registry Sandbox Trial Active", zh: "零注册表沙盒试用正在运行"),
+        RectI::new(txt_r.left, txt_r.top, txt_r.right, mid),
+        m.font_section,
+        700,
+        ctx.tok.ink_primary,
+        TextAlign::Left,
+        false,
+    );
+    ctx.cv.text(
+        t!("По истечении времени панель задач Windows восстановится автоматически.", "When the timer ends, the stock Windows taskbar restores automatically.", zh: "倒计时结束后将自动退出沙盒并恢复原生 Windows 任务栏。"),
+        RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom),
+        m.font_body,
+        450,
+        ctx.tok.ink_secondary,
+        TextAlign::Left,
+        false,
+    );
+
+    let bar_r = col.next(m.px(14));
+    ctx.cv.round_box(bar_r, m.radius_pill, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
+    let frac = (remaining_secs as f32 / DEFAULT_TRIAL_SECS as f32).clamp(0.0, 1.0);
+    let fw = ((bar_r.w() as f32) * frac).round() as i32;
+    if fw > 0 {
+        ctx.cv.round_box(RectI::from_xywh(bar_r.left, bar_r.top, fw, bar_r.h()), m.radius_pill, Some(ctx.tok.accent), None);
+    }
+
+    let stage_r = col.next(m.px(78));
+    draw_stage_preview(ctx, stage_r, state.selected_preset, t!("Активная сессия песочницы", "Active sandbox preview", zh: "当前沙盒预览"));
+
+    let btns = col.next(m.px(42));
+    let slots = grid_cells(btns, 2, m.px(42), m.px(12), 0, 2);
+    state.bind(200, HubAction::KeepAndInstall);
+    draw_button(ctx, 200, slots[0], t!("Сохранить и установить навсегда", "Keep Settings & Install Permanently", zh: "保留体验并正式安装"), ButtonKind::Primary, true);
+    state.bind(201, HubAction::StopTrial);
+    draw_button(ctx, 201, slots[1], t!("Остановить и вернуть панель Windows", "Stop Trial & Restore Windows Taskbar", zh: "停止试用并恢复系统任务栏"), ButtonKind::Danger, true);
+}
+
+fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bool, reshell_alive: bool) {
+    let m = ctx.tok.metrics;
+    let mut outer = FlexCol::new(r, m.px(12));
+
+    // Status & Primary Controls Card
+    let top_card = outer.next(m.px(196));
+    draw_card_shell(ctx, top_card, stale);
+    let mut col = FlexCol::new(top_card.inset(m.px(18), m.px(16)), m.px(12));
+
+    let hero = col.next(m.px(52));
+    let mut hr = FlexRow::new(hero, m.px(10));
+    let b_col = if stale { ctx.tok.warn } else { ctx.tok.good };
+    let b_txt = if stale { t!("Есть обновление", "Update Ready", zh: "可热更新") } else { t!("Установлено", "Active", zh: "已安装就绪") };
+    let b_slot = hr.take_right(m.px(124));
+    draw_badge(ctx, RectI::from_xywh(b_slot.left, hero.top + m.px(12), b_slot.w(), m.px(26)), b_txt, b_col);
+
+    let txt_r = hr.remaining();
+    let mid = txt_r.top + m.px(24);
+    ctx.cv.text(
+        t!("WinRust Bar установлен в системе", "WinRust Bar is installed", zh: "WinRust Bar 已安装到系统"),
+        RectI::new(txt_r.left, txt_r.top, txt_r.right, mid),
+        m.font_section,
+        700,
+        ctx.tok.ink_primary,
+        TextAlign::Left,
+        false,
+    );
+    let guard_txt = if reshell_alive {
+        t!("Сторож ReShell активен — защита от сбоев включена", "ReShell Watchdog: Active (crash recovery armed)", zh: "ReShell 守护进程运行中 — 崩溃自动拉起保护已就绪")
+    } else {
+        t!("Сторож ReShell сейчас не запущен", "ReShell Watchdog: Inactive", zh: "ReShell 守护进程当前未运行")
+    };
+    ctx.cv.text(guard_txt, RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom), m.font_caption, 500, if reshell_alive { ctx.tok.good } else { ctx.tok.warn }, TextAlign::Left, false);
+
+    let stage_r = col.next(m.px(48));
+    draw_badge(
+        ctx,
+        stage_r,
+        if stale {
+            t!("Встроенная сборка отличается от установленной: выполните горячее обновление.", "Bundled payload differs from installed binaries — run Hot-Update.", zh: "检测到内置离线包与已安装版本不一致，建议点击热更新。")
+        } else {
+            t!("Настройте темы, AutoDark, трей и горячие клавиши прямо в WinRust Studio.", "Customize themes, AutoDark, tray icons, and shortcuts inside WinRust Studio.", zh: "可在 WinRust Studio 中实时可视化调整主题、AutoDark、托盘图标与快捷键。")
+        },
+        if stale { ctx.tok.warn } else { ctx.tok.accent },
+    );
+
+    let row_btns = col.next(m.px(40));
+    let slots = grid_cells(row_btns, 3, m.px(40), m.px(10), 0, 3);
+    state.bind(300, HubAction::OpenStudio);
+    draw_button(ctx, 300, slots[0], t!("Открыть WinRust Studio", "Open WinRust Studio", zh: "打开 WinRust Studio"), if stale { ButtonKind::Secondary } else { ButtonKind::Primary }, true);
+    state.bind(301, HubAction::HotUpdate);
+    draw_button(ctx, 301, slots[1], if stale { t!("Горячее обновление", "Hot-Update Now", zh: "立即热更新") } else { t!("Переустановить / Обновить", "Hot-Update / Repair", zh: "热更新 / 修复") }, if stale { ButtonKind::Primary } else { ButtonKind::Secondary }, true);
+    state.bind(302, HubAction::PauseBar);
+    draw_button(ctx, 302, slots[2], t!("Пауза и возврат Windows", "Pause & Restore Taskbar", zh: "暂停并恢复系统任务栏"), ButtonKind::Secondary, true);
+
+    // Uninstall Card
+    let bot_card = outer.next(m.px(116));
+    draw_card_shell(ctx, bot_card, false);
+    let mut ucol = FlexCol::new(bot_card.inset(m.px(16), m.px(12)), m.px(8));
+    let sw_r = ucol.next(m.row_min_h);
+    let sw_t = state.springs.track(310, if state.keep_settings { 1.0 } else { 0.0 }, SpringSpec::SNAPPY);
+    state.bind(310, HubAction::ToggleKeepSettings);
+    draw_switch_row(
+        ctx,
+        310,
+        sw_r,
+        t!("Сохранить личные настройки", "Keep personal settings on uninstall", zh: "卸载时保留个人设置与配置文件"),
+        "",
+        state.keep_settings,
+        sw_t,
+    );
+    let ur = ucol.next(m.px(38));
+    state.bind(311, HubAction::UninstallArmed);
+    let (ulbl, ukind) = if state.armed_uninstall {
+        (t!("Подтвердить удаление и вернуть Windows", "Confirm Uninstall & Restore Taskbar", zh: "再次点击确认卸载并恢复原生任务栏"), ButtonKind::ConfirmArmed)
+    } else {
+        (t!("Удалить WinRust Bar", "Uninstall WinRust Bar", zh: "卸载 WinRust Bar"), ButtonKind::Danger)
+    };
+    draw_button(ctx, 311, ur, ulbl, ukind, true);
+}
+
+fn draw_working(ctx: &mut UiCtx<'_>, r: RectI, label: &str, progress_pct: u8) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, false);
+    let mut col = FlexCol::new(r.inset(m.px(32), m.px(44)), m.px(16));
+    ctx.cv.text(label, col.next(m.px(36)), m.font_section, 650, ctx.tok.ink_primary, TextAlign::Center, false);
+    let bar_r = col.next(m.px(14)).inset(m.px(80), 0);
+    ctx.cv.round_box(bar_r, m.radius_pill, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
+    let fw = ((bar_r.w() as f32) * (progress_pct.clamp(5, 100) as f32 / 100.0)).round() as i32;
+    ctx.cv.round_box(RectI::from_xywh(bar_r.left, bar_r.top, fw.max(m.px(12)), bar_r.h()), m.radius_pill, Some(ctx.tok.accent), None);
+}
+
+fn draw_done(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, ok: bool, message: &str) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, !ok);
+    let mut col = FlexCol::new(r.inset(m.px(28), m.px(36)), m.px(16));
+    let badge_r = col.next(m.px(36));
+    draw_badge(
+        ctx,
+        badge_r.inset(m.px(220), 0),
+        if ok { t!("Готово", "Completed", zh: "操作完成") } else { t!("Ошибка", "Failed", zh: "操作失败") },
+        if ok { ctx.tok.good } else { ctx.tok.bad },
+    );
+    ctx.cv.text(message, col.next(m.px(72)), m.font_body, 550, ctx.tok.ink_primary, TextAlign::Center, true);
+    let btns = col.next(m.px(40)).inset(m.px(160), 0);
+    let slots = grid_cells(btns, 2, m.px(40), m.px(12), 0, 2);
+    state.bind(400, HubAction::BackToHub);
+    draw_button(ctx, 400, slots[0], t!("Назад", "Back to Hub", zh: "返回主界面"), ButtonKind::Secondary, true);
+    state.bind(401, HubAction::CloseApp);
+    draw_button(ctx, 401, slots[1], t!("Закрыть", "Close", zh: "关闭"), ButtonKind::Primary, true);
+}
+
+fn draw_audit_footer(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, false);
+    let mut col = FlexCol::new(r.inset(m.px(12), m.px(6)), m.px(4));
+    let hdr_r = col.next(m.px(26));
+    let (lbl_r, btn_r) = hdr_r.split_right(m.px(92), m.px(8));
+    ctx.cv.text(
+        t!("Прозрачный аудит изменений системы", "System Touch Audit", zh: "系统变更透明审计"),
+        lbl_r,
+        m.font_caption,
+        650,
+        ctx.tok.ink_secondary,
+        TextAlign::Left,
+        false,
+    );
+    state.bind(500, HubAction::ToggleAudit);
+    draw_button(
+        ctx,
+        500,
+        btn_r,
+        if state.audit_expanded { t!("Скрыть", "Hide", zh: "收起") } else { t!("Показать", "Inspect", zh: "展开详情") },
+        ButtonKind::Subtle,
+        true,
+    );
+    if state.audit_expanded {
+        for line in &state.touch_lines {
+            ctx.cv.text(line, col.next(m.px(19)), m.font_caption, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
+        }
+    }
+}

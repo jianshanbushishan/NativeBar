@@ -16,7 +16,7 @@ const KEEP: [&str; 5] = ["notepad-session", "regedit-backups", "registry-backups
 pub(crate) fn traces(d: &Folders) -> Vec<PathBuf> {
     let mut v = children(&d.local.join("WinRust"), |n| n.ends_with(".log"));
     v.extend(children(&d.local.join("rs-search"), |n| n.ends_with(".bin")));
-    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"reshell\log.txt"), d.temp.join("WinRust-zip")]);
+    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"reshell\log.txt"), d.temp.join("WinRust-zip"), d.temp.join("WinRust-Trial")]);
     v
 }
 
@@ -101,6 +101,19 @@ mod tests {
         let (failed, left, dirs) = after("settings", |d| [delete(d, &traces(d)), delete(d, &settings(d))].concat());
         assert_eq!((failed, left), (vec![], OTHERS.to_vec()));
         assert_eq!(dirs, [false; 4]);
+    }
+
+    #[test]
+    fn trial_folder_is_swept_as_trace() {
+        let root = std::env::temp_dir().join(format!("winrust-sweep-trial-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let d = Folders { roaming: root.join("roaming"), local: root.join("local"), temp: root.join("temp") };
+        let trial_lease = d.temp.join(r"WinRust-Trial\lease.txt");
+        fs::create_dir_all(trial_lease.parent().unwrap()).unwrap();
+        fs::write(&trial_lease, "999999").unwrap();
+        assert_eq!(delete(&d, &traces(&d)), Vec::<String>::new());
+        assert!(!d.temp.join("WinRust-Trial").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

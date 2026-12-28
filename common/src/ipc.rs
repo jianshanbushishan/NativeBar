@@ -116,8 +116,17 @@ pub fn reshell_is_alive() -> bool {
     false
 }
 
+/// Shared sandbox trial directory resolved against the interactive user's profile so elevated
+/// `plugin-launcher.exe` and de-elevated `topbar.exe --sandbox` always agree on the lease path.
+pub fn sandbox_trial_dir() -> std::path::PathBuf {
+    crate::launch::user_profile()
+        .map(|p| p.join(r"AppData\Local\Temp"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("WinRust-Trial")
+}
+
 pub fn sandbox_lease_path() -> std::path::PathBuf {
-    std::env::temp_dir().join("WinRust-Trial").join("lease.txt")
+    sandbox_trial_dir().join("lease.txt")
 }
 
 /// Parses a lease file's unix deadline string against `now_secs`.

@@ -1,16 +1,20 @@
 //! Where everything stands on the installer's desktop, logical px. Pure: tested on its own (`[[test]] installer-desktop`).
 
-#[cfg_attr(test, allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) const DESK_W: f32 = 980.0;
 /// The picture ends here and the footer with the buttons starts.
+#[allow(dead_code)]
 pub(crate) const DESK_H: f32 = 594.0;
 /// The taskbar at the bottom of the picture: the topbar component.
+#[allow(dead_code)]
 pub(crate) const BAR_T: f32 = 548.0;
 /// Below the windows: the headline and up to three lines under it.
+#[allow(dead_code)]
 pub(crate) const SAY_T: f32 = 456.0;
 const _: () = assert!(SAY_T < BAR_T && BAR_T < DESK_H);
 
 /// A component's window on the desktop: None = the taskbar (`topbar`).
+#[allow(dead_code)]
 pub(crate) fn place(_name: &str) -> Option<[f32; 4]> {
     None
 }

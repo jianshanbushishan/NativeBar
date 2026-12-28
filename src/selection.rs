@@ -21,6 +21,7 @@ pub(crate) fn install_order<'a, I: Iterator<Item = usize>>(
 
 /// What the window's button does with the switches: (to remove, to install). A switch says "I want this installed", so
 /// only the difference is touched. `rows` is in install order; removal runs backwards.
+#[allow(dead_code)]
 pub(crate) fn plan(rows: &[usize], installed: impl Fn(usize) -> bool, wanted: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
     let remove = rows.iter().rev().copied().filter(|&i| installed(i) && !wanted(i)).collect();
     let install = rows.iter().copied().filter(|&i| !installed(i) && wanted(i)).collect();

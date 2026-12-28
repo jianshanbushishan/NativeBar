@@ -1,4 +1,4 @@
-// WinRust installer (plugin-launcher.exe): a small dark Win32 window and a command line that install / remove topbar.
+// WinRust installer (plugin-launcher.exe): WinRust 1.0 Hub (`winrust-ui`) and CLI for topbar + 15-min zero-registry sandbox trial.
 // The embedded exes are listed in payload.txt (build.rs); a cargo target\release build reads payload\ two levels up. Needs admin (see app.manifest).
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -9,6 +9,8 @@ mod cli;
 mod install;
 mod selection;
 mod task;
+mod trial;
+mod trial_live;
 mod ui;
 mod update;
 use {cli::*, install::*, selection::*, ui::*};
@@ -21,36 +23,19 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::{
-        Dwm::DwmSetWindowAttribute,
-        Gdi::*,
-        GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipFillRectangle,
-            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpLineGradient, GpPath, GpSolidFill, LinearGradientModeForwardDiagonal, RectF, SmoothingModeAntiAlias, WrapModeTileFlipXY,
-        },
-    },
+    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::{Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE}, LibraryLoader::GetModuleHandleW},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const BG: u32 = rgb(32, 32, 32);
-const PANEL: u32 = rgb(40, 40, 40);
-const BORDER: u32 = rgb(62, 62, 62);
-const TEXT: u32 = rgb(240, 240, 240);
-const DIM: u32 = rgb(160, 160, 160);
-const BAD: u32 = winrust_common::style::BAD;
 const WM_DONE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    r as u32 | (g as u32) << 8 | (b as u32) << 16
-}
 
 /// A text in all languages (ru, en, ja, pt, zh) for static tables: `.get()` picks the current one.
 #[derive(Clone, Copy)]
@@ -68,6 +53,7 @@ struct Plugin {
     installed: fn() -> bool,
     actions: Option<(fn() -> Result<(), String>, fn() -> Result<(), String>)>,
     bulk: bool,
+    #[allow(dead_code)]
     title: Tr,
 }
 
@@ -84,7 +70,6 @@ const PLUGINS: &[Plugin] = &[
 ];
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-static JOB: AtomicUsize = AtomicUsize::new(usize::MAX);
 static INSTALLED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 static STALE: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 fn refresh() {
@@ -97,7 +82,6 @@ fn refresh() {
 }
 static SELECTED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 static MSG: Mutex<(String, bool)> = Mutex::new((String::new(), true));
-thread_local! { static HOVER: Cell<Option<usize>> = const { Cell::new(None) }; }
 
 fn main() {
     winrust_common::launch::trust_env();
@@ -105,29 +89,10 @@ fn main() {
     if !args.is_empty() {
         std::process::exit(cli(&args));
     }
+    winrust_common::dpi::per_monitor_aware_v2();
     refresh();
     reset_selection();
     unsafe {
-        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, zeroed());
-        input.GdiplusVersion = 1;
-        GdiplusStartup(&mut token, &input, null_mut());
-        let hi = GetModuleHandleW(null());
-        let cls = wide("WinRust");
-        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: cls.as_ptr(), ..zeroed() };
-        RegisterClassW(&wc);
-        let s = ui::scale();
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let mut r = RECT { left: 0, top: 0, right: (WIN_W * s) as i32, bottom: (WIN_H * s) as i32 };
-        AdjustWindowRect(&mut r, style, 0);
-        let title = wide("WinRust");
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), style | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
-        winrust_common::icons::apply(hwnd, 1);
-        DwmSetWindowAttribute(hwnd, 20, &1i32 as *const i32 as *const _, 4);
-        DwmSetWindowAttribute(hwnd, 35, &ui::HEAD as *const u32 as *const _, 4);
-        let mut m: MSG = zeroed();
-        while winrust_common::msg::next(&mut m) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
+        run_hub_window();
     }
 }

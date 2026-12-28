@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
-<h1 align="center">WinRust Taskbar</h1>
+<h1 align="center">WinRust Bar 1.0</h1>
 
 <p align="center"><b>A lightweight, native Win32 taskbar replacement for Windows 10 &amp; 11, written in Rust.</b></p>
 
@@ -10,18 +10,19 @@
 
 ## What's included
 
-This repository builds a focused, ultra-lightweight taskbar package consisting of 4 Rust crates:
+This repository builds a focused, ultra-lightweight taskbar suite consisting of 5 Rust crates (~7 MB native Win32 — zero Electron, zero .NET, zero WebView2):
 
-- **`topbar`** (`plugins/topbar`): native Win32 taskbar replacement — zero Electron, zero .NET, zero WebView2.
+- **`topbar`** (`plugins/topbar`): native Win32 taskbar replacement.
   - **Flexible placement**: bottom, top, left, or right screen edge; full-width bar or floating dock; smart auto-hide (hide only when overlapped by a window); per-monitor taskbars.
-  - **4 core styles**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` (follows system light/dark or user choice).
-  - **Built-in flyouts**: Start menu (pinned apps, groups, instant search, all apps, power menu), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC), Calendar & Notifications with Do Not Disturb.
-  - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, per-monitor Alt+Tab switcher, system tray + overflow, Win+X menu.
+  - **4 core styles + 3-Mode AutoDark**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` with `Fixed`, `FollowSystem` (echo-guarded), and `Schedule` (custom times or offline solar calculation), plus Day/Night pair selection.
+  - **Built-in flyouts**: Start menu (pinned apps, groups, instant search, all apps, power menu with inline confirm), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Do Not Disturb.
+  - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, per-monitor Alt+Tab switcher, dynamic 3-state system tray routing (`Bar` / `Overflow` / `Hidden`), Win+X menu.
   - **Built-in system monitor widgets**: lightweight CPU, RAM, GPU, and Network readouts directly on the bar.
-  - **Built-in Bar Settings**: right-click the bar → *Bar settings* to configure layout, icons, widgets, behavior, and menus without external tools.
-- **`reshell`** (`ReShell`): minimal crash-recovery watchdog that keeps `topbar` alive and restores the stock Windows taskbar if needed.
-- **`winrust-common`** (`common`): shared Win32 helpers, i18n, styles, shortcuts, audio, Bluetooth, and DirectWrite text rendering.
-- **`plugin-launcher`** (`src`): single-file offline installer/uninstaller (GUI + CLI) embedding `topbar.exe` and `reshell.exe`.
+  - **WinRust Studio**: 5-pillar visual settings workbench built on `winrust-ui` with an Interactive Live Bar Stage, Workspace Presets, `.wrprofile` snapshots & `WINRUST-PROFILE-1` share codes, Visual 3-State Tray Manager, Inline Visual Shortcut Recorder with live conflict detection, and ReShell watchdog safety footer.
+- **`winrust-ui`** (`crates/winrust-ui`): shared native Direct2D/DirectWrite design system with 3-tier WCAG AA/AAA tokens, layout primitives, analytic springs, focus tree, reusable widgets, and headless DIB/PNG/contrast audit helpers.
+- **`reshell`** (`ReShell`): minimal crash-recovery watchdog exposing the `Local\winrust-reshell-heartbeat` mutex that keeps `topbar` alive and restores the stock Windows taskbar if needed.
+- **`winrust-common`** (`common`): shared Win32 helpers, i18n (15 languages), styles, 3-mode `autodark`, `.wrprofile` snapshots & tray rules (`profile`), `ipc`, shortcuts, audio, Bluetooth, and DirectWrite text rendering.
+- **`plugin-launcher`** (`src`): single-file offline Installer & 15-Min Sandbox Trial Hub (GUI built on `winrust-ui` + CLI) embedding `topbar.exe` and `reshell.exe`, with a collapsible System Touch Audit.
 
 ## Styles
 
@@ -40,22 +41,28 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 # Run clippy (-D warnings) and all unit/integration tests
 powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 
-# Verify ADR-0001 300-line module limit
+# Verify ADR-0002 deep-module thresholds (800 soft warn / 1200 hard limit) and crate layering
 python -X utf8 scripts/check-adr-lines.py
 ```
 
-## Install / Uninstall
+## Try / Install / Uninstall
 
 Run `target\release\plugin-launcher.exe` (requires Administrator privileges):
 
 ```powershell
+# 15-minute zero-registry sandbox trial (leaves registry, Program Files, and Task Scheduler untouched)
+plugin-launcher try
+plugin-launcher try 20
+plugin-launcher try --stop
+
+# Permanent install, preview, and uninstall
 plugin-launcher install topbar
-plugin-launcher uninstall topbar
 plugin-launcher install topbar --dry-run --json
+plugin-launcher uninstall topbar
 ```
 
 > [!WARNING]
-> `topbar` hides the native Windows taskbar while running. Uninstalling restores the stock Windows taskbar automatically.
+> `topbar` hides the native Windows taskbar while running. Stopping the sandbox trial or uninstalling restores the stock Windows taskbar automatically.
 
 ## License
 
