@@ -18,7 +18,7 @@
   - **内置原生态弹层**：开始菜单（固定应用、分组、搜索、所有应用、内联确认电源栏）、快捷设置（Wi-Fi、蓝牙、音量与混音器、亮度、媒体控制、三态 AutoDark 分体磁贴）、日历与通知中心（含勿扰模式）。
   - **窗口管理与托盘**：DWM 实时窗口预览（含媒体/缩略图工具栏）、Jump List、任务栏拖拽放置（OLE）、按显示器筛选的 Alt+Tab 切换器、托盘三态动态路由（`Bar` / `Overflow` / `Hidden`）、Win+X 菜单。
   - **内置硬件监控组件**：任务栏直接展示轻量级 CPU、内存、GPU、网速读数。
-  - **WinRust Studio**：基于 `winrust-ui` 构建的五支柱可视化设置中心，集成顶部实时可点击任务栏舞台（Live Bar Stage）、工作区一键预设、`.wrprofile` 配置快照与 `WINRUST-PROFILE-1` 分享码、可视化三态托盘管理器、内联快捷键录制与冲突检测，以及 ReShell 守护状态栏。
+  - **WinRust Studio**：基于 `winrust-ui` 构建的 9 分类（3 分组）可视化设置中心，提供可收起的四边联动实时预览、页内子标签与 2 列紧凑开关网格、工作区预设、`.wrprofile` 配置快照与 `WINRUST-PROFILE-1` 分享码、撤销栈（`Ctrl+Z`）、独立系统托盘与快捷键页（含冲突一键替换/互换）、番茄钟/待办/农历集成，以及去黑话的自动保护底栏。
 - **`winrust-ui`**（`crates/winrust-ui`）：共享的原生 Direct2D/DirectWrite 设计系统，提供三层 WCAG AA/AAA 令牌、布局原语、解析弹簧动画、键盘/无障碍焦点树、通用控件与无头离屏对比度/重叠审计工具。
 - **`reshell`**（`ReShell`）：极简守护进程，持有 `Local\winrust-reshell-heartbeat` 心跳互斥体，在 `topbar` 异常退出时自动拉起并在需要时恢复系统原生任务栏。
 - **`winrust-common`**（`common`）：共享的 Win32 封装、15 国多语言、样式、三态 `autodark`、`.wrprofile` 配置快照与托盘规则（`profile`）、`ipc`、快捷键、音频、蓝牙与 DirectWrite 文本渲染。

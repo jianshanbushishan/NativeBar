@@ -1,6 +1,7 @@
-//! WinRust Studio — 5-Pillar Visual Settings Workbench built on `winrust-ui`.
+//! WinRust Studio — 9-Tab (3-group) Visual Settings Workbench built on `winrust-ui`.
 //!
-//! Replaces the legacy 10-section text list and eliminates all external text-editor delegates.
+//! Splits heavy settings into single-responsibility views with inline sub-tabs, 2-column compact
+//! switch tiles, undo stack, conflict resolution, and zero duplicate chrome or external editor popups.
 //! Preserves `CLASS = "WinRustBarSettings"` so fullscreen detection and idle dimming never misclassify
 //! the Studio window.
 
@@ -8,16 +9,18 @@ use super::*;
 use std::collections::HashMap;
 use winrust_common::{
     autodark::{AutoDarkMode, ScheduleKind},
-    ipc::StudioAnchor,
-    profile::{TrayRule, WorkspacePreset},
-    shortcuts::Action as ScAction,
+    ipc::{self, StudioAnchor},
+    profile::{ProfileSnapshot, TrayRule, WorkspacePreset},
+    shortcuts::{self, Action as ScAction},
     style::{AutoHide, Corners, Side, Style},
 };
 use winrust_ui::{
-    FocusTree, RectI, ScrollViewport, SpringBank, Tokens,
+    FocusTree, RectI, ScrollViewport, SpringBank, TextAlign, Tokens,
     layout::FlexCol,
-    widgets::{UiCtx, draw_button, draw_card_shell, draw_scrollbar, draw_search_input, draw_sidebar_tab, ButtonKind},
-    TextAlign,
+    widgets::{
+        ButtonKind, UiCtx, draw_button, draw_card_shell, draw_scrollbar, draw_search_input,
+        draw_sidebar_tab_badge, draw_subtab_bar,
+    },
 };
 
 const CLASS: &str = "WinRustBarSettings";
@@ -123,7 +126,6 @@ pub(super) fn capture_bar_opts() -> Vec<(String, u32)> {
 }
 
 pub(super) fn apply_bar_opts(pairs: &[(String, u32)]) {
-    // Reset preset-controlled options first so switching presets leaves no stale flags behind.
     for &(o, _) in &crate::OPTS {
         if !opt_name(o).is_empty() {
             crate::set_opt(o, 0);
@@ -137,22 +139,62 @@ pub(super) fn apply_bar_opts(pairs: &[(String, u32)]) {
     crate::widgets::poll();
 }
 
-pub(super) fn pillar_meta(idx: usize) -> (char, &'static str) {
+pub(super) const TAB_COUNT: usize = 9;
+
+pub(super) fn tab_meta(idx: usize) -> (char, &'static str) {
     match idx {
-        0 => ('\u{E790}', t!("Внешний вид и AutoDark", "Appearance", zh: "外观与 AutoDark", tw: "外觀與 AutoDark", ja: "外観と AutoDark")),
+        0 => ('\u{E790}', t!("Внешний вид", "Appearance", zh: "外观与主题", tw: "外觀與主題", ja: "外観とテーマ")),
         1 => ('\u{E740}', t!("Макет и экраны", "Layout & Screens", zh: "布局与多屏", tw: "版面與多螢幕", ja: "レイアウト")),
-        2 => ('\u{E8A9}', t!("Модули, трей и часы", "Modules & Tray", zh: "模块、托盘与时钟", tw: "模組、系統匣與時鐘", ja: "モジュールとトレイ")),
-        3 => ('\u{E765}', t!("Ввод и клавиши", "Input & Keys", zh: "交互与快捷键", tw: "互動與快捷鍵", ja: "操作とキー")),
-        _ => ('\u{E713}', t!("Система и защита", "System & Safety", zh: "系统、无障碍与安全", tw: "系統、無障礙與安全", ja: "システムと保護")),
+        2 => ('\u{E8A9}', t!("Пуск и навигация", "Start & Nav", zh: "导航与开始", tw: "導覽與開始", ja: "スタート")),
+        3 => ('\u{E9D9}', t!("Монитор и фокус", "Stats & Focus", zh: "监控与效率", tw: "監控與效率", ja: "監視と集中")),
+        4 => ('\u{E823}', t!("Часы и календарь", "Clock & Lunar", zh: "时钟与农历", tw: "時鐘與農曆", ja: "時計と暦")),
+        5 => ('\u{E712}', t!("Трей", "System Tray", zh: "系统托盘", tw: "系統匣", ja: "トレイ")),
+        6 => ('\u{E765}', t!("Поведение", "Behavior", zh: "交互与场景", tw: "互動與場景", ja: "動作と操作")),
+        7 => ('\u{E92E}', t!("Клавиши", "Shortcuts", zh: "快捷键", tw: "快捷鍵", ja: "ショートカット")),
+        _ => ('\u{E713}', t!("Система", "System & Safety", zh: "系统与安全", tw: "系統與安全", ja: "システムと保護")),
+    }
+}
+
+pub(super) fn tab_group(idx: usize) -> &'static str {
+    match idx {
+        0 | 1 => t!("Вид и макет", "Visual", zh: "视觉与布局", tw: "視覺與版面"),
+        2..=5 => t!("Компоненты", "Bar Items", zh: "任务栏组件", tw: "工作列元件"),
+        _ => t!("Ввод и система", "Input & System", zh: "交互与系统", tw: "互動與系統"),
+    }
+}
+
+pub(super) fn tab_sub_labels(tab: usize) -> Vec<&'static str> {
+    match tab {
+        0 => vec![
+            t!("Пресеты", "Presets", zh: "预设方案", tw: "預設方案"),
+            t!("Тема и материал", "Theme & Surface", zh: "智能主题与材质", tw: "智慧主題與材質"),
+        ],
+        1 => vec![
+            t!("Положение", "Docking & Size", zh: "停靠与尺寸", tw: "停靠與尺寸"),
+            t!("Мониторы", "Monitors", zh: "多显示器", tw: "多螢幕"),
+        ],
+        6 => vec![
+            t!("Жесты и окна", "Behavior", zh: "行为与手势", tw: "行為與手勢"),
+            t!("Меню и прочее", "Menu & Extra", zh: "右键与进阶", tw: "右鍵與進階"),
+        ],
+        8 => vec![
+            t!("Доступность", "Accessibility", zh: "无障碍与语言", tw: "無障礙與語言"),
+            t!("Защита и сброс", "Safety & Reset", zh: "保护与重置", tw: "保護與重設"),
+        ],
+        _ => Vec::new(),
     }
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum StudioAction {
     SelectPillar(usize),
+    SelectSubTab(usize),
     JumpAnchor(StudioAnchor),
+    TogglePreviewCollapse,
+    ToggleShareDrawer,
     FocusSearch,
     ClearSearch,
+    UndoLast,
     ApplyPreset(WorkspacePreset),
     ExportProfile,
     ImportProfile,
@@ -164,6 +206,7 @@ pub(super) enum StudioAction {
     CycleNightStyle,
     StepLightMins(i16),
     StepDarkMins(i16),
+    ToggleAutoDarkOverride,
     ToggleSyncGlobalApps,
     SetStyle(Style),
     StepOpacity(i16),
@@ -174,6 +217,7 @@ pub(super) enum StudioAction {
     SetDimDelay(u32),
     PickColor(usize),
     ResetColors,
+    FixColorContrast,
     SetSide(Side),
     ToggleFloating,
     SetAutoHide(AutoHide),
@@ -187,8 +231,13 @@ pub(super) enum StudioAction {
     SetAlignLeft(bool),
     ToggleStartLeft,
     ToggleTrayAll,
+    SetTrayFilter(u8),
+    CollapseAllTrayToOverflow,
     ToggleStartPowerBit(u8),
     SetTrayRule(String, TrayRule),
+    TogglePomodoro,
+    ResetPomodoro,
+    OpenCalendarFlyout,
     SetClockHour(u8),
     SetClockDate(u8),
     ToggleClockSeconds,
@@ -196,13 +245,17 @@ pub(super) enum StudioAction {
     ToggleClockDateFirst,
     ToggleClockInline,
     TogglePref(&'static str, bool),
+    SetShortcutGroup(u8),
     RecordShortcut(ScAction),
     ResetShortcut(ScAction),
+    ResetAllShortcuts,
+    ResolveShortcutConflict(ScAction, ScAction, bool), // (target, other, swap)
     ToggleBarMenuItem(crate::barmenu::Item),
     ShiftBarMenuItem(crate::barmenu::Item, bool),
     ResetBarMenu,
     SetCustomFont(String),
     SetLang(i18n::Lang),
+    SetResetTarget(usize),
     PauseAndRestore,
     ResetPillar(usize),
     ResetAll,
@@ -214,6 +267,13 @@ pub(super) struct StudioState {
     pub(super) hwnd: HWND,
     pub(super) dpi_scale: f32,
     pub(super) active_pillar: usize,
+    pub(super) sub_tabs: [usize; TAB_COUNT],
+    pub(super) preview_collapsed: bool,
+    pub(super) share_drawer_open: bool,
+    pub(super) tray_filter: u8,
+    pub(super) shortcut_group: u8,
+    pub(super) reset_target: usize,
+    pub(super) undo_stack: Vec<ProfileSnapshot>,
     pub(super) anchor_highlight: Option<StudioAnchor>,
     pub(super) search_query: String,
     pub(super) search_focused: bool,
@@ -223,6 +283,7 @@ pub(super) struct StudioState {
     pub(super) hover_id: Option<u32>,
     pub(super) pressed_id: Option<u32>,
     pub(super) recording_action: Option<ScAction>,
+    pub(super) last_overwritten_shortcut: Option<(ScAction, shortcuts::Shortcut)>,
     pub(super) armed_confirm: Option<u32>,
     pub(super) status_msg: Option<(String, bool)>,
     pub(super) slider_tracks: Vec<(u32, RectI)>,
@@ -241,6 +302,13 @@ impl Default for StudioState {
             hwnd: null_mut(),
             dpi_scale: 1.0,
             active_pillar: 0,
+            sub_tabs: [0; TAB_COUNT],
+            preview_collapsed: false,
+            share_drawer_open: false,
+            tray_filter: 0,
+            shortcut_group: 0,
+            reset_target: 0,
+            undo_stack: Vec::new(),
             anchor_highlight: None,
             search_query: String::new(),
             search_focused: false,
@@ -250,6 +318,7 @@ impl Default for StudioState {
             hover_id: None,
             pressed_id: None,
             recording_action: None,
+            last_overwritten_shortcut: None,
             armed_confirm: None,
             status_msg: None,
             slider_tracks: Vec::new(),
@@ -284,26 +353,47 @@ impl StudioState {
     pub(super) fn switch_val(&mut self, id: u32, on: bool) -> f32 {
         self.springs.track(id, if on { 1.0 } else { 0.0 }, winrust_ui::SpringSpec::SNAPPY)
     }
+
+    pub(super) fn push_undo(&mut self) {
+        let snap = ProfileSnapshot::capture(capture_bar_opts());
+        self.undo_stack.push(snap);
+        if self.undo_stack.len() > 12 {
+            self.undo_stack.remove(0);
+        }
+    }
+}
+
+pub(super) fn shortcut_group_of(act: ScAction) -> u8 {
+    match act {
+        ScAction::BarToggle | ScAction::BarHdr => 2,
+        ScAction::Desktop1 | ScAction::Desktop2 | ScAction::Desktop3 | ScAction::DesktopPrev => 3,
+        _ => 1,
+    }
+}
+
+fn has_any_shortcut_conflict() -> bool {
+    let table = shortcuts::snapshot();
+    shortcuts::ALL.iter().any(|&a| shortcuts::conflict_for(a, table[a as usize], &table, false).is_some())
 }
 
 fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
     vec![
-        ("Presets & Profiles", "工作区预设 .wrprofile share code", StudioAnchor::Appearance),
-        ("AutoDark Mode", "自动深浅色 fixed follow windows schedule sunrise sunset", StudioAnchor::AutoDark),
-        ("Bar Opacity & Colors", "透明度 配色 圆角 扁平 OLED dim", StudioAnchor::Appearance),
-        ("Docking & Floating", "四边停靠 悬浮 自适应 自动隐藏 autohide", StudioAnchor::Layout),
-        ("Multi-Monitor", "多显示器 副屏 任务栏 Alt+Tab", StudioAnchor::MultiMonitor),
-        ("Start Menu & Navigation", "开始菜单 搜索 任务视图 回收站 居中", StudioAnchor::Modules),
-        ("Hardware Telemetry", "CPU RAM GPU 网速 遥测 波形图", StudioAnchor::Telemetry),
-        ("System Tray Manager", "托盘 图标 常驻 抽屉 隐藏 tray rules", StudioAnchor::TrayManager),
-        ("Clock & Calendar Format", "时钟 日期 秒数 星期 单行 日历", StudioAnchor::ClockFormat),
-        ("Window & Pointer Behavior", "合并 中键 滚轮 亮度 预览 F1", StudioAnchor::Interaction),
-        ("Keyboard Shortcuts", "快捷键 录制 冲突 hotkey recorder", StudioAnchor::Shortcuts),
-        ("Accessibility & Watchdog", "无障碍 高对比度 字体 语言 ReShell 恢复", StudioAnchor::SystemSafety),
+        (t!("Пресеты и профили", "Presets & Profiles", zh: "工作区预设与备份"), "preset wrprofile share 预设 分享 备份", StudioAnchor::Appearance),
+        (t!("Автоматическая тема (AutoDark)", "AutoDark Mode", zh: "智能深浅色切换 (AutoDark)"), "autodark theme 自动 深色 浅色 定时 日出 日落", StudioAnchor::AutoDark),
+        (t!("Прозрачность, цвета и OLED", "Opacity, Colors & OLED", zh: "透明度、配色与 OLED 暗化"), "opacity color oled 透明度 颜色 对比度 圆角 扁平", StudioAnchor::AutoDark),
+        (t!("Положение, док и автоскрытие", "Docking, Floating & Auto-Hide", zh: "停靠边缘、悬浮与自动隐藏"), "side dock floating autohide 顶部 底部 悬浮 高度 间距", StudioAnchor::Layout),
+        (t!("Несколько мониторов", "Multi-Monitor Topology", zh: "多显示器与副屏模块"), "monitor multi alt+tab 多屏 副屏 主显示器", StudioAnchor::MultiMonitor),
+        (t!("Пуск и навигация", "Start Menu & Navigation", zh: "导航区与开始菜单电源"), "start taskview recycle power 开始 居中 回收站 电源", StudioAnchor::Modules),
+        (t!("Мониторинг и таймер фокуса", "Telemetry & Pomodoro", zh: "硬件监控与番茄钟效率"), "cpu ram gpu net pomodoro todo 遥测 波形 番茄钟 待办", StudioAnchor::Telemetry),
+        (t!("Часы и лунный календарь", "Clock & Lunar Calendar", zh: "时钟格式与农历节气"), "clock date seconds lunar 时钟 日期 秒数 星期 农历 节气", StudioAnchor::ClockFormat),
+        (t!("Значки трея", "System Tray Icons", zh: "系统托盘图标管理"), "tray overflow hide 托盘 常驻 抽屉 隐藏", StudioAnchor::TrayManager),
+        (t!("Окна, мышь и меню панели", "Window, Pointer & Bar Menu", zh: "窗口行为、手势与右键菜单"), "combine wheel f1 menu 合并 中键 滚轮 右键 菜单", StudioAnchor::Interaction),
+        (t!("Горячие клавиши", "Keyboard Shortcuts", zh: "行内快捷键录制器"), "hotkey shortcut conflict 快捷键 录制 冲突 互换", StudioAnchor::Shortcuts),
+        (t!("Доступность, язык и защита", "Accessibility, Language & Reset", zh: "无障碍、语言与重置"), "a11y font lang reset 无障碍 字体 语言 保护 重置 出厂", StudioAnchor::SystemSafety),
     ]
 }
 
-/// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene` tests.
+/// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene`.
 pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     state.actions.clear();
     state.slider_tracks.clear();
@@ -311,25 +401,21 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
 
     let m = ctx.tok.metrics;
     let bounds = ctx.cv.bounds();
-    let footer_h = m.px(48);
+    let footer_h = m.px(44);
     let (body_r, footer_r) = (
         RectI::new(bounds.left, bounds.top, bounds.right, (bounds.bottom - footer_h).max(bounds.top)),
         RectI::new(bounds.left, (bounds.bottom - footer_h).max(bounds.top), bounds.right, bounds.bottom),
     );
-    let side_w = m.px(214).min(body_r.w() / 3);
+    let side_w = m.px(208).min(body_r.w() / 3);
     let (side_r, main_r) = (
         RectI::new(body_r.left, body_r.top, body_r.left + side_w, body_r.bottom),
         RectI::new(body_r.left + side_w, body_r.top, body_r.right, body_r.bottom),
     );
 
-    // Sidebar background & pillar tabs
+    // Sidebar — zero duplicate title header (titlebar already displays WinRust Studio)
     ctx.cv.fill_rect(side_r, ctx.tok.bg_sidebar);
-    ctx.cv.hline((side_r.right - 1) as f32, side_r.right as f32, side_r.top as f32, ctx.tok.border_subtle, 0.0);
-    let mut nav = FlexCol::new(side_r.inset(m.px(12), m.px(14)), m.px(6));
-    let brand_r = nav.next(m.px(32));
-    ctx.cv.text("WinRust Studio", brand_r, m.font_title, 700, ctx.tok.ink_primary, TextAlign::Left, false);
-
-    let search_r = nav.next(m.px(34));
+    let mut nav = FlexCol::new(side_r.inset(m.px(10), m.px(12)), m.px(3));
+    let search_r = nav.next(m.px(32));
     state.bind(1, StudioAction::FocusSearch);
     state.bind(2, StudioAction::ClearSearch);
     draw_search_input(
@@ -338,50 +424,129 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         Some(2),
         search_r,
         &state.search_query,
-        t!("Поиск настроек…", "Search settings…", zh: "搜索设置…", tw: "搜尋設定…", ja: "設定を検索…"),
+        t!("Поиск… (Ctrl+K)", "Search… (Ctrl+K)", zh: "搜索设置… (Ctrl+K)", tw: "搜尋設定… (Ctrl+K)"),
         state.search_focused,
     );
-    nav.skip(m.px(6));
+    nav.skip(m.px(4));
 
-    for idx in 0..5usize {
-        let (glyph, label) = pillar_meta(idx);
-        let tab_r = nav.next(m.px(40));
+    let tray_count_label = pillar_modules::tray_total_count().to_string();
+    let has_sc_conflict = has_any_shortcut_conflict();
+    let mut prev_grp = "";
+    for idx in 0..TAB_COUNT {
+        let grp = tab_group(idx);
+        if grp != prev_grp {
+            prev_grp = grp;
+            let gr = nav.next(m.px(20));
+            ctx.cv.text(grp, gr.inset(m.px(8), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
+        }
+        let (glyph, label) = tab_meta(idx);
+        let tab_r = nav.next(m.px(32));
         let tab_id = 10 + idx as u32;
+        let badge = if idx == 5 {
+            Some((tray_count_label.as_str(), ctx.tok.ink_secondary))
+        } else if idx == 7 && has_sc_conflict {
+            Some(("", ctx.tok.warn))
+        } else {
+            None
+        };
         state.bind(tab_id, StudioAction::SelectPillar(idx));
-        draw_sidebar_tab(ctx, tab_id, tab_r, glyph, label, state.search_query.trim().is_empty() && state.active_pillar == idx);
+        draw_sidebar_tab_badge(
+            ctx,
+            tab_id,
+            tab_r,
+            glyph,
+            label,
+            state.search_query.trim().is_empty() && state.active_pillar == idx,
+            badge,
+        );
     }
 
-    // Subtle divider between sidebar and main workspace
+    // Sidebar bottom conversion card only shown during active sandbox trial
+    if let Some(rem) = ipc::sandbox_remaining_secs() {
+        let card_h = m.px(52);
+        let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
+        if bot_r.top > side_r.top + nav.total_height() + m.px(16) {
+            draw_card_shell(ctx, bot_r, false);
+            let inner = bot_r.inset(m.px(10), m.px(6));
+            let msg = tf!("Проба: {:02}:{:02}", "Trial left {:02}:{:02}", zh: "沙盒试用 {:02}:{:02}", rem / 60, rem % 60);
+            ctx.cv.text(&msg, inner, m.font_caption, 650, ctx.tok.warn, TextAlign::Center, false);
+        }
+    }
+
+    // Divider
     ctx.cv.fill_rect(RectI::new(side_r.right - 1, side_r.top, side_r.right, side_r.bottom), ctx.tok.border_subtle);
 
-    // Right pane: Top Live Bar Stage + optional status banner + clipped ScrollViewport
-    let main_inner = main_r.inset(m.px(16), m.px(14));
-    let (stage_r, rest_r) = main_inner.split_top(m.px(76), m.px(12));
-    stage::draw_top_stage(state, ctx, stage_r);
+    // Right pane: optional GPO banner + compact Live Stage + optional Sub-Tab bar + ScrollViewport
+    let main_inner = main_r.inset(m.px(16), m.px(12));
+    let mut area = main_inner;
 
-    let content_area = if let Some((msg, ok)) = state.status_msg.clone() {
-        let (banner_r, after_r) = rest_r.split_top(m.px(34), m.px(10));
+    if state.locked {
+        let (lock_r, after) = area.split_top(m.px(32), m.px(8));
+        ctx.cv.round_box(lock_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, ctx.tok.warn, 0.16)), Some((ctx.tok.warn, 1.0)));
+        ctx.cv.text(
+            t!("Изменения заблокированы политикой Windows", "Taskbar editing is locked by Group Policy", zh: "管理员组策略已锁定修改，导出、语言切换与恢复仍可用"),
+            lock_r.inset(m.px(10), 0),
+            m.font_caption,
+            600,
+            ctx.tok.ink_primary,
+            TextAlign::Left,
+            false,
+        );
+        area = after;
+    }
+
+    let stage_h = if state.preview_collapsed {
+        m.px(38)
+    } else {
+        m.px(94)
+    };
+    let (stage_r, rest_r) = area.split_top(stage_h, m.px(10));
+    stage::draw_top_stage(state, ctx, stage_r);
+    area = rest_r;
+
+    if let Some((msg, ok)) = state.status_msg.clone() {
+        let (banner_r, after_r) = area.split_top(m.px(34), m.px(8));
         let col = if ok { ctx.tok.good } else { ctx.tok.bad };
         ctx.cv.round_box(banner_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, col, 0.16)), Some((col, 1.0)));
-        let (txt_r, close_r) = banner_r.inset(m.px(10), 0).split_right(m.px(56), m.px(8));
+        let can_undo = !state.undo_stack.is_empty();
+        let right_w = if can_undo { m.px(116) } else { m.px(52) };
+        let (txt_r, btn_area) = banner_r.inset(m.px(10), 0).split_right(right_w, m.px(8));
         ctx.cv.text(&msg, txt_r, m.font_caption, 600, ctx.tok.ink_primary, TextAlign::Left, false);
-        state.bind(31, StudioAction::DismissStatus);
-        draw_button(ctx, 31, close_r.inset(0, m.px(4)), "OK", ButtonKind::Subtle, true);
-        after_r
-    } else {
-        rest_r
-    };
+        if can_undo {
+            let (undo_r, ok_r) = btn_area.inset(0, m.px(4)).split_left(m.px(58), m.px(6));
+            state.bind(32, StudioAction::UndoLast);
+            draw_button(ctx, 32, undo_r, t!("Отмена", "Undo", zh: "撤销"), ButtonKind::Secondary, true);
+            state.bind(31, StudioAction::DismissStatus);
+            draw_button(ctx, 31, ok_r, "OK", ButtonKind::Subtle, true);
+        } else {
+            state.bind(31, StudioAction::DismissStatus);
+            draw_button(ctx, 31, btn_area.inset(0, m.px(4)), "OK", ButtonKind::Subtle, true);
+        }
+        area = after_r;
+    }
+
+    let query = state.search_query.trim().to_lowercase();
+    let sub_labels = if query.is_empty() { tab_sub_labels(state.active_pillar) } else { Vec::new() };
+    if !sub_labels.is_empty() {
+        let (sub_r, after_r) = area.split_top(m.px(36), m.px(10));
+        let cur_sub = state.sub_tabs[state.active_pillar].min(sub_labels.len() - 1);
+        for i in 0..sub_labels.len() {
+            state.bind(40 + i as u32, StudioAction::SelectSubTab(i));
+        }
+        draw_subtab_bar(ctx, 40, sub_r, &sub_labels, cur_sub);
+        area = after_r;
+    }
 
     let sb_w = m.px(6);
-    let (view_r, sb_track) = content_area.split_right(sb_w, m.px(6));
+    let (view_r, sb_track) = area.split_right(sb_w, m.px(6));
     state.scroll.view_h = view_r.h().max(1);
     state.scroll_track = sb_track;
 
     let origin_y = view_r.top - state.scroll.offset;
     let total_h = {
         let mut total = 0;
-        let query = state.search_query.trim().to_lowercase();
         let pillar = state.active_pillar;
+        let sub = state.sub_tabs[pillar];
         ctx.cv.with_clip(view_r, |cv| {
             let mut sub_ctx = UiCtx {
                 cv,
@@ -395,11 +560,15 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
                 draw_search_results(state, &mut sub_ctx, &mut col, &query);
             } else {
                 match pillar {
-                    0 => pillar_appearance::draw(state, &mut sub_ctx, &mut col),
-                    1 => pillar_layout::draw(state, &mut sub_ctx, &mut col),
-                    2 => pillar_modules::draw(state, &mut sub_ctx, &mut col),
-                    3 => pillar_interaction::draw(state, &mut sub_ctx, &mut col),
-                    _ => pillar_system::draw(state, &mut sub_ctx, &mut col),
+                    0 => pillar_appearance::draw(state, &mut sub_ctx, &mut col, sub),
+                    1 => pillar_layout::draw(state, &mut sub_ctx, &mut col, sub),
+                    2 => pillar_modules::draw_nav(state, &mut sub_ctx, &mut col),
+                    3 => pillar_modules::draw_widgets(state, &mut sub_ctx, &mut col),
+                    4 => pillar_modules::draw_clock(state, &mut sub_ctx, &mut col),
+                    5 => pillar_modules::draw_tray(state, &mut sub_ctx, &mut col),
+                    6 => pillar_interaction::draw_interaction(state, &mut sub_ctx, &mut col, sub),
+                    7 => pillar_interaction::draw_shortcuts(state, &mut sub_ctx, &mut col),
+                    _ => pillar_system::draw(state, &mut sub_ctx, &mut col, sub),
                 }
             }
             total = col.total_height();
@@ -444,13 +613,12 @@ fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
     let card = col.next(card_h);
     draw_card_shell(ctx, card, false);
     let mut rows = FlexCol::new(card.inset(m.pad_card, m.pad_card), m.gap_row);
-    for (idx, (title, keywords, anchor)) in matches.into_iter().enumerate() {
+    for (idx, (title, _keywords, anchor)) in matches.into_iter().enumerate() {
         let id = 100 + idx as u32;
         let row_r = rows.next(m.row_min_h);
         state.bind(id, StudioAction::JumpAnchor(anchor));
-        let (lbl_r, btn_r) = row_r.split_right(m.px(88), m.px(8));
+        let (lbl_r, btn_r) = row_r.split_right(m.px(80), m.px(8));
         ctx.cv.text(title, lbl_r, m.font_body, 600, ctx.tok.ink_primary, TextAlign::Left, false);
-        let _ = keywords;
         draw_button(ctx, id, btn_r.inset(0, m.px(4)), t!("Открыть", "Open", zh: "前往"), ButtonKind::Secondary, true);
     }
 }
@@ -464,7 +632,7 @@ pub(super) fn draw_card_block(
     draw_rows: impl FnOnce(&mut UiCtx<'_>, &mut FlexCol),
 ) -> RectI {
     let m = ctx.tok.metrics;
-    let hdr_h = m.px(26);
+    let hdr_h = m.px(24);
     let rows_sum: i32 = row_heights.iter().sum::<i32>() + (row_heights.len().saturating_sub(1) as i32) * m.gap_row;
     let total_h = m.pad_card * 2 + hdr_h + m.gap_row + rows_sum;
     let card = col.next(total_h);

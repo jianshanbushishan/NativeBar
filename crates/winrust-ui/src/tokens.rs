@@ -49,7 +49,7 @@ impl Metrics {
             font_title: fpx(18),
             font_section: fpx(14),
             font_body: fpx(13),
-            font_caption: fpx(11),
+            font_caption: fpx(12),
         }
     }
 

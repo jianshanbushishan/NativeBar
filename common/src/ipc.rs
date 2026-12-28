@@ -45,14 +45,26 @@ impl StudioAnchor {
         }
     }
 
-    /// Maps an anchor to one of the 5 Studio pillars (`0..5`).
+    /// Maps an anchor to one of the 9 single-responsibility Studio tabs (`0..9`).
     pub fn pillar_index(self) -> usize {
         match self {
             Self::Overview | Self::Appearance | Self::AutoDark => 0,
             Self::Layout | Self::MultiMonitor => 1,
-            Self::Modules | Self::Telemetry | Self::TrayManager | Self::ClockFormat => 2,
-            Self::Interaction | Self::Shortcuts => 3,
-            Self::SystemSafety => 4,
+            Self::Modules => 2,
+            Self::Telemetry => 3,
+            Self::ClockFormat => 4,
+            Self::TrayManager => 5,
+            Self::Interaction => 6,
+            Self::Shortcuts => 7,
+            Self::SystemSafety => 8,
+        }
+    }
+
+    /// Maps an anchor to its secondary sub-tab index within its Studio tab (`0` when unnested).
+    pub fn sub_tab_index(self) -> usize {
+        match self {
+            Self::AutoDark | Self::MultiMonitor | Self::SystemSafety => 1,
+            _ => 0,
         }
     }
 }
@@ -187,13 +199,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn studio_anchors_map_to_expected_five_pillars() {
+    fn studio_anchors_map_to_expected_nine_tabs_and_subtabs() {
         assert_eq!(StudioAnchor::from_wparam(2), StudioAnchor::AutoDark);
+        assert_eq!(StudioAnchor::Appearance.pillar_index(), 0);
+        assert_eq!(StudioAnchor::Appearance.sub_tab_index(), 0);
         assert_eq!(StudioAnchor::AutoDark.pillar_index(), 0);
+        assert_eq!(StudioAnchor::AutoDark.sub_tab_index(), 1);
+        assert_eq!(StudioAnchor::Layout.pillar_index(), 1);
         assert_eq!(StudioAnchor::MultiMonitor.pillar_index(), 1);
-        assert_eq!(StudioAnchor::TrayManager.pillar_index(), 2);
-        assert_eq!(StudioAnchor::Shortcuts.pillar_index(), 3);
-        assert_eq!(StudioAnchor::SystemSafety.pillar_index(), 4);
+        assert_eq!(StudioAnchor::MultiMonitor.sub_tab_index(), 1);
+        assert_eq!(StudioAnchor::Modules.pillar_index(), 2);
+        assert_eq!(StudioAnchor::Telemetry.pillar_index(), 3);
+        assert_eq!(StudioAnchor::ClockFormat.pillar_index(), 4);
+        assert_eq!(StudioAnchor::TrayManager.pillar_index(), 5);
+        assert_eq!(StudioAnchor::Interaction.pillar_index(), 6);
+        assert_eq!(StudioAnchor::Shortcuts.pillar_index(), 7);
+        assert_eq!(StudioAnchor::SystemSafety.pillar_index(), 8);
+        assert_eq!(StudioAnchor::SystemSafety.sub_tab_index(), 1);
         assert_eq!(StudioAnchor::from_wparam(999), StudioAnchor::Overview);
     }
 

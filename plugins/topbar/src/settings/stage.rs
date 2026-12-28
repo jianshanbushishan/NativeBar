@@ -1,10 +1,16 @@
-//! WinRust Studio Interactive Live Bar Stage (top preview) & ReShell Safety Footer.
+//! Minimalist WinRust Studio Live Bar Stage (with collapse toggle & 4-edge live preview)
+//! and plain-language ReShell safety footer.
 
 use super::*;
-use winrust_common::ipc::{self, StudioAnchor};
-use winrust_ui::layout::{FlexRow, RectI};
-use winrust_ui::widgets::{ButtonKind, StageZoneSpec, UiCtx, draw_button, draw_live_bar_stage};
-use winrust_ui::{TextAlign, UiRole};
+use winrust_common::{
+    ipc::{self, StudioAnchor},
+    style::{self as st, Side},
+};
+use winrust_ui::{
+    TextAlign,
+    layout::{FlexRow, RectI},
+    widgets::{ButtonKind, StageZoneSpec, UiCtx, draw_button, draw_studio_live_stage},
+};
 
 pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: RectI) {
     let zones = [
@@ -24,9 +30,9 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
         },
         StageZoneSpec {
             id: 22,
-            label: t!("Мониторинг", "Telemetry", zh: "遥测", tw: "遙測", ja: "テレメトリ"),
+            label: t!("Монитор", "Stats", zh: "监控", tw: "監控", ja: "監視"),
             glyph: '\u{E9D9}',
-            weight: 3,
+            weight: 2,
             highlighted: matches!(state.anchor_highlight, Some(StudioAnchor::Telemetry)),
         },
         StageZoneSpec {
@@ -44,30 +50,41 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
             highlighted: matches!(state.anchor_highlight, Some(StudioAnchor::ClockFormat)),
         },
     ];
-    let anchors = [
+    for (id, anchor) in [
         (20u32, StudioAnchor::Modules),
         (21, StudioAnchor::Layout),
         (22, StudioAnchor::Telemetry),
         (23, StudioAnchor::TrayManager),
         (24, StudioAnchor::ClockFormat),
-    ];
-    for (id, anchor) in anchors {
+    ] {
         state.bind(id, StudioAction::JumpAnchor(anchor));
     }
-    let p = i18n::style::pal();
-    let caption = t!(
-        "Интерактивный предпросмотр — нажмите область для перехода к настройкам",
-        "Interactive Live Bar Stage — click any zone to jump to its settings",
-        zh: "可交互动态预览台 — 点击任意区块直接跳转并高亮对应设置",
-        tw: "互動式即時預覽台 — 點擊任意區塊直接跳轉並醒目提示對應設定",
-        ja: "インタラクティブ ライブ プレビュー — 各ゾーンをクリックして設定へ移動"
-    );
-    draw_live_bar_stage(
+    state.bind(25, StudioAction::TogglePreviewCollapse);
+
+    let side_idx = match st::side() {
+        Side::Bottom => 0,
+        Side::Top => 1,
+        Side::Left => 2,
+        Side::Right => 3,
+    };
+    let p = st::pal();
+    let title = t!("Предпросмотр", "Live Preview", zh: "实时预览", tw: "即時預覽", ja: "プレビュー");
+    let col_lbl = if state.preview_collapsed {
+        t!("Показать", "Show", zh: "展开", tw: "展開")
+    } else {
+        t!("Скрыть", "Hide", zh: "收起", tw: "收合")
+    };
+    draw_studio_live_stage(
         ctx,
         r,
-        caption,
+        title,
+        25,
+        col_lbl,
+        state.preview_collapsed,
         &zones,
-        i18n::style::floating() || style() == Style::Dock,
+        side_idx,
+        st::floating() || style() == Style::Dock,
+        crate::opt(Opt::FlatBar) != 0,
         p.bg,
         p.text,
         p.accent,
@@ -79,17 +96,17 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
     ctx.cv.fill_rect(r, ctx.tok.bg_sidebar);
     ctx.cv.hline(r.left as f32, r.right as f32, r.top as f32, ctx.tok.border_subtle, 1.0);
 
-    let inner = r.inset(m.px(14), m.px(8));
+    let inner = r.inset(m.px(14), m.px(6));
     let mut row = FlexRow::new(inner, m.px(10));
 
     let restore_id = 30u32;
     let armed = state.armed_confirm == Some(restore_id);
     let restore_label = if armed {
-        t!("Нажмите ещё раз для выхода", "Click again to restore & exit", zh: "再次点击以恢复并退出")
+        t!("Нажмите ещё раз для выхода", "Click again to restore & exit", zh: "再次点击确认恢复并退出")
     } else {
-        t!("Приостановить и вернуть панель Windows", "Pause & Restore Taskbar", zh: "暂停并恢复系统任务栏")
+        t!("Приостановить и вернуть панель Windows", "Pause & Restore Taskbar", zh: "暂停并恢复原生任务栏")
     };
-    let btn_w = m.px(if armed { 220 } else { 200 }).min(inner.w() * 44 / 100);
+    let btn_w = m.px(if armed { 220 } else { 196 }).min(inner.w() * 46 / 100);
     let btn_r = row.take_right(btn_w);
     state.bind(restore_id, StudioAction::PauseAndRestore);
     draw_button(
@@ -103,40 +120,36 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
 
     let alive = ipc::reshell_is_alive();
     let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
-    let dot_r = row.take_left(m.px(14));
+    let dot_r = row.take_left(m.px(12));
     ctx.cv.circle(
         (dot_r.left + dot_r.right) as f32 * 0.5,
         (dot_r.top + dot_r.bottom) as f32 * 0.5,
-        4.5 * m.scale,
+        4.0 * m.scale,
         Some(badge_col),
         None,
     );
     let status = if let Some(rem) = ipc::sandbox_remaining_secs() {
         tf!(
-            "Песочница: {:02}:{:02} · ReShell {}",
-            "Sandbox Trial: {:02}:{:02} · ReShell {}",
-            zh: "沙盒试用剩余 {:02}:{:02} · ReShell 守护{}",
+            "Песочница: {:02}:{:02}",
+            "Sandbox trial: {:02}:{:02}",
+            zh: "沙盒试用剩余 {:02}:{:02}",
             rem / 60,
-            rem % 60,
-            if alive { "OK" } else { "OFF" }
+            rem % 60
         )
     } else if alive {
         t!(
-            "ReShell активен — защита от сбоев включена",
-            "ReShell Watchdog active — crash recovery ready",
-            zh: "ReShell 看门狗在线 — 崩溃自动恢复已就绪"
+            "Автозащита от сбоев активна",
+            "Crash recovery active",
+            zh: "自动保护运行中"
         )
         .to_string()
     } else {
         t!(
-            "ReShell не обнаружен (безопасное восстановление доступно)",
-            "ReShell standby — manual restore always available",
-            zh: "ReShell 未运行（仍可随时一键恢复原生任务栏）"
+            "Автозащита не запущена",
+            "Crash recovery paused",
+            zh: "自动保护未运行"
         )
         .to_string()
     };
-    let text_r = row.remaining();
-    ctx.cv.text(&status, text_r, m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Left, false);
-
-    let _ = UiRole::Button;
+    ctx.cv.text(&status, row.remaining(), m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Left, false);
 }

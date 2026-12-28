@@ -1,16 +1,16 @@
-//! Per-pillar and factory reset handlers for WinRust Studio.
+//! Per-tab (9-tab architecture) and factory reset handlers for WinRust Studio.
 
 use super::*;
 use winrust_common::{autodark, profile, shortcuts, style as st};
 
-pub(super) unsafe fn reset_pillar(pillar: usize) {
-    if bar_settings_locked() && pillar != 4 {
+pub(super) unsafe fn reset_pillar(tab: usize) {
+    if bar_settings_locked() && tab != 8 {
         return;
     }
     macro_rules! off {
         ($($o:expr),*) => {{ $(crate::set_opt($o, 0));* }};
     }
-    match pillar {
+    match tab {
         0 => {
             let _ = st::try_set_style(st::Style::Win11Dark);
             st::reset_custom();
@@ -44,26 +44,40 @@ pub(super) unsafe fn reset_pillar(pillar: usize) {
         2 => {
             st::set_align_left(!i18n::win11());
             st::set_start_left(false);
-            st::set_tray_all(false);
-            clock_format::reset();
-            let _ = std::fs::remove_file(profile::tray_rules_path());
-            profile::reload_tray_rules();
-            reset_shown();
             off!(
                 Opt::StartFirst, Opt::StartLogo, Opt::StartGrid, Opt::StartAll, Opt::StartRecent,
                 Opt::NoStartPins, Opt::NoStartSearch, Opt::HideStartPower, Opt::NoPowerConfirm,
-                Opt::NoTaskView, Opt::RecycleBin, Opt::Keyboard,
-                Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats,
-                Opt::NoClock, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump, Opt::TrayIconPx
+                Opt::NoTaskView, Opt::RecycleBin, Opt::Keyboard
             );
-            crate::widgets::poll();
             refresh_buttons();
             second::invalidate();
             relook(true);
         }
         3 => {
+            off!(Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats);
+            crate::pomodoro::reset();
+            crate::widgets::poll();
+            second::invalidate();
+            relook(true);
+        }
+        4 => {
+            clock_format::reset();
+            off!(Opt::NoClock, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump);
+            second::invalidate();
+            relook(true);
+        }
+        5 => {
+            st::set_tray_all(false);
+            let _ = std::fs::remove_file(profile::tray_rules_path());
+            profile::reload_tray_rules();
+            reset_shown();
+            off!(Opt::TrayIconPx);
+            fly_refresh();
+            second::invalidate();
+            relook(true);
+        }
+        6 => {
             preferences::reset();
-            let _ = shortcuts::reset_all();
             let _ = std::fs::remove_file(crate::barmenu::file());
             crate::reset_locked();
             off!(
@@ -76,6 +90,9 @@ pub(super) unsafe fn reset_pillar(pillar: usize) {
             refresh_buttons();
             second::invalidate();
             relook(false);
+        }
+        7 => {
+            let _ = shortcuts::reset_all();
         }
         _ => reset_everything(),
     }
@@ -94,6 +111,7 @@ pub(super) unsafe fn reset_everything() {
     crate::barmon::set_chosen("");
     let _ = std::fs::remove_file(crate::barmenu::file());
     crate::reset_locked();
+    crate::pomodoro::reset();
     second::set_enabled(true);
     second::invalidate();
     reset_shown();

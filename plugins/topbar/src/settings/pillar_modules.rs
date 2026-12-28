@@ -1,5 +1,8 @@
-//! Studio Pillar 2 — Navigation, Start Menu, Hardware Telemetry, Visual 3-State System Tray Manager
-//! (inline visual controls), and Clock & Calendar Format.
+//! Studio Tabs 2–5 — Standalone single-responsibility pages for:
+//! - Tab 2: Start & Navigation (`draw_nav`, compact 2-col grid + single-row power chips)
+//! - Tab 3: Stats & Focus (`draw_widgets`, hardware telemetry + live Pomodoro/To-Do controls)
+//! - Tab 4: Clock & Lunar (`draw_clock`, compact live preview + offline lunar date)
+//! - Tab 5: System Tray (`draw_tray`, dedicated page with status filter chips, bulk action & NO 20-item cap)
 
 use super::*;
 use winrust_common::{
@@ -9,144 +12,323 @@ use winrust_common::{
 };
 use winrust_ui::{
     TextAlign,
-    layout::FlexCol,
-    widgets::{UiCtx, draw_segmented_row, draw_switch_row, draw_tray_rule_row},
+    layout::{FlexCol, FlexRow},
+    widgets::{
+        ButtonKind, UiCtx, draw_button, draw_chip_button, draw_segmented_row,
+        draw_switch_tile, draw_tray_rule_row, row_cells,
+    },
 };
 
-pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+pub(super) fn tray_total_count() -> usize {
+    let saved = profile::tray_rules();
+    let mut extra = 0usize;
+    for (k, _) in crate::tray::snapshot_icons() {
+        if !saved.contains_key(&k) {
+            extra += 1;
+        }
+    }
+    saved.len() + extra
+}
+
+pub(super) fn draw_nav(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
+    let tile_h = m.px(44);
+    let power_ids = crate::fly::base_power_order();
 
-    // 1. Navigation & Start Menu
-    let start_power_ids = crate::fly::base_power_order();
-    let mod_heights = vec![row_h; 7 + start_power_ids.len()];
-    let mod_card = draw_card_block(
+    let card = draw_card_block(
         ctx,
         col,
         state.is_highlighted(StudioAnchor::Modules),
-        ('\u{E8A9}', t!("Навигация и меню Пуск", "Navigation & Start Menu", zh: "导航区与开始菜单"), None),
-        &mod_heights,
+        ('\u{E8A9}', t!("Пуск и навигация", "Start & Navigation", zh: "导航与开始"), None),
+        &[row_h, row_h, tile_h, tile_h, tile_h, m.ctrl_h],
         |ctx, inner| {
             let align_l = st::align_left();
             state.bind(3000, StudioAction::SetAlignLeft(false));
             state.bind(3001, StudioAction::SetAlignLeft(true));
-            draw_segmented_row(ctx, 3000, inner.next(row_h), t!("Выравнивание кнопок", "App Alignment", zh: "应用图标对齐"), "", &[t!("По центру", "Centered", zh: "居中"), t!("Слева", "Left", zh: "靠左")], usize::from(align_l));
-
-            let sl = st::start_left();
-            let sl_t = state.switch_val(3010, sl);
-            state.bind(3010, StudioAction::ToggleStartLeft);
-            draw_switch_row(ctx, 3010, inner.next(row_h), t!("Пуск в углу", "Pin Start to Corner", zh: "开始按钮固定最左侧"), "", sl, sl_t);
+            draw_segmented_row(ctx, 3000, inner.next(row_h), t!("Выравнивание", "Alignment", zh: "应用对齐"), "", &[t!("По центру", "Centered", zh: "居中"), t!("Слева", "Left", zh: "靠左")], usize::from(align_l));
 
             let logo_idx = crate::paint::StartLogoStyle::from_opt(crate::opt(Opt::StartLogo)) as usize;
             for i in 0..3u32 {
                 state.bind(3020 + i, StudioAction::SetOpt(Opt::StartLogo, i));
             }
-            draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标风格"), "", &[t!("Тема", "Theme", zh: "随主题"), "Win10", "Win11"], logo_idx.min(2));
+            draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标"), "", &[t!("Тема", "Theme", zh: "随主题"), "Win10", "Win11"], logo_idx.min(2));
 
-            let tv_on = crate::opt(Opt::NoTaskView) == 0;
-            let tv_t = state.switch_val(3031, tv_on);
-            state.bind(3031, StudioAction::ToggleOpt(Opt::NoTaskView));
-            draw_switch_row(ctx, 3031, inner.next(row_h), t!("Представление задач", "Task View", zh: "任务视图按钮"), "", tv_on, tv_t);
-
-            let rb_on = crate::opt(Opt::RecycleBin) != 0;
-            let rb_t = state.switch_val(3032, rb_on);
-            state.bind(3032, StudioAction::ToggleOpt(Opt::RecycleBin));
-            draw_switch_row(ctx, 3032, inner.next(row_h), t!("Корзина на панели", "Recycle Bin Shortcut", zh: "回收站快捷入口"), "", rb_on, rb_t);
-
-            let grid_on = crate::start_prefs::grid();
-            let grid_t = state.switch_val(3033, grid_on);
-            state.bind(3033, StudioAction::ToggleOpt(Opt::StartGrid));
-            draw_switch_row(ctx, 3033, inner.next(row_h), t!("Пуск плиткой", "Start Grid Layout", zh: "开始菜单网格布局"), "", grid_on, grid_t);
-
+            let sl = st::start_left();
+            let tv = crate::opt(Opt::NoTaskView) == 0;
+            let rb = crate::opt(Opt::RecycleBin) != 0;
+            let grid = crate::start_prefs::grid();
             let pconf = crate::power_confirm();
+
+            let r1 = row_cells(inner.next(tile_h), 2, m.gap_row);
+            let sl_t = state.switch_val(3010, sl);
+            state.bind(3010, StudioAction::ToggleStartLeft);
+            draw_switch_tile(ctx, 3010, r1[0], t!("Пуск в углу", "Pin Start Left", zh: "开始固定最左侧"), "", sl, sl_t, !state.locked);
+            let tv_t = state.switch_val(3031, tv);
+            state.bind(3031, StudioAction::ToggleOpt(Opt::NoTaskView));
+            draw_switch_tile(ctx, 3031, r1[1], t!("Представление задач", "Task View", zh: "任务视图按钮"), "", tv, tv_t, !state.locked);
+
+            let r2 = row_cells(inner.next(tile_h), 2, m.gap_row);
+            let rb_t = state.switch_val(3032, rb);
+            state.bind(3032, StudioAction::ToggleOpt(Opt::RecycleBin));
+            draw_switch_tile(ctx, 3032, r2[0], t!("Корзина", "Recycle Bin", zh: "回收站入口"), "", rb, rb_t, !state.locked);
+            let g_t = state.switch_val(3033, grid);
+            state.bind(3033, StudioAction::ToggleOpt(Opt::StartGrid));
+            draw_switch_tile(ctx, 3033, r2[1], t!("Пуск плиткой", "Start Grid Layout", zh: "开始网格布局"), "", grid, g_t, !state.locked);
+
             let pc_t = state.switch_val(3034, pconf);
             state.bind(3034, StudioAction::ToggleOpt(Opt::NoPowerConfirm));
-            draw_switch_row(ctx, 3034, inner.next(row_h), t!("Подтверждение питания", "Confirm Start Power Actions", zh: "电源操作二次确认"), t!("На самой панели опасные кнопки питания убраны", "Bare power buttons are retired from the main bar", zh: "主任务栏已移除裸露电源键防误触"), pconf, pc_t);
+            draw_switch_tile(ctx, 3034, inner.next(tile_h), t!("Подтверждать действия питания", "Confirm Power Actions", zh: "电源操作二次确认"), "", pconf, pc_t, !state.locked);
 
+            // Single-row multi-select chip bar replacing 5-6 vertical power rows
+            let pr = inner.next(m.ctrl_h);
+            let (lbl_r, chips_r) = pr.split_left(m.px(136), m.px(8));
+            ctx.cv.text(t!("Кнопки в «Пуске»", "Start Power Items", zh: "开始菜单电源项"), lbl_r, m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
             let mask = crate::opt(Opt::HideStartPower);
-            for (idx, &pid) in start_power_ids.iter().enumerate() {
+            let count = power_ids.len().max(1);
+            let chip_cells = row_cells(chips_r, count, m.px(6));
+            for (idx, (&pid, &cr)) in power_ids.iter().zip(chip_cells.iter()).enumerate() {
                 let id = 3040 + idx as u32;
                 let (_, lbl) = crate::fly::power_face(pid);
                 let on = crate::start_power_shown(mask, pid);
-                let tv = state.switch_val(id, on);
                 state.bind(id, StudioAction::ToggleStartPowerBit(pid));
-                draw_switch_row(ctx, id, inner.next(row_h), lbl, "", on, tv);
+                draw_chip_button(ctx, id, cr, lbl, on, !state.locked);
             }
         },
     );
-    state.note_anchor(StudioAnchor::Modules, mod_card.top);
+    state.note_anchor(StudioAnchor::Modules, card.top);
+}
 
-    // 2. Hardware Telemetry Pills
-    let tel_card = draw_card_block(
+pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    let m = ctx.tok.metrics;
+    let row_h = m.row_min_h;
+    let tile_h = m.px(44);
+
+    let pomo = crate::pomodoro::snapshot();
+    let now = unsafe { crate::display_now() };
+    let today = (now.wYear as i32, now.wMonth as i32, now.wDay as i32);
+    let todos = crate::todo::list_for(today, false);
+    let todo_done = todos.iter().filter(|t| t.done).count();
+
+    let focus_card = draw_card_block(
         ctx,
         col,
         state.is_highlighted(StudioAnchor::Telemetry),
-        ('\u{E9D9}', t!("Мониторинг оборудования", "Hardware Telemetry Pills", zh: "硬件遥测胶囊"), None),
-        &[row_h, row_h, row_h, row_h, row_h],
+        ('\u{E823}', t!("Фокус и задачи", "Focus & Tasks", zh: "效率胶囊与待办"), None),
+        &[row_h, m.ctrl_h],
+        |ctx, inner| {
+            let mode_lbl = match pomo.mode {
+                crate::pomodoro::PomoMode::Focus => t!("Фокус", "Focus", zh: "专注"),
+                crate::pomodoro::PomoMode::Break => t!("Перерыв", "Break", zh: "休息"),
+            };
+            let summary = tf!(
+                "Помодоро: {} · {} (сегодня: {}) · Задач: {}/{}",
+                "Pomodoro: {} {} (today {}) · Tasks {}/{}",
+                zh: "番茄钟：{} {}（今日 {}）· 待办 {}/{}",
+                mode_lbl,
+                pomo.mmss(),
+                pomo.completed_today,
+                todo_done,
+                todos.len()
+            );
+            ctx.cv.text(&summary, inner.next(row_h).inset(m.px(10), 0), m.font_body, 600, ctx.tok.ink_primary, TextAlign::Left, false);
+
+            let btns = row_cells(inner.next(m.ctrl_h), 3, m.px(8));
+            state.bind(3150, StudioAction::TogglePomodoro);
+            state.bind(3151, StudioAction::ResetPomodoro);
+            state.bind(3152, StudioAction::OpenCalendarFlyout);
+            let run_lbl = if pomo.running {
+                t!("Пауза", "Pause Timer", zh: "暂停番茄钟")
+            } else {
+                t!("Старт", "Start Timer", zh: "开始番茄钟")
+            };
+            draw_button(ctx, 3150, btns[0], run_lbl, if pomo.running { ButtonKind::Secondary } else { ButtonKind::Primary }, true);
+            draw_button(ctx, 3151, btns[1], t!("Сброс", "Reset Timer", zh: "重置计时"), ButtonKind::Secondary, true);
+            draw_button(ctx, 3152, btns[2], t!("Календарь и задачи", "Open Calendar", zh: "打开日历待办"), ButtonKind::Subtle, true);
+        },
+    );
+    state.note_anchor(StudioAnchor::Telemetry, focus_card.top);
+
+    draw_card_block(
+        ctx,
+        col,
+        false,
+        ('\u{E9D9}', t!("Мониторинг оборудования", "Hardware Telemetry", zh: "硬件监控胶囊"), None),
+        &[row_h, row_h, tile_h],
         |ctx, inner| {
             let cpu_mode = crate::opt(Opt::CpuWidget).min(2) as usize;
             for i in 0..3u32 {
                 state.bind(3100 + i, StudioAction::SetOpt(Opt::CpuWidget, i));
             }
-            draw_segmented_row(ctx, 3100, inner.next(row_h), "CPU", t!("Фиксированная ширина без дрожания", "Tabular width — zero tray jitter", zh: "等宽预留槽位，消除右侧托盘跳动"), &[t!("Выкл.", "Off", zh: "关闭"), "%", t!("График", "Graph", zh: "波形")], cpu_mode);
-
-            let mem = crate::opt(Opt::MemWidget) != 0;
-            let mem_t = state.switch_val(3110, mem);
-            state.bind(3110, StudioAction::ToggleOpt(Opt::MemWidget));
-            draw_switch_row(ctx, 3110, inner.next(row_h), "RAM", "", mem, mem_t);
-
-            let gpu = crate::opt(Opt::GpuWidget) != 0;
-            let gpu_t = state.switch_val(3111, gpu);
-            state.bind(3111, StudioAction::ToggleOpt(Opt::GpuWidget));
-            draw_switch_row(ctx, 3111, inner.next(row_h), "GPU", "", gpu, gpu_t);
+            draw_segmented_row(ctx, 3100, inner.next(row_h), "CPU", "", &[t!("Выкл.", "Off", zh: "关闭"), "%", t!("График", "Graph", zh: "波形")], cpu_mode);
 
             let net = crate::opt(Opt::NetWidget).min(3) as usize;
             for i in 0..4u32 {
                 state.bind(3120 + i, StudioAction::SetOpt(Opt::NetWidget, i));
             }
-            draw_segmented_row(ctx, 3120, inner.next(row_h), t!("Скорость сети", "Network Speed", zh: "网络速率"), "", &[t!("Выкл.", "Off", zh: "关"), "Auto", "MB/s", "Mb/s"], net);
+            draw_segmented_row(ctx, 3120, inner.next(row_h), t!("Сеть", "Network", zh: "网络速率"), "", &[t!("Выкл.", "Off", zh: "关闭"), "Auto", "MB/s", "Mb/s"], net);
+
+            let cells = row_cells(inner.next(tile_h), 3, m.gap_row);
+            let mem = crate::opt(Opt::MemWidget) != 0;
+            let mem_t = state.switch_val(3110, mem);
+            state.bind(3110, StudioAction::ToggleOpt(Opt::MemWidget));
+            draw_switch_tile(ctx, 3110, cells[0], "RAM", "", mem, mem_t, !state.locked);
+
+            let gpu = crate::opt(Opt::GpuWidget) != 0;
+            let gpu_t = state.switch_val(3111, gpu);
+            state.bind(3111, StudioAction::ToggleOpt(Opt::GpuWidget));
+            draw_switch_tile(ctx, 3111, cells[1], "GPU", "", gpu, gpu_t, !state.locked);
 
             let cmp = crate::opt(Opt::CompactStats) != 0;
             let cmp_t = state.switch_val(3130, cmp);
             state.bind(3130, StudioAction::ToggleOpt(Opt::CompactStats));
-            draw_switch_row(ctx, 3130, inner.next(row_h), t!("Компактный стек (2 строки)", "Compact 2-Line Stack", zh: "双行紧凑堆叠 (CPU+RAM)"), "", cmp, cmp_t);
+            draw_switch_tile(ctx, 3130, cells[2], t!("2 строки", "Compact 2-Line", zh: "双行堆叠"), "", cmp, cmp_t, !state.locked);
         },
     );
-    state.note_anchor(StudioAnchor::Telemetry, tel_card.top);
+}
 
-    // 3. Visual 3-State System Tray Manager
-    let tray_entries = collect_tray_entries();
-    let max_rows = tray_entries.len().min(20);
-    let mut tray_heights = vec![row_h];
-    if max_rows == 0 {
-        tray_heights.push(m.px(36));
+pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    let m = ctx.tok.metrics;
+    let row_h = m.row_min_h;
+    let tile_h = m.px(44);
+    let cf = clock_format::current();
+    let now = unsafe { crate::display_now() };
+    let lunar_badge = crate::lunar::from_solar(now.wYear as i32, now.wMonth as i32, now.wDay as i32)
+        .map(|ld| match ld.solar_term.or(ld.festival) {
+            Some(tag) => format!("{}{} · {tag}", ld.month_short, ld.day_name),
+            None => format!("{}{}", ld.month_short, ld.day_name),
+        });
+
+    let card = draw_card_block(
+        ctx,
+        col,
+        state.is_highlighted(StudioAnchor::ClockFormat),
+        (
+            '\u{E823}',
+            t!("Часы и календарь", "Clock & Lunar", zh: "时钟与农历"),
+            lunar_badge.as_deref().map(|s| (s, ctx.tok.accent)),
+        ),
+        &[row_h, row_h, tile_h, tile_h, tile_h, tile_h],
+        |ctx, inner| {
+            let h_idx = match cf.hour { 12 => 1, 24 => 2, _ => 0 };
+            state.bind(3410, StudioAction::SetClockHour(0));
+            state.bind(3411, StudioAction::SetClockHour(12));
+            state.bind(3412, StudioAction::SetClockHour(24));
+            draw_segmented_row(ctx, 3410, inner.next(row_h), t!("Время", "Time", zh: "时间制式"), "", &[t!("Сист.", "Sys", zh: "系统"), "12 h", "24 h"], h_idx);
+
+            for i in 0..4u8 {
+                state.bind(3420 + i as u32, StudioAction::SetClockDate(i));
+            }
+            draw_segmented_row(ctx, 3420, inner.next(row_h), t!("Дата", "Date", zh: "日期格式"), "", &[t!("Сист.", "Sys", zh: "系统"), "Y-M-D", "D/M/Y", "ROC"], cf.date.min(3) as usize);
+
+            let show_clk = crate::opt(Opt::NoClock) == 0;
+            let cal_clk = crate::opt(Opt::CalClock) != 0;
+            let cal_no_notif = crate::opt(Opt::CalNoNotifs) != 0;
+
+            let pairs: [[(u32, &str, bool, StudioAction); 2]; 4] = [
+                [
+                    (3400, t!("Показывать часы", "Show Clock", zh: "显示时钟"), show_clk, StudioAction::ToggleOpt(Opt::NoClock)),
+                    (3430, t!("Секунды", "Seconds", zh: "显示秒数"), cf.seconds, StudioAction::ToggleClockSeconds),
+                ],
+                [
+                    (3431, t!("День недели", "Weekday", zh: "显示星期"), cf.weekday, StudioAction::ToggleClockWeekday),
+                    (3432, t!("Сначала дата", "Date First", zh: "日期在前"), cf.date_first, StudioAction::ToggleClockDateFirst),
+                ],
+                [
+                    (3433, t!("В одну строку", "Single Line", zh: "单行显示"), cf.inline, StudioAction::ToggleClockInline),
+                    (3434, t!("Часы в календаре", "Big Clock in Calendar", zh: "日历显示大时钟"), cal_clk, StudioAction::ToggleOpt(Opt::CalClock)),
+                ],
+                [
+                    (3435, t!("Скрыть уведомления", "Hide Notifications", zh: "隐藏日历通知"), cal_no_notif, StudioAction::ToggleOpt(Opt::CalNoNotifs)),
+                    (3436, t!("Открывать по клику", "Jump to Calendar", zh: "点击日期直达"), crate::opt(Opt::CalJump) != 0, StudioAction::ToggleOpt(Opt::CalJump)),
+                ],
+            ];
+            for pair in pairs {
+                let cells = row_cells(inner.next(tile_h), 2, m.gap_row);
+                for (j, (id, lbl, on, act)) in pair.into_iter().enumerate() {
+                    let tv = state.switch_val(id, on);
+                    state.bind(id, act);
+                    draw_switch_tile(ctx, id, cells[j], lbl, "", on, tv, !state.locked);
+                }
+            }
+        },
+    );
+    state.note_anchor(StudioAnchor::ClockFormat, card.top);
+}
+
+pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    let m = ctx.tok.metrics;
+    let row_h = m.row_min_h;
+    let tile_h = m.px(44);
+    let all_entries = collect_tray_entries();
+    let count_all = all_entries.len();
+    let count_bar = all_entries.iter().filter(|e| e.2 == TrayRule::Bar).count();
+    let count_ov = all_entries.iter().filter(|e| e.2 == TrayRule::Overflow).count();
+    let count_hid = all_entries.iter().filter(|e| e.2 == TrayRule::Hidden).count();
+
+    let filtered: Vec<_> = all_entries
+        .into_iter()
+        .filter(|(_, _, rule)| match state.tray_filter {
+            1 => *rule == TrayRule::Bar,
+            2 => *rule == TrayRule::Overflow,
+            3 => *rule == TrayRule::Hidden,
+            _ => true,
+        })
+        .collect();
+
+    let mut heights = vec![tile_h, m.ctrl_h];
+    if filtered.is_empty() {
+        heights.push(m.px(48));
     } else {
-        tray_heights.extend(std::iter::repeat_n(row_h, max_rows));
+        heights.extend(std::iter::repeat_n(row_h, filtered.len()));
     }
-    let tray_card = draw_card_block(
+
+    let badge_txt = count_all.to_string();
+    let card = draw_card_block(
         ctx,
         col,
         state.is_highlighted(StudioAnchor::TrayManager),
-        ('\u{E712}', t!("Визуальный менеджер трея", "Visual 3-State Tray Manager", zh: "可视化三态系统托盘管理"), None),
-        &tray_heights,
+        ('\u{E712}', t!("Значки трея", "System Tray", zh: "系统托盘"), Some((badge_txt.as_str(), ctx.tok.accent))),
+        &heights,
         |ctx, inner| {
             let all_on = st::tray_all();
             let all_t = state.switch_val(3200, all_on);
             state.bind(3200, StudioAction::ToggleTrayAll);
-            draw_switch_row(
+            draw_switch_tile(
                 ctx,
                 3200,
-                inner.next(row_h),
-                t!("Показывать все значки", "Always Show All Icons", zh: "默认展开全部托盘图标"),
-                t!("Явные правила «В меню» и «Скрыть» ниже имеют приоритет", "Per-app Drawer / Hide rules below still take priority", zh: "下方单独设为「抽屉」或「隐藏」的应用依然生效"),
+                inner.next(tile_h),
+                t!("Показывать все значки", "Always Show All Icons", zh: "默认展开全部图标"),
+                t!("Правила ниже имеют приоритет", "Per-app rules below take priority", zh: "下方单独规则依然优先"),
                 all_on,
                 all_t,
+                !state.locked,
             );
 
-            if max_rows == 0 {
+            // Filter chip row + bulk collapse action
+            let fr = inner.next(m.ctrl_h);
+            let mut row = FlexRow::new(fr, m.px(6));
+            let bulk_r = row.take_right(m.px(116));
+            state.bind(3209, StudioAction::CollapseAllTrayToOverflow);
+            draw_button(ctx, 3209, bulk_r, t!("Всё в меню", "Move All to Drawer", zh: "全部移入抽屉"), ButtonKind::Subtle, !state.locked && count_bar > 0);
+
+            let labels = [
+                format!("{} {count_all}", t!("Все", "All", zh: "全部")),
+                format!("{} {count_bar}", t!("Панель", "Bar", zh: "主栏")),
+                format!("{} {count_ov}", t!("Меню", "Drawer", zh: "抽屉")),
+                format!("{} {count_hid}", t!("Скрыт.", "Hidden", zh: "隐藏")),
+            ];
+            let chip_cells = row_cells(row.remaining(), 4, m.px(6));
+            for (i, (lbl, &cr)) in labels.iter().zip(chip_cells.iter()).enumerate() {
+                let id = 3201 + i as u32;
+                state.bind(id, StudioAction::SetTrayFilter(i as u8));
+                draw_chip_button(ctx, id, cr, lbl, state.tray_filter as usize == i, true);
+            }
+
+            if filtered.is_empty() {
                 ctx.cv.text(
-                    t!("Нет зарегистрированных значков трея", "No active or saved tray icons yet", zh: "当前暂无活跃托盘图标或已保存规则"),
-                    inner.next(m.px(36)).inset(m.px(12), 0),
+                    t!("Нет значков в этой категории", "No tray icons match this filter", zh: "当前筛选下暂无托盘图标"),
+                    inner.next(m.px(48)).inset(m.px(12), 0),
                     m.font_caption,
                     500,
                     ctx.tok.ink_secondary,
@@ -159,8 +341,8 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                     t!("Меню", "Drawer", zh: "抽屉"),
                     t!("Скрыть", "Hide", zh: "隐藏"),
                 ];
-                for (i, (key, title, rule)) in tray_entries.into_iter().take(max_rows).enumerate() {
-                    let base = 3210 + (i as u32) * 3;
+                for (i, (key, title, rule)) in filtered.into_iter().enumerate() {
+                    let base = 3300 + (i as u32) * 3;
                     state.bind(base, StudioAction::SetTrayRule(key.clone(), TrayRule::Bar));
                     state.bind(base + 1, StudioAction::SetTrayRule(key.clone(), TrayRule::Overflow));
                     state.bind(base + 2, StudioAction::SetTrayRule(key.clone(), TrayRule::Hidden));
@@ -169,51 +351,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             }
         },
     );
-    state.note_anchor(StudioAnchor::TrayManager, tray_card.top);
-
-    // 4. Clock & Calendar Format
-    let cf = clock_format::current();
-    let clk_card = draw_card_block(
-        ctx,
-        col,
-        state.is_highlighted(StudioAnchor::ClockFormat),
-        ('\u{E823}', t!("Часы и календарь", "Clock & Calendar Format", zh: "时钟与日历格式"), None),
-        &[row_h, row_h, row_h, row_h, row_h, row_h, row_h],
-        |ctx, inner| {
-            let show_clk = crate::opt(Opt::NoClock) == 0;
-            let sc_t = state.switch_val(3400, show_clk);
-            state.bind(3400, StudioAction::ToggleOpt(Opt::NoClock));
-            draw_switch_row(ctx, 3400, inner.next(row_h), t!("Показывать часы", "Show Clock on Bar", zh: "在任务栏显示时钟"), "", show_clk, sc_t);
-
-            let h_idx = match cf.hour { 12 => 1, 24 => 2, _ => 0 };
-            state.bind(3410, StudioAction::SetClockHour(0));
-            state.bind(3411, StudioAction::SetClockHour(12));
-            state.bind(3412, StudioAction::SetClockHour(24));
-            draw_segmented_row(ctx, 3410, inner.next(row_h), t!("Формат времени", "Time Format", zh: "时间制式"), "", &[t!("Сист.", "Sys", zh: "系统"), "12 h", "24 h"], h_idx);
-
-            for i in 0..4u8 {
-                state.bind(3420 + i as u32, StudioAction::SetClockDate(i));
-            }
-            draw_segmented_row(ctx, 3420, inner.next(row_h), t!("Формат даты", "Date Format", zh: "日期格式"), "", &[t!("Сист.", "Sys", zh: "系统"), "Y-M-D", "D/M/Y", "ROC"], cf.date.min(3) as usize);
-
-            let sec_t = state.switch_val(3430, cf.seconds);
-            state.bind(3430, StudioAction::ToggleClockSeconds);
-            draw_switch_row(ctx, 3430, inner.next(row_h), t!("Секунды", "Show Seconds", zh: "显示秒数"), "", cf.seconds, sec_t);
-
-            let wd_t = state.switch_val(3431, cf.weekday);
-            state.bind(3431, StudioAction::ToggleClockWeekday);
-            draw_switch_row(ctx, 3431, inner.next(row_h), t!("День недели", "Show Weekday", zh: "显示星期"), "", cf.weekday, wd_t);
-
-            let df_t = state.switch_val(3432, cf.date_first);
-            state.bind(3432, StudioAction::ToggleClockDateFirst);
-            draw_switch_row(ctx, 3432, inner.next(row_h), t!("Сначала дата", "Date First", zh: "日期排在时间之前"), "", cf.date_first, df_t);
-
-            let inl_t = state.switch_val(3433, cf.inline);
-            state.bind(3433, StudioAction::ToggleClockInline);
-            draw_switch_row(ctx, 3433, inner.next(row_h), t!("В одну строку", "Single Line", zh: "日期与时间单行显示"), "", cf.inline, inl_t);
-        },
-    );
-    state.note_anchor(StudioAnchor::ClockFormat, clk_card.top);
+    state.note_anchor(StudioAnchor::TrayManager, card.top);
 }
 
 fn collect_tray_entries() -> Vec<(String, String, TrayRule)> {

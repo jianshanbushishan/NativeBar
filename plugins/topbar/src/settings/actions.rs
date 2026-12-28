@@ -21,7 +21,12 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
     !matches!(
         act,
         StudioAction::SelectPillar(_)
+            | StudioAction::SelectSubTab(_)
             | StudioAction::JumpAnchor(_)
+            | StudioAction::TogglePreviewCollapse
+            | StudioAction::ToggleShareDrawer
+            | StudioAction::SetTrayFilter(_)
+            | StudioAction::SetShortcutGroup(_)
             | StudioAction::FocusSearch
             | StudioAction::ClearSearch
             | StudioAction::DismissStatus
@@ -29,6 +34,9 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::CopyShareCode
             | StudioAction::PauseAndRestore
             | StudioAction::SetLang(_)
+            | StudioAction::TogglePomodoro
+            | StudioAction::ResetPomodoro
+            | StudioAction::OpenCalendarFlyout
     )
 }
 
@@ -69,21 +77,49 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
     match act {
         StudioAction::SelectPillar(idx) => {
             let mut s = studio.borrow_mut();
-            s.active_pillar = idx.min(4);
+            s.active_pillar = idx.min(TAB_COUNT - 1);
             s.anchor_highlight = None;
             s.search_query.clear();
             s.search_focused = false;
             s.scroll.offset = 0;
             s.recording_action = None;
         }
+        StudioAction::SelectSubTab(sub) => {
+            let mut s = studio.borrow_mut();
+            let p = s.active_pillar.min(TAB_COUNT - 1);
+            s.sub_tabs[p] = sub;
+            s.scroll.offset = 0;
+            s.anchor_highlight = None;
+        }
         StudioAction::JumpAnchor(anchor) => {
             let mut s = studio.borrow_mut();
-            s.active_pillar = anchor.pillar_index();
+            let p = anchor.pillar_index().min(TAB_COUNT - 1);
+            s.active_pillar = p;
+            s.sub_tabs[p] = anchor.sub_tab_index();
             s.anchor_highlight = Some(anchor);
             s.pending_scroll_anchor = Some(anchor);
             s.search_query.clear();
             s.search_focused = false;
             s.recording_action = None;
+        }
+        StudioAction::TogglePreviewCollapse => {
+            let mut s = studio.borrow_mut();
+            s.preview_collapsed = !s.preview_collapsed;
+        }
+        StudioAction::ToggleShareDrawer => {
+            let mut s = studio.borrow_mut();
+            s.share_drawer_open = !s.share_drawer_open;
+        }
+        StudioAction::UndoLast => {
+            let prev = studio.borrow_mut().undo_stack.pop();
+            if let Some(snap) = prev {
+                let _ = snap.apply_shared();
+                apply_bar_opts(&snap.bar_opts);
+                apply_window_frame(h);
+                second::invalidate();
+                relook(true);
+                studio.borrow_mut().set_status(t!("Отменено", "Undid last change", zh: "已撤销上一步更改"), true);
+            }
         }
         StudioAction::FocusSearch => studio.borrow_mut().search_focused = true,
         StudioAction::ClearSearch => {
@@ -93,6 +129,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
         StudioAction::ApplyPreset(preset) => {
+            studio.borrow_mut().push_undo();
             let snap = ProfileSnapshot::for_preset(preset);
             let _ = snap.apply_shared();
             apply_bar_opts(&snap.bar_opts);
@@ -114,6 +151,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             if let Some(path) = pick_file(h, false, "WinRust Profile (*.wrprofile;*.wrbar)\0*.wrprofile;*.wrbar\0All (*.*)\0*.*\0", "wrprofile", "") {
                 match ProfileSnapshot::read_from_path(std::path::Path::new(&path)) {
                     Ok(snap) => {
+                        studio.borrow_mut().push_undo();
                         let _ = snap.apply_shared();
                         apply_bar_opts(&snap.bar_opts);
                         apply_window_frame(h);
@@ -139,6 +177,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let text = crate::shared::get_clip_text_capped(h, 64 * 1024).unwrap_or_default();
             match ProfileSnapshot::from_share_code(&text) {
                 Ok(snap) => {
+                    studio.borrow_mut().push_undo();
                     let _ = snap.apply_shared();
                     apply_bar_opts(&snap.bar_opts);
                     apply_window_frame(h);
@@ -191,6 +230,12 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let mut cfg = autodark::config();
             cfg.dark_mins = ((cfg.dark_mins as i32 + delta as i32).rem_euclid(1440)) as u16;
             let _ = autodark::save_config(&cfg);
+            relook(false);
+        }
+        StudioAction::ToggleAutoDarkOverride => {
+            let is_day = autodark::toggle_quick_tile();
+            crate::autodark_rt::sync_windows_global_theme(is_day);
+            apply_window_frame(h);
             relook(false);
         }
         StudioAction::ToggleSyncGlobalApps => {
@@ -253,8 +298,17 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
         }
         StudioAction::ResetColors => {
+            studio.borrow_mut().push_undo();
             st::reset_custom();
             relook(false);
+        }
+        StudioAction::FixColorContrast => {
+            studio.borrow_mut().push_undo();
+            let p = st::pal();
+            let fixed = winrust_ui::ensure_contrast(p.accent, p.bg, 4.6);
+            st::set_custom_color(4, Some(fixed));
+            relook(false);
+            studio.borrow_mut().set_status(t!("Контраст акцента исправлен (AA)", "Accent contrast adjusted to AA", zh: "已自动修正强调色至 AA 达标"), true);
         }
         StudioAction::SetSide(side) => {
             st::set_side(side);
@@ -309,6 +363,33 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             second::invalidate();
             relook(true);
         }
+        StudioAction::SetTrayFilter(f) => studio.borrow_mut().tray_filter = f,
+        StudioAction::CollapseAllTrayToOverflow => {
+            studio.borrow_mut().push_undo();
+            let keys: Vec<String> = crate::tray::snapshot_icons().into_iter().map(|(k, _)| k).collect();
+            let saved_keys: Vec<String> = profile::tray_rules().into_iter().filter(|(_, r)| *r == profile::TrayRule::Bar).map(|(k, _)| k).collect();
+            for k in keys.into_iter().chain(saved_keys) {
+                let _ = profile::set_tray_rule(&k, Some(profile::TrayRule::Overflow));
+            }
+            fly_refresh();
+            second::invalidate();
+            relook(true);
+            studio.borrow_mut().set_status(t!("Все значки перенесены в меню", "Moved all tray icons to drawer", zh: "已将全部托盘图标移入抽屉"), true);
+        }
+        StudioAction::TogglePomodoro => {
+            crate::pomodoro::toggle_run();
+            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        }
+        StudioAction::ResetPomodoro => {
+            crate::pomodoro::reset();
+            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        }
+        StudioAction::OpenCalendarFlyout => {
+            let bar = BAR.load(Relaxed) as HWND;
+            if !bar.is_null() {
+                fly::toggle(fly::Kind::Cal);
+            }
+        }
         StudioAction::ToggleStartPowerBit(pid) => {
             let next = crate::toggle_power_bit(crate::opt(Opt::HideStartPower), pid);
             crate::set_opt(Opt::HideStartPower, next);
@@ -349,6 +430,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let cur = preferences::get(name, u32::from(default)) != 0;
             preferences::put(name, u32::from(!cur));
         }
+        StudioAction::SetShortcutGroup(g) => studio.borrow_mut().shortcut_group = g,
         StudioAction::RecordShortcut(act) => {
             let mut s = studio.borrow_mut();
             s.recording_action = if s.recording_action == Some(act) { None } else { Some(act) };
@@ -356,6 +438,33 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::ResetShortcut(act) => {
             let _ = shortcuts::set(act, act.default());
             studio.borrow_mut().recording_action = None;
+        }
+        StudioAction::ResetAllShortcuts => {
+            studio.borrow_mut().push_undo();
+            let _ = shortcuts::reset_all();
+            studio.borrow_mut().recording_action = None;
+            studio.borrow_mut().set_status(t!("Клавиши сброшены", "All shortcuts reset to defaults", zh: "全部快捷键已恢复默认"), true);
+        }
+        StudioAction::ResolveShortcutConflict(target, other, swap) => {
+            let prev_opt = {
+                let mut s = studio.borrow_mut();
+                s.push_undo();
+                s.last_overwritten_shortcut.take()
+            };
+            let new_other = if swap {
+                prev_opt
+                    .filter(|(a, _)| *a == target)
+                    .map(|(_, sc)| sc)
+                    .unwrap_or_else(|| target.default())
+            } else {
+                shortcuts::NONE
+            };
+            let _ = shortcuts::set(other, new_other);
+            studio.borrow_mut().set_status(
+                if swap { t!("Клавиши поменяны местами", "Shortcuts swapped", zh: "已互换冲突快捷键") }
+                else { t!("Конфликт устранён", "Conflict resolved", zh: "已替换原快捷键绑定") },
+                true,
+            );
         }
         StudioAction::ToggleBarMenuItem(item) => {
             let mut entries = crate::barmenu::order();
@@ -382,6 +491,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             st::broadcast();
             InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
         }
+        StudioAction::SetResetTarget(t) => studio.borrow_mut().reset_target = t.min(7),
         StudioAction::PauseAndRestore => {
             let armed = {
                 let mut s = studio.borrow_mut();
@@ -417,6 +527,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 }
             };
             if armed {
+                studio.borrow_mut().push_undo();
                 reset::reset_pillar(p);
                 apply_window_frame(h);
                 studio.borrow_mut().set_status(t!("Раздел сброшен", "Pillar reset to defaults", zh: "当前分类已恢复默认"), true);
@@ -434,6 +545,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 }
             };
             if armed {
+                studio.borrow_mut().push_undo();
                 reset::reset_everything();
                 apply_window_frame(h);
                 studio.borrow_mut().set_status(t!("Все настройки сброшены", "All settings reset to defaults", zh: "全部设置已恢复出厂默认"), true);

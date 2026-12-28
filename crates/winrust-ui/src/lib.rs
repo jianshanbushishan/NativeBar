@@ -5,6 +5,7 @@
 //! layout engine, analytic spring bank, keyboard/screen-reader focus tree, and headless WCAG audit suite.
 
 pub mod canvas;
+pub mod compact;
 pub mod focus;
 pub mod headless;
 pub mod layout;

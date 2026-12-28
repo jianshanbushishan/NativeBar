@@ -37,7 +37,9 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let existing = STUDIO.with_borrow(|s| s.hwnd);
     if !existing.is_null() && IsWindow(existing) != 0 {
         STUDIO.with_borrow_mut(|s| {
-            s.active_pillar = anchor.pillar_index();
+            let p = anchor.pillar_index().min(TAB_COUNT - 1);
+            s.active_pillar = p;
+            s.sub_tabs[p] = anchor.sub_tab_index();
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.pending_scroll_anchor = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.search_query.clear();
@@ -98,10 +100,14 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     }
 
     STUDIO.with_borrow_mut(|s| {
+        let p = anchor.pillar_index().min(TAB_COUNT - 1);
+        let mut sub_tabs = [0; TAB_COUNT];
+        sub_tabs[p] = anchor.sub_tab_index();
         *s = StudioState {
             hwnd: h,
             dpi_scale,
-            active_pillar: anchor.pillar_index(),
+            active_pillar: p,
+            sub_tabs,
             anchor_highlight: (anchor != StudioAnchor::Overview).then_some(anchor),
             pending_scroll_anchor: (anchor != StudioAnchor::Overview).then_some(anchor),
             locked: bar_settings_locked(),
@@ -335,11 +341,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 return 0;
             }
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
-            if ctrl && vk == b'F' as u32 {
+            if ctrl && (vk == b'F' as u32 || vk == b'K' as u32) {
                 STUDIO.with_borrow_mut(|s| {
                     s.search_focused = true;
                     s.focus.set_focus(Some(1), true);
                 });
+                InvalidateRect(h, null(), 0);
+                return 0;
+            }
+            if ctrl && vk == b'Z' as u32 && !STUDIO.with_borrow(|s| s.search_focused) {
+                STUDIO.with(|studio| actions::dispatch_action(studio, h, 32, StudioAction::UndoLast));
                 InvalidateRect(h, null(), 0);
                 return 0;
             }
@@ -466,11 +477,13 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
         InvalidateRect(h, null(), 0);
         return;
     }
+    let prev = shortcuts::snapshot()[act as usize];
     let _ = shortcuts::set(act, next);
     let table = shortcuts::snapshot();
     let conflict = shortcuts::conflict_for(act, next, &table, false);
     STUDIO.with_borrow_mut(|s| {
         s.recording_action = None;
+        s.last_overwritten_shortcut = Some((act, prev));
         if let Some(other) = conflict {
             s.set_status(tf!("Конфликт с «{}»", "Conflicts with {}", zh: "警告：与「{}」冲突", other.label()), false);
         } else {

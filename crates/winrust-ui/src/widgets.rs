@@ -11,6 +11,11 @@ use crate::focus::{FocusTree, UiRole};
 use crate::layout::{FlexRow, RectI, ScrollViewport, grid_cells};
 use crate::tokens::Tokens;
 
+pub use crate::compact::{
+    draw_chip_button, draw_edge_picker, draw_hotkey_recorder_row_ex, draw_preset_card_ex,
+    draw_sidebar_tab_badge, draw_studio_live_stage, draw_subtab_bar, draw_switch_tile, row_cells,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,

@@ -69,10 +69,15 @@ pub(crate) unsafe fn is_immersive_color_set(lp: LPARAM) -> bool {
     String::from_utf16_lossy(slice).eq_ignore_ascii_case("ImmersiveColorSet")
 }
 
+/// Returns whether `sync_windows_global_theme` should write Windows theme registry keys.
+fn should_sync_windows_theme(sync_enabled: bool) -> bool {
+    sync_enabled
+}
+
 /// Synchronizes Windows `AppsUseLightTheme` and `SystemUsesLightTheme` when `sync_global_apps` is on,
 /// marking the write so incoming `WM_SETTINGCHANGE("ImmersiveColorSet")` echoes are suppressed.
 pub(crate) fn sync_windows_global_theme(light: bool) {
-    if !autodark::config().sync_global_apps {
+    if !should_sync_windows_theme(autodark::config().sync_global_apps) {
         return;
     }
     let want = u32::from(light);
@@ -183,8 +188,12 @@ mod tests {
 
     #[test]
     fn sync_windows_global_theme_is_a_noop_when_disabled() {
-        assert!(!autodark::config().sync_global_apps);
-        sync_windows_global_theme(true);
-        sync_windows_global_theme(false);
+        assert!(!should_sync_windows_theme(false));
+        assert!(should_sync_windows_theme(true));
+        // Only invoke the live-registry path when the current host config has sync disabled.
+        if !autodark::config().sync_global_apps {
+            sync_windows_global_theme(true);
+            sync_windows_global_theme(false);
+        }
     }
 }
