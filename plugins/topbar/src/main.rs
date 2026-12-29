@@ -25,6 +25,7 @@ use winrust_common::style::{Style, card, icon_ink, on_accent, pal, rgb, style, u
 mod app_icon; // the app-icon size rule, pure so it can be tested on any host
 mod autodark_rt; // 3-mode AutoDark runtime scheduler & sandbox trial lease
 mod icon_contrast;
+mod icon_service;
 mod system_theme;
 mod widgets; // built-in CPU/RAM/GPU/network pills on the bar
 mod fly;

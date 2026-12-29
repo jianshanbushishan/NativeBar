@@ -4,7 +4,7 @@
 use super::*;
 use winrust_common::{
     ipc::StudioAnchor,
-    style::{self as st, AutoHide, BAR_SIZES, Side},
+    style::{AutoHide, BAR_SIZES, Side},
 };
 use winrust_ui::{
     TextAlign,
@@ -25,9 +25,9 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
     let row_h = m.row_min_h;
     let tile_h = m.px(48);
     let top_h = m.px(108);
-    let hide_mode = st::autohide_mode();
-    let hide_on = st::autohide();
-    let is_vert = crate::vert();
+    let hide_mode = state.view().hide;
+    let hide_on = hide_mode != AutoHide::Off;
+    let is_vert = state.view().vertical();
 
     let mut heights = vec![top_h, row_h];
     if hide_on {
@@ -48,7 +48,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         |ctx, inner| {
             let top_r = inner.next(top_h);
             let (edge_r, right_r) = top_r.split_left(m.px(208), m.px(14));
-            let s_idx = match st::side() {
+            let s_idx = match state.view().side {
                 Side::Bottom => 0,
                 Side::Top => 1,
                 Side::Left => 2,
@@ -69,9 +69,9 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             );
 
             let mut rc = FlexCol::new(right_r, m.gap_row);
-            let is_bottom = st::side() == Side::Bottom;
-            let is_dock_style = style() == Style::Dock;
-            let fl = is_bottom && (is_dock_style || st::floating() || crate::opt(Opt::FloatDock) != 0);
+            let is_bottom = state.view().side == Side::Bottom;
+            let is_dock_style = ctx.tok.style == Style::Dock;
+            let fl = is_bottom && (is_dock_style || state.view().floating || state.view().opt(Opt::FloatDock) != 0);
             let fl_sub = if !is_bottom {
                 t!("Только у нижнего края", "Bottom edge only", zh: "仅在底部停靠时生效")
             } else if is_dock_style {
@@ -92,7 +92,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 !state.locked && is_bottom && !is_dock_style,
             );
 
-            let fit = crate::opt(Opt::FitContent) != 0;
+            let fit = state.view().opt(Opt::FitContent) != 0;
             let fit_t = state.switch_val(2011, fit);
             state.bind(2011, StudioAction::ToggleOpt(Opt::FitContent));
             draw_switch_tile(
@@ -126,7 +126,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
 
             if hide_on {
                 let delays = [(1u32, "0s"), (500, "0.5s"), (2000, "2s"), (5000, "5s")];
-                let cur_d = match crate::opt(Opt::HideDelay) { 0 => 2000, v => v };
+                let cur_d = match state.view().opt(Opt::HideDelay) { 0 => 2000, v => v };
                 let d_idx = delays.iter().position(|&(k, _)| k == cur_d).unwrap_or(2);
                 for (i, &(v, _)) in delays.iter().enumerate() {
                     state.bind(2030 + i as u32, StudioAction::SetHideDelay(v));
@@ -134,7 +134,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 let d_labels: Vec<&str> = delays.iter().map(|&(_, l)| l).collect();
                 draw_segmented_row(ctx, 2030, inner.next(row_h), t!("Задержка", "Hide Delay", zh: "隐藏延迟"), "", &d_labels, d_idx);
 
-                let sp_idx = crate::anim::slide_speed() as usize;
+                let sp_idx = state.view().slide;
                 for i in 0..3u32 {
                     state.bind(2040 + i, StudioAction::SetHideSlide(i));
                 }
@@ -142,13 +142,13 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             }
 
             if is_vert {
-                let st_on = crate::opt(Opt::SideTitles) != 0;
+                let st_on = state.view().opt(Opt::SideTitles) != 0;
                 let st_t = state.switch_val(2050, st_on);
                 state.bind(2050, StudioAction::ToggleOpt(Opt::SideTitles));
                 draw_switch_tile(ctx, 2050, inner.next(tile_h), t!("Заголовки на боковой панели", "Window Titles on Side Bar", zh: "侧边栏显示窗口标题"), "", st_on, st_t, !state.locked);
             }
 
-            let sz_idx = BAR_SIZES.iter().position(|&v| v == st::bar_size()).unwrap_or(2);
+            let sz_idx = BAR_SIZES.iter().position(|&v| v == state.view().size).unwrap_or(2);
             for (i, &sz) in BAR_SIZES.iter().enumerate() {
                 state.bind(2060 + i as u32, StudioAction::SetBarSize(sz));
             }
@@ -156,7 +156,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             draw_segmented_row(ctx, 2060, inner.next(row_h), t!("Высота", "Bar Height", zh: "任务栏高度"), "", &sz_labels, sz_idx);
 
             let ic_choices = [0u32, 16, 20, 24, 28, 32];
-            let cur_ic = crate::opt(Opt::AppIconPx);
+            let cur_ic = state.view().opt(Opt::AppIconPx);
             let ic_idx = ic_choices.iter().position(|&v| v == cur_ic).unwrap_or(0);
             let ic_labels = [t!("Авто", "Auto", zh: "自动"), "16", "20", "24", "28", "32"];
             for (i, &ic) in ic_choices.iter().enumerate() {
@@ -165,7 +165,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             draw_segmented_row(ctx, 2070, inner.next(row_h), t!("Значки", "Icon Size", zh: "应用图标尺寸"), "", &ic_labels, ic_idx);
 
             let sp_choices = [1u32, 2, 0, 3, 4];
-            let cur_sp = crate::opt(Opt::Spacing);
+            let cur_sp = state.view().opt(Opt::Spacing);
             let sp_sel = sp_choices.iter().position(|&v| v == cur_sp).unwrap_or(2);
             for (i, &v) in sp_choices.iter().enumerate() {
                 state.bind(2080 + i as u32, StudioAction::SetOpt(Opt::Spacing, v));
@@ -180,11 +180,11 @@ fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
     let m = ctx.tok.metrics;
     let tile_h = m.px(44);
     let mon_card_h = m.px(58);
-    let sec_on = second::enabled();
-    let mons = unsafe { crate::barmon::all() };
+    let sec_on = state.view().second;
+    let mons = state.view().monitors.clone();
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
-    let chosen_dev = crate::barmon::chosen();
+    let chosen_dev = state.view().chosen.clone();
     if mons.is_empty() {
         entries.push((String::new(), t!("Основной монитор", "Primary Display", zh: "主显示器").into(), "—".into()));
     } else {
@@ -241,12 +241,12 @@ fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
             state.bind(2110, StudioAction::ToggleSecondBars);
             draw_switch_tile(ctx, 2110, c1[0], t!("Панель на всех экранах", "Secondary Bars", zh: "副屏独立任务栏"), "", sec_on, sec_t, !state.locked);
 
-            let own = crate::opt(Opt::OwnMonitor) != 0;
+            let own = state.view().opt(Opt::OwnMonitor) != 0;
             let own_t = state.switch_val(2111, own);
             state.bind(2111, StudioAction::ToggleOpt(Opt::OwnMonitor));
             draw_switch_tile(ctx, 2111, c1[1], t!("Только окна своего экрана", "Own Screen Windows", zh: "仅当前屏窗口"), "", own, own_t, !state.locked);
 
-            let at_mon = st::alttab_per_monitor();
+            let at_mon = state.view().per_monitor;
             let at_t = state.switch_val(2112, at_mon);
             state.bind(2112, StudioAction::ToggleAltTabMon);
             draw_switch_tile(ctx, 2112, inner.next(tile_h), t!("Alt+Tab по монитору", "Per-Monitor Alt+Tab", zh: "Alt+Tab 按屏隔离"), "", at_mon, at_t, !state.locked);
@@ -262,7 +262,7 @@ fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
                 for pair in items.chunks(2) {
                     let cells = row_cells(inner.next(tile_h), 2, m.gap_row);
                     for (j, &(id, opt_k, label)) in pair.iter().enumerate() {
-                        let on = crate::opt(opt_k) == 0;
+                        let on = state.view().opt(opt_k) == 0;
                         let tv = state.switch_val(id, on);
                         state.bind(id, StudioAction::ToggleOpt(opt_k));
                         draw_switch_tile(ctx, id, cells[j], label, "", on, tv, !state.locked);

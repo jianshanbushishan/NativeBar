@@ -5,13 +5,7 @@ use super::icons::{CardIcon, Thumbnail, fit_thumbnail, load_card_icon, resolve_i
 use super::preview_state::{PreviewCard, PvState, group_canvas, group_pane_rect, group_title};
 
 pub(super) unsafe fn release_pv(state: &mut PvState) {
-    for group in state.icons.drain(..) {
-        for c in group {
-            if !c.own.is_null() {
-                DestroyIcon(c.own);
-            }
-        }
-    }
+    state.icons.clear();
     for group in state.thumbs.drain(..) {
         for thumb in group.into_iter().flatten() {
             DwmUnregisterThumbnail(thumb.id);
@@ -56,7 +50,7 @@ pub(super) unsafe fn register_pv_cards(host: HWND, cards: &[PreviewCard], rects:
     for (k, (card, r)) in cards.iter().zip(rects).enumerate() {
         match card {
             PreviewCard::Window(w) => {
-                icons.push(vec![load_card_icon(host, *w)]);
+                icons.push(vec![load_card_icon(*w)]);
                 thumbs.push(vec![register_one_thumb(host, *w, preview_area_with(r, media.get(k).copied().unwrap_or(false)))]);
             }
             PreviewCard::Group { members, work, .. } => {
@@ -65,7 +59,7 @@ pub(super) unsafe fn register_pv_cards(host: HWND, cards: &[PreviewCard], rects:
                 let canvas = group_canvas(r, *work);
                 let gap = sc(1).max(1);
                 for &(mw, mr) in members {
-                    m_icons.push(load_card_icon(host, mw));
+                    m_icons.push(load_card_icon(mw));
                     let thumb = canvas
                         .and_then(|cv| group_pane_rect(cv, *work, mr, gap))
                         .and_then(|slot| register_one_thumb(host, mw, slot));
@@ -152,8 +146,8 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
         let x = close_rect(c);
         match card {
             PreviewCard::Window(w) => {
-                let ic = p.icons.get(k).and_then(|v| v.first()).map_or(null_mut(), resolve_icon);
-                let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
+                let held = p.icons.get(k).and_then(|v| v.first()).map(resolve_icon).unwrap_or_default();
+                let ic = held.handle();
                 DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
                 text_clipped(mem, &win_title(*w), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, paint, pal().text, 0);
                 if on {
@@ -240,8 +234,8 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
                         fill(mem, slot, pal().line, sc(3));
                         let inner_slot = RECT { left: slot.left + 1, top: slot.top + 1, right: (slot.right - 1).max(slot.left + 1), bottom: (slot.bottom - 1).max(slot.top + 1) };
                         fill(mem, inner_slot, pane_bg, sc(2));
-                        let ic = p.icons.get(k).and_then(|v| v.get(mi)).map_or(null_mut(), resolve_icon);
-                        let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
+                        let held = p.icons.get(k).and_then(|v| v.get(mi)).map(resolve_icon).unwrap_or_default();
+                        let ic = held.handle();
                         let a = p.thumbs.get(k).and_then(|v| v.get(mi)).and_then(Option::as_ref).map_or(slot, |thumb| thumb.destination);
                         let s = sc(28).min(a.right - a.left).min(a.bottom - a.top);
                         if s > 0 {

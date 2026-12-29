@@ -1,25 +1,7 @@
 use super::*;
 
-pub(crate) unsafe fn win_meta(w: HWND) -> (String, HICON) {
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(w, &mut pid);
-    let now = now_ms();
-    if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
-        return v;
-    }
-    let aumid = match win_aumid(w) {
-        id if !id.is_empty() => id,
-        id if is_app_frame(&exe_of(w)) => store_frame_aumid(w, "").map_or(id, |s| s.to_lowercase()),
-        id => id,
-    };
-    let v = (aumid.clone(), win_icon(w, &aumid));
-    META.with_borrow_mut(|m| {
-        if m.len() > 512 {
-            m.clear(); // closed windows never leave on their own
-        }
-        m.insert(w as usize, (pid, now, v.0.clone(), v.1));
-    });
-    v
+pub(crate) unsafe fn win_meta(w: HWND) -> String {
+    icon_service::app_id(w)
 }
 
 /// A minimized window that Windows left as a caption stub on the desktop (it sits at the bottom left with its restore /
@@ -49,32 +31,29 @@ pub(crate) fn refresh_windows() {
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w) }));
 }
 
-/// Revalidate a single event target with the same visibility, owner, desktop and skip
+/// Revalidate each affected window with the same visibility, owner, desktop and skip
 /// rules as EnumWindows. If grouping or monitor membership might have changed, rebuild.
-pub(crate) unsafe fn update_known(w: HWND, focus: bool) -> bool {
-    let pid = tray::window_pid(w);
-    if pid == 0 || !META.with_borrow(|m| m.get(&(w as usize)).is_some_and(|m| m.0 == pid)) { return false; }
-    let mut wins: Vec<HWND> = Vec::new();
-    collect(w, &mut wins as *mut _ as LPARAM);
-    if wins.is_empty() { return false; }
-    let mon = if opt(Opt::OwnMonitor) != 0 {
-        let id = mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
-        if second::has_bar(id) { id } else { 0 }
-    } else { 0 };
-    let title = uncombine().then(|| win_title(w));
-    let found = BTNS.with_borrow_mut(|buttons| {
-        let Some(b) = buttons.iter_mut().find(|b| b.mon == mon && b.wins.contains(&w)) else { return false };
-        if let Some(title) = title {
-            if b.wins.len() != 1 { return false; }
-            b.title = title;
-        } else if focus && b.pin.is_some() {
-            // Pinned groups use foreground z-order. Loose groups retain their stable order.
-            if let Some(i) = b.wins.iter().position(|&h| h == w) { b.wins[..=i].rotate_right(1); }
-        }
-        true
-    });
-    if found { hide_stub(w); fit_normal(w); fit_restored(w); }
-    found
+pub(crate) unsafe fn update_known(wins: &std::collections::HashSet<HWND>, focus: Option<HWND>) -> Option<Vec<model::Target>> {
+    let mut updates = Vec::with_capacity(wins.len());
+    let mut listed = Vec::<HWND>::with_capacity(1);
+    for &w in wins {
+        let pid = tray::window_pid(w);
+        // The window model validates PID and membership even when the icon cache was evicted.
+        if pid == 0 { return None; }
+        listed.clear();
+        collect(w, &mut listed as *mut _ as LPARAM);
+        if listed.is_empty() { return None; }
+        let mon = if opt(Opt::OwnMonitor) != 0 {
+            let id = mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+            if id == 0 { return None; }
+            if second::has_bar(id) { id } else { 0 }
+        } else { 0 };
+        let title = uncombine().then(|| win_title(w));
+        updates.push(model::Sample { w, pid, mon, iconic: IsIconic(w) != 0, title });
+    }
+    let dirty = model::apply(updates, focus)?;
+    for &w in wins { hide_stub(w); fit_normal(w); fit_restored(w); }
+    Some(dirty)
 }
 
 /// Whether this 1 s status tick should poll the volume worker (always at startup, every 3 s while visible/active).
@@ -130,14 +109,21 @@ pub(crate) unsafe fn refresh_battery(poll_overlay: bool) {
     }
 }
 
-/// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
+/// Poll by elapsed seconds rather than message count. Crossing a periodic boundary
+/// fires its job once even after an idle interval or a long sleep, never a burst.
+fn elapsed_ticks(first: u32, last: u32) -> std::ops::RangeInclusive<u32> {
+    first.max(last.saturating_sub(59))..=last
+}
+
 pub(crate) fn refresh_status() {
-    let n = TICK.get();
-    TICK.set(n + 1);
+    thread_local! { static START: std::time::Instant = std::time::Instant::now(); }
+    let n = START.with(|start| start.elapsed().as_secs() as u32);
+    let ticks = elapsed_ticks(TICK.get(), n);
+    TICK.set(n.wrapping_add(1));
     unsafe {
-        refresh_battery(should_poll_power_overlay(n, true, false));
+        refresh_battery(ticks.clone().any(|t| should_poll_power_overlay(t, true, false)));
         let fly_open = fly::any_open();
-        if should_poll_volume(n, opt(Opt::NoSound) != 0, fly_open) {
+        if ticks.clone().any(|t| should_poll_volume(t, opt(Opt::NoSound) != 0, fly_open)) {
             poll_volume();
         }
         let up = !find_other("Shell_TrayWnd").is_null();
@@ -153,7 +139,7 @@ pub(crate) fn refresh_status() {
             // The empty-tray check below misses this when some icons already reached the bar.
             announce();
         }
-        if n % 4 == 1 {
+        if ticks.clone().any(|t| t % 4 == 1) {
             let pop = !up && opt(Opt::NoToasts) == 0; // Explorer shows the pop-ups itself when it is there (#223)
             if pop {
                 notif::poll(pop);
@@ -161,10 +147,10 @@ pub(crate) fn refresh_status() {
         }
         lowbat::check(up);
         // Back off during startup, then retry once a minute only if the tray is empty.
-        if announce_due(n, TAPPS.with_borrow(|t| t.len())) {
+        if TAPPS.with_borrow(|icons| ticks.clone().any(|t| announce_due(t, icons.len()))) {
             announce();
         }
-        if should_poll_wifi(n, opt(Opt::NoNet) != 0, fly_open) { read_wifi() } else { show_wifi() }
+        if ticks.clone().any(|t| should_poll_wifi(t, opt(Opt::NoNet) != 0, fly_open)) { read_wifi() } else { show_wifi() }
     }
     unsafe {
         // icons of apps that died without NIM_DELETE
@@ -180,12 +166,13 @@ pub(crate) fn refresh_status() {
             t.len() != n
         });
         if gone {
+            settings::tray_changed();
             fly_refresh(); // the open overflow flyout kept drawing the dead icon until the pointer moved over it (#737)
         }
         sync_host(); // kept in front of explorer's Shell_TrayWnd, over the bar
     }
     finish_eject_scan();
-    if n % 15 == 7 {
+    if ticks.clone().any(|t| t % 15 == 7) {
         prune_eject_icons(); // sweep leftovers from missed NIM_DELETE / pre-startup unplug events
     }
 }
@@ -314,6 +301,7 @@ fn finish_eject_scan() {
             t.len() != n
         });
         if removed {
+            settings::tray_changed();
             fly_refresh();
             second::invalidate();
             InvalidateRect(BAR.load(Relaxed) as HWND, std::ptr::null(), 0);
@@ -323,6 +311,16 @@ fn finish_eject_scan() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_stride_preserves_status_jobs_without_replaying_sleep() {
+        let due = super::elapsed_ticks(5, 7);
+        assert!(due.clone().any(|t| super::should_poll_wifi(t, false, false)));
+        assert!(due.clone().any(|t| super::should_poll_power_overlay(t, true, false)));
+        assert!(due.clone().any(|t| super::announce_due(t, 1)));
+        assert_eq!(super::elapsed_ticks(10, 9).count(), 0);
+        assert_eq!(super::elapsed_ticks(2, 86_400).count(), 60);
+    }
+
     use super::*;
 
     #[test]

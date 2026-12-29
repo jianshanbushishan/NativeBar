@@ -60,7 +60,7 @@ pub fn night_light() -> Option<bool> {
 }
 
 pub fn set_night_light(on: bool) -> bool {
-    set_windows_night_light(on)
+    winrust_common::ipc::sandbox_config_root().is_none() && set_windows_night_light(on)
 }
 
 fn set_windows_night_light(on: bool) -> bool {

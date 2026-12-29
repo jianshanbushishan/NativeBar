@@ -96,71 +96,6 @@ pub(crate) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
     winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
-pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
-    for which in [1usize, 2, 0] {
-        // ICON_BIG, ICON_SMALL2, ICON_SMALL
-        let mut r = 0usize;
-        // Do not retry two more variants on a window that already failed to respond.
-        if SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 40, &mut r) == 0 {
-            break;
-        }
-        if r != 0 {
-            return r as HICON;
-        }
-    }
-    let c = GetClassLongPtrW(h, GCLP_HICON);
-    let c = if c != 0 { c } else { GetClassLongPtrW(h, GCLP_HICONSM) };
-    if c != 0 {
-        return c as HICON;
-    }
-    exe_icon_of(h)
-}
-
-thread_local! {
-    static FALLBACK_EXE_ICONS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
-}
-
-/// Destroys fallback SHGetFileInfo icons cached by `exe_icon_of` when icons reload.
-pub(crate) unsafe fn clear_exe_icons() {
-    FALLBACK_EXE_ICONS.with_borrow_mut(|cache| {
-        for (_, ic) in cache.drain() {
-            if ic != 0 { DestroyIcon(ic as HICON); }
-        }
-        cache.shrink_to_fit();
-    });
-}
-
-unsafe fn exe_icon_of(h: HWND) -> HICON {
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-    use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(h, &mut pid);
-    if pid == 0 {
-        return null_mut();
-    }
-    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if proc.is_null() {
-        return null_mut();
-    }
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len);
-    CloseHandle(proc);
-    if ok == 0 || len == 0 {
-        return null_mut();
-    }
-    let key = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
-    FALLBACK_EXE_ICONS.with_borrow_mut(|cache| {
-        if let Some(&ic) = cache.get(&key) {
-            return ic as HICON;
-        }
-        let mut sfi: SHFILEINFOW = std::mem::zeroed();
-        SHGetFileInfoW(buf.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-        cache.insert(key, sfi.hIcon as usize);
-        sfi.hIcon
-    })
-}
-
 /// Anchor the attention marker to the icon so it follows hover, press and DPI scaling.
 pub(crate) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: bool, wins: &[HWND]) {
     if size <= 0 {
@@ -206,8 +141,16 @@ pub(crate) fn parse_mark_colors(s: &str) -> HashMap<String, u32> {
 }
 
 pub(super) unsafe fn mark_color(wins: &[HWND]) -> Option<u32> {
-    let exe = exe_of(*wins.first()?);
-    mark_colors(|m| m.get(&exe).copied())
+    MARK_COLORS.with_borrow(|colors| {
+        let colors = colors.as_ref().filter(|m| !m.is_empty())?;
+        let hwnd = *wins.first()?;
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        EXE_CACHE.with_borrow(|cache| {
+            let (owner, path) = cache.get(&(hwnd as usize))?;
+            (*owner == pid).then(|| colors.get(path).copied()).flatten()
+        })
+    })
 }
 
 pub(crate) fn set_mark_color(exe: &str, c: Option<u32>) {

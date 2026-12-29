@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use winrust_common::{
     autodark::{AutoDarkMode, ScheduleKind},
     ipc::{self, StudioAnchor},
-    profile::{ProfileSnapshot, TrayRule, WorkspacePreset},
+    profile::{Applied, ConfigPatch, ProfileSnapshot, TrayRule, WorkspacePreset},
     shortcuts::{self, Action as ScAction},
     style::{AutoHide, Corners, Side, Style},
 };
@@ -38,12 +38,15 @@ pub(crate) mod preferences;
 mod reset;
 mod save;
 mod stage;
+mod view;
+mod frame;
 mod wnd;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dialogs::{ask_color, pick_file};
-pub(crate) use wnd::{bar_settings, defer_trial_stop, invalidate, is_open, open_studio_at};
+pub(crate) use save::{READY as SAVE_READY, TIMER as SAVE_TIMER, apply as apply_settings};
+pub(crate) use wnd::{finish_save, bar_settings, can_reclaim, defer_trial_stop, invalidate, is_open, open_studio_at, refresh_live, tray_changed};
 
 pub(crate) fn style_name(s: Style) -> &'static str {
     s.title()
@@ -115,9 +118,8 @@ pub(super) fn bar_settings_locked() -> bool {
     i18n::policy::read_shell_policy().no_set_taskbar
 }
 
-pub(super) fn flip(o: Opt) {
-    let on = if matches!(o, Opt::StartGrid) { crate::start_prefs::grid() } else { crate::opt(o) != 0 };
-    crate::set_opt(o, u32::from(!on));
+fn option_value(o: Opt) -> u32 {
+    if o == Opt::StartGrid { u32::from(crate::start_prefs::grid()) } else { crate::opt(o) }
 }
 
 pub(super) use winrust_common::profile::bar_options::opt_name;
@@ -127,29 +129,13 @@ pub(super) fn capture_bar_opts() -> Vec<(String, u32)> {
     for &(o, _) in &crate::OPTS {
         let name = opt_name(o);
         if !name.is_empty() {
-            let val = crate::opt(o);
+            let val = option_value(o);
             if val != 0 {
                 out.push((name.to_string(), val));
             }
         }
     }
     out
-}
-
-fn profile_opts(pairs: &[(String, u32)]) -> impl Iterator<Item = (Opt, u32)> + '_ {
-    crate::OPTS.into_iter().filter_map(move |(o, _)| {
-        let name = opt_name(o);
-        if name.is_empty() { return None; }
-        let value = pairs.iter().rev().find(|(k, _)| k == name).map_or(0, |(_, v)| *v);
-        Some((o, value))
-    })
-}
-
-fn apply_bar_opts(pairs: &[(String, u32)]) {
-    for (o, v) in profile_opts(pairs) {
-        if crate::opt(o) != v { crate::options::set_opt_memory(o, v); }
-    }
-    crate::widgets::poll();
 }
 
 pub(super) const TAB_COUNT: usize = 9;
@@ -315,8 +301,11 @@ pub(super) struct StudioState {
     pub(super) reset_target: usize,
     login_task: pillar_system::LoginTask,
     pending_save: Option<save::Pending>,
-    modified: Option<std::rc::Rc<[modified::ModifiedEntry]>>,
-    pub(super) undo_stack: Vec<ProfileSnapshot>,
+    model: Option<view::StudioViewModel>,
+    frame: Option<frame::WindowFrame>,
+    layout: Option<frame::StudioLayout>,
+    tray_pending: bool,
+    pub(super) undo_stack: Vec<ConfigPatch>,
     pub(super) pending_import: Option<(String, ProfileSnapshot)>,
     pub(super) share_error: Option<String>,
     pub(super) anchor_highlight: Option<StudioAnchor>,
@@ -331,10 +320,8 @@ pub(super) struct StudioState {
     pub(super) last_overwritten_shortcut: Option<(ScAction, shortcuts::Shortcut)>,
     pub(super) armed_confirm: Option<u32>,
     pub(super) status_msg: Option<(String, bool)>,
-    pub(super) slider_tracks: Vec<(u32, RectI)>,
     pub(super) dragging_slider: Option<(u32, RectI)>,
     pub(super) drag_opacity_pct: Option<u8>,
-    pub(super) scroll_track: RectI,
     pub(super) dragging_scroll: Option<(i32, i32)>,
     pub(super) actions: HashMap<u32, StudioAction>,
     pub(super) locked: bool,
@@ -344,6 +331,16 @@ pub(super) struct StudioState {
 
 impl Default for StudioState {
     fn default() -> Self {
+        Self { model: Some(view::StudioViewModel::capture(1.0)), ..Self::closed() }
+    }
+}
+
+impl StudioState {
+    fn view(&self) -> &view::StudioViewModel {
+        self.model.as_ref().expect("only an open Studio can paint")
+    }
+
+    fn closed() -> Self {
         Self {
             hwnd: null_mut(),
             dpi_scale: 1.0,
@@ -359,7 +356,10 @@ impl Default for StudioState {
             reset_target: 0,
             login_task: pillar_system::LoginTask::default(),
             pending_save: None,
-            modified: None,
+            model: None,
+            frame: None,
+            layout: None,
+            tray_pending: false,
             undo_stack: Vec::new(),
             pending_import: None,
             share_error: None,
@@ -375,10 +375,8 @@ impl Default for StudioState {
             last_overwritten_shortcut: None,
             armed_confirm: None,
             status_msg: None,
-            slider_tracks: Vec::new(),
             dragging_slider: None,
             drag_opacity_pct: None,
-            scroll_track: RectI::default(),
             dragging_scroll: None,
             actions: HashMap::new(),
             locked: false,
@@ -409,9 +407,9 @@ impl StudioState {
         self.springs.track(id, if on { 1.0 } else { 0.0 }, winrust_ui::SpringSpec::SNAPPY)
     }
 
-    pub(super) fn push_undo(&mut self) {
-        let snap = ProfileSnapshot::capture(capture_bar_opts());
-        self.undo_stack.push(snap);
+    fn push_undo(&mut self, patch: ConfigPatch) {
+        if patch.is_empty() { return; }
+        self.undo_stack.push(patch);
         if self.undo_stack.len() > 12 {
             self.undo_stack.remove(0);
         }
@@ -424,11 +422,6 @@ pub(super) fn shortcut_group_of(act: ScAction) -> u8 {
         ScAction::Desktop1 | ScAction::Desktop2 | ScAction::Desktop3 | ScAction::DesktopPrev => 3,
         _ => 1,
     }
-}
-
-fn has_any_shortcut_conflict() -> bool {
-    let table = shortcuts::snapshot();
-    shortcuts::ALL.iter().any(|&a| shortcuts::conflict_for(a, table[a as usize], &table, false).is_some())
 }
 
 fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
@@ -451,7 +444,13 @@ fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
 
 /// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene`.
 pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
+    ctx.cv.set_font_faces(state.view().faces);
+    i18n::with_language(state.view().lang, || render_frame(state, ctx));
+}
+
+fn render_frame(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     let ok = ctx.cv.paint_batch(|cv| {
+        cv.fill_rect(cv.bounds(), ctx.tok.bg_window);
         let mut pass = UiCtx {
             cv, tok: ctx.tok, focus: ctx.focus, hover_id: ctx.hover_id, pressed_id: ctx.pressed_id,
         };
@@ -467,21 +466,13 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
 
 fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     state.actions.clear();
-    state.slider_tracks.clear();
     state.anchor_tops.clear();
 
     let m = ctx.tok.metrics;
-    let bounds = ctx.cv.bounds();
-    let footer_h = m.px(44);
-    let (body_r, footer_r) = (
-        RectI::new(bounds.left, bounds.top, bounds.right, (bounds.bottom - footer_h).max(bounds.top)),
-        RectI::new(bounds.left, (bounds.bottom - footer_h).max(bounds.top), bounds.right, bounds.bottom),
-    );
-    let side_w = m.px(220).min(body_r.w() / 3);
-    let (side_r, main_r) = (
-        RectI::new(body_r.left, body_r.top, body_r.left + side_w, body_r.bottom),
-        RectI::new(body_r.left + side_w, body_r.top, body_r.right, body_r.bottom),
-    );
+    let query = state.search_query.trim().to_lowercase();
+    let sub_labels = if query.is_empty() && !state.show_modified_only { tab_sub_labels(state.active_pillar) } else { Vec::new() };
+    let layout = state.layout(ctx.cv.bounds(), m, !sub_labels.is_empty());
+    let side_r = layout.sidebar;
 
     ctx.cv.fill_rect(side_r, ctx.tok.bg_sidebar);
     let mut nav = FlexCol::new(side_r.inset(m.px(10), m.px(10)), m.px(3));
@@ -498,7 +489,7 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         state.active_input == ActiveInput::GlobalSearch,
     );
 
-    let changes = state.modified.get_or_insert_with(|| modified::collect_modified().into()).clone();
+    let changes = state.view().changes.clone();
     let mod_count = changes.len();
     if mod_count > 0 || state.show_modified_only {
         let mr = nav.next(m.px(28));
@@ -508,8 +499,8 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     }
     nav.skip(m.px(2));
 
-    let tray_count_label = pillar_modules::tray_total_count().to_string();
-    let has_sc_conflict = has_any_shortcut_conflict();
+    let tray_count_label = state.view().tray.rows.len().to_string();
+    let has_sc_conflict = state.view().conflict;
     let mut prev_grp = "";
     for idx in 0..TAB_COUNT {
         let grp = tab_group(idx);
@@ -541,7 +532,7 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     }
 
     // Sidebar bottom conversion / watchdog recovery card
-    if let Some(rem) = ipc::sandbox_remaining_secs() {
+    if let Some(rem) = state.view().live.remaining {
         let card_h = m.px(80);
         let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
         if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
@@ -553,7 +544,7 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             state.bind(4, StudioAction::LaunchInstaller);
             draw_button(ctx, 4, bc.next(m.px(28)), t!("Установить", "Install Full", zh: "转为正式安装"), ButtonKind::Primary, true);
         }
-    } else if !ipc::reshell_is_alive() {
+    } else if !state.view().live.alive {
         let card_h = m.px(66);
         let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
         if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
@@ -569,11 +560,7 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     ctx.cv.fill_rect(RectI::new(side_r.right - 1, side_r.top, side_r.right, side_r.bottom), ctx.tok.border_subtle);
 
     // Right pane: optional GPO banner + compact Live Stage + optional Sub-Tab bar + ScrollViewport
-    let main_inner = main_r.inset(m.px(16), m.px(12));
-    let mut area = main_inner;
-
-    if state.locked {
-        let (lock_r, after) = area.split_top(m.px(32), m.px(8));
+    if let Some(lock_r) = layout.policy {
         ctx.cv.round_box(lock_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, ctx.tok.warn, 0.16)), Some((ctx.tok.warn, 1.0)));
         ctx.cv.text(
             t!("Изменения заблокированы политикой Windows", "Taskbar editing is locked by Group Policy", zh: "管理员组策略已锁定修改，导出、语言切换与恢复仍可用"),
@@ -584,20 +571,10 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             TextAlign::Left,
             false,
         );
-        area = after;
     }
+    stage::draw_top_stage(state, ctx, layout.stage);
 
-    let stage_h = if state.preview_collapsed {
-        m.px(38)
-    } else {
-        m.px(88)
-    };
-    let (stage_r, rest_r) = area.split_top(stage_h, m.px(8));
-    stage::draw_top_stage(state, ctx, stage_r);
-    area = rest_r;
-
-    if let Some((msg, ok)) = state.status_msg.clone() {
-        let (banner_r, after_r) = area.split_top(m.px(34), m.px(8));
+    if let (Some((msg, ok)), Some(banner_r)) = (state.status_msg.clone(), layout.banner) {
         let col = if ok { ctx.tok.good } else { ctx.tok.bad };
         ctx.cv.round_box(banner_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, col, 0.16)), Some((col, 1.0)));
         let can_undo = !state.undo_stack.is_empty();
@@ -614,26 +591,19 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             state.bind(31, StudioAction::DismissStatus);
             draw_button(ctx, 31, btn_area.inset(0, m.px(4)), "OK", ButtonKind::Subtle, true);
         }
-        area = after_r;
     }
 
-    let query = state.search_query.trim().to_lowercase();
-    let sub_labels = if query.is_empty() && !state.show_modified_only { tab_sub_labels(state.active_pillar) } else { Vec::new() };
-    if !sub_labels.is_empty() {
-        let (sub_r, after_r) = area.split_top(m.px(36), m.px(8));
+    if let Some(sub_r) = layout.subtabs {
         let cur_sub = state.sub_tabs[state.active_pillar].min(sub_labels.len() - 1);
         let dirty_flags: Vec<bool> = (0..sub_labels.len()).map(|si| changes.iter().any(|e| e.tab == state.active_pillar && e.sub == si)).collect();
         for i in 0..sub_labels.len() {
             state.bind(40 + i as u32, StudioAction::SelectSubTab(i));
         }
         draw_subtab_bar(ctx, 40, sub_r, &sub_labels, cur_sub, &dirty_flags);
-        area = after_r;
     }
 
-    let sb_w = m.px(6);
-    let (view_r, sb_track) = area.split_right(sb_w, m.px(6));
+    let (view_r, sb_track) = (layout.viewport, layout.scrollbar);
     state.scroll.view_h = view_r.h().max(1);
-    state.scroll_track = sb_track;
 
     let origin_y = view_r.top - state.scroll.offset;
     let total_h = {
@@ -681,7 +651,7 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     state.scroll.clamp();
     draw_scrollbar(ctx.cv, ctx.tok, sb_track, state.scroll);
 
-    stage::draw_safety_footer(state, ctx, footer_r);
+    stage::draw_safety_footer(state, ctx, layout.footer);
 }
 
 fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, query: &str) {

@@ -240,7 +240,6 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
     match msg {
         WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint(hwnd, v, r, ids, Some(*sel), SW_HOVER.get()))),
         WM_ERASEBKGND => return 1,
-        thumbs::CARD_ICON_READY => thumbs::take_exe_icons(),
         load::SW_LOAD => load::card(hwnd, wp, lp),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         WM_ACTIVATE if (wp & 0xffff) == WA_INACTIVE as usize => if SWITCHING.swap(false, Relaxed) && IsWindowVisible(hwnd) != 0 { alt_done(true); },

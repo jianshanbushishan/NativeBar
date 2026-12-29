@@ -2,6 +2,29 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+mod scheduler;
+use scheduler::{Demand, Scheduler};
+
+pub(super) const RESCHEDULE: u32 = WM_APP + 162;
+thread_local! {
+    static SCHEDULE: RefCell<Scheduler> = RefCell::new(Scheduler::default());
+    static POSTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Coalesce edits. Never run a timer inline inside a settings or calendar callback.
+pub(crate) fn wake() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() && !POSTED.replace(true) && unsafe { PostMessageW(bar, RESCHEDULE, 0, 0) } == 0 {
+        POSTED.set(false);
+    }
+}
+
+pub(super) unsafe fn start(hwnd: HWND) {
+    SCHEDULE.with_borrow_mut(|s| s.start(now_ms()));
+    SetTimer(hwnd, 1, 1000, None);
+    wake();
+}
+
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BarGeomKey {
@@ -58,7 +81,10 @@ pub(crate) unsafe fn apply_style_change(hwnd: HWND) {
 unsafe fn poll_style_change(hwnd: HWND) {
     let cur = style();
     match LAST_STYLE.replace(Some(cur)) {
-        Some(prev) if prev != cur => apply_style_change(hwnd),
+        Some(prev) if prev != cur => {
+            apply_style_change(hwnd);
+            settings::invalidate();
+        }
         _ => {}
     }
 }
@@ -70,10 +96,7 @@ pub(crate) fn should_defer_for_slide(sliding: bool, overdue: bool) -> bool {
 
 /// Smart Scene gate: pauses telemetry polling in fullscreen games/videos (when enabled)
 /// and throttles polling to every 5s on DC battery when Battery Saver is active.
-fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: impl FnOnce() -> bool, battery_saver: bool, on_battery: bool, tick: u32) -> bool {
-    if battery_saver && on_battery && !tick.is_multiple_of(5) {
-        return false;
-    }
+fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: impl FnOnce() -> bool) -> bool {
     !game_silent || !fullscreen_or_busy()
 }
 
@@ -155,7 +178,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 InvalidateRect(hwnd, null(), 0);
             }
         }
-        _ if wp == 4 => { InvalidateRect(hwnd, null(), 0); }
+        _ if wp == 4 => paint::invalidate_animation(hwnd),
         _ if wp == 5 => bar_step(hwnd),
         _ if wp == 8 => {
             KillTimer(hwnd, 8);
@@ -168,86 +191,142 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             }
             WIN_DIRTY.set(false);
             hide_taskbar_if_shown();
-            events::apply_pending();
-            keep_in_place(hwnd);
-            repaint_if_changed(hwnd, false);
+            if events::apply_pending(hwnd) {
+                keep_in_place(hwnd);
+                repaint_if_changed(hwnd, false);
+            }
         }
-        _ => {
-            autodark_rt::tick(hwnd);
-            poll_style_change(hwnd);
-            if fly::is_open(fly::Kind::Start) { fly::poll_start_preferences(); }
-            outside_click::sweep();
-            fly::sweep_ghost();
-            let now_cal = display_now();
-            let today_cal = (now_cal.wYear as i32, now_cal.wMonth as i32, now_cal.wDay as i32);
-            let due_todos = todo::poll_due(today_cal, now_cal.wHour as u8, now_cal.wMinute as u8);
-            for item in due_todos {
-                notif::push_local(
-                    t!("Напоминание", "Reminder", zh: "待办提醒", tw: "待辦提醒", ja: "リマインダー").into(),
-                    format!("{} ({:02}:{:02})", item.text, now_cal.wHour, now_cal.wMinute),
-                );
-            }
-            let pomo_was_active = pomodoro::snapshot().active();
-            if let Some(done) = pomodoro::tick(today_cal) {
-                if done.was_focus {
-                    if let Some(tid) = done.linked_todo {
-                        todo::bump_pomo(tid);
-                    }
+        1 => pulse(hwnd, false),
+        _ => {}
+    }
+}
+
+unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work, hwnd: HWND) {
+    let today_cal = (now_cal.wYear as i32, now_cal.wMonth as i32, now_cal.wDay as i32);
+    if work.minute {
+        let due_todos = todo::poll_due(today_cal, now_cal.wHour as u8, now_cal.wMinute as u8);
+        if !vert() && opt(Opt::TodoPill) != 0 {
+            thread_local! { static LAST: Cell<Option<((i32, i32, i32), u64)>> = const { Cell::new(None) }; }
+            let key = Some((today_cal, todo::generation()));
+            if LAST.replace(key) != key { paint::pills::invalidate(hwnd, TODO_PILL); }
+        }
+        for item in due_todos {
+            let (h, m) = item.reminder.unwrap_or((now_cal.wHour as u8, now_cal.wMinute as u8));
+            let (y, month, day) = item.date;
+            notif::push_local(
+                t!("Напоминание", "Reminder", zh: "待办提醒", tw: "待辦提醒", ja: "リマインダー").into(),
+                format!("{} ({y:04}-{month:02}-{day:02} {h:02}:{m:02})", item.text),
+            );
+        }
+    }
+    if work.pomo {
+        let running = pomodoro::next_tick_ms().is_some();
+        if let Some(done) = pomodoro::tick(today_cal) {
+            if done.was_focus {
+                if let Some(tid) = done.linked_todo {
+                    todo::bump_pomo(tid);
                 }
-                let msg = if done.was_focus {
-                    let n = done.completed_today;
-                    tf!("Готово! Завершён цикл #{n}. Пора отдохнуть 5 мин.", "Focus #{n} done! Take a 5 min break.", zh: "已完成第 {n} 轮专注！建议休息 5 分钟。", tw: "已完成第 {n} 輪專注！建議休息 5 分鐘。", ja: "集中 #{n} 完了！5分間休憩しましょう。")
-                } else {
-                    t!("Перерыв окончен — пора вернуться к работе.", "Break finished — ready to focus again?", zh: "休息结束，准备好开始下一轮专注了吗？", tw: "休息結束，準備好開始下一輪專注了嗎？", ja: "休憩終了。次の集中をはじめましょう。").into()
-                };
-                notif::push_local(
-                    t!("Помодоро", "Pomodoro", zh: "WinRust 番茄钟", tw: "WinRust 番茄鐘", ja: "ポモドーロ").into(),
-                    msg,
-                );
             }
-            if pomo_was_active || pomodoro::snapshot().active() {
+            let msg = if done.was_focus {
+                let n = done.completed_today;
+                tf!("Готово! Завершён цикл #{n}. Пора отдохнуть 5 мин.", "Focus #{n} done! Take a 5 min break.", zh: "已完成第 {n} 轮专注！建议休息 5 分钟。", tw: "已完成第 {n} 輪專注！建議休息 5 分鐘。", ja: "集中 #{n} 完了！5分間休憩しましょう。")
+            } else {
+                t!("Перерыв окончен — пора вернуться к работе.", "Break finished — ready to focus again?", zh: "休息结束，准备好开始下一轮专注了吗？", tw: "休息結束，準備好開始下一輪專注了嗎？", ja: "休憩終了。次の集中をはじめましょう。").into()
+            };
+            notif::push_local(
+                t!("Помодоро", "Pomodoro", zh: "WinRust 番茄钟", tw: "WinRust 番茄鐘", ja: "ポモドーロ").into(),
+                msg,
+            );
+        }
+        if !vert() {
+            // A transient pill changes the available window strip when it appears or disappears.
+            thread_local! { static VISIBLE: Cell<bool> = const { Cell::new(false) }; }
+            let snap = pomodoro::snapshot();
+            let visible = opt(Opt::PomoPill) != 0 || snap.active();
+            if VISIBLE.replace(visible) != visible {
+                if fit_mode() { relook(false); }
                 InvalidateRect(hwnd, null(), 0);
+            } else if visible && (running || work.minute) {
+                paint::pills::invalidate(hwnd, POMO);
             }
-            if bar_sliding() {
-                if should_defer_for_slide(true, bar_slide_overdue()) {
-                    return;
-                }
-                bar_step(hwnd);
-            }
+        }
+    }
+}
+
+pub(crate) fn clock_visible() -> bool {
+    opt(Opt::NoClock) == 0 || (opt(Opt::SecondNoClock) == 0 && second::any_bar())
+}
+
+fn demand() -> Demand {
+    let (pct, ac) = BAT.get();
+    let saving = opt(Opt::BatterySaver) != 0 && pct >= 0 && !ac;
+    let interactive = TICK.get() < 60 || fly::any_open() || !EXPLORER_UP.load(Relaxed)
+        || TAPPS.with_borrow(|icons| icons.is_empty()) || bar_sliding();
+    Demand {
+        status_ms: if interactive { 1000 } else { 3000 },
+        sample_ms: widgets::visible().then_some(if saving { 5000 } else { 1000 }),
+        seconds: clock_visible() && settings::clock_format::seconds(),
+        trial: winrust_common::ipc::sandbox_remaining_secs().is_some(),
+    }
+}
+
+pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
+    if changed { POSTED.set(false); }
+    if winrust_common::ipc::sandbox_remaining_secs() == Some(0) {
+        autodark_rt::stop_sandbox(hwnd);
+        if IsWindow(hwnd) == 0 { return; }
+    }
+    let wall = display_now();
+    let stamp = [wall.wYear, wall.wMonth, wall.wDay, wall.wHour, wall.wMinute];
+    let d = demand();
+    let work = SCHEDULE.with_borrow_mut(|s| s.due(now_ms(), stamp, wall.wSecond, d, changed));
+    if work.minute { autodark_rt::tick(hwnd); }
+    calendar(wall, &work, hwnd);
+    if work.minute { settings::refresh_live(); }
+    if work.status {
+        poll_style_change(hwnd);
+        if fly::is_open(fly::Kind::Start) { fly::poll_start_preferences(); }
+        outside_click::sweep();
+        fly::sweep_ghost();
+    }
+    if !bar_sliding() || bar_slide_overdue() {
+        if bar_sliding() { bar_step(hwnd); }
+        if work.status {
             hide_taskbar_if_shown();
             desk_icons::ensure();
             tray::appbar::prune_dead();
             if work_area_drifted() { if may_fix_drift() { fix_work_area_drift(hwnd); } } else { note_work_area_healthy(); }
-            if wp == 1 {
-                keep_maximized_clear_of_bar(GetForegroundWindow());
-                residency::on_tick();
-            }
+            keep_maximized_clear_of_bar(GetForegroundWindow());
+            residency::on_tick();
             refresh_status();
-            let (bat_pct, bat_ac) = BAT.get();
-            let poll_ok = widgets::visible() && should_poll_widgets(
-                opt(Opt::NoGameSilent) == 0,
-                || FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
-                opt(Opt::BatterySaver) != 0,
-                bat_pct >= 0 && !bat_ac,
-                TICK.get(),
-            );
-            if poll_ok && widgets::poll() {
-                if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
-                    show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
-                }
-                invalidate_widgets(BAR.load(Relaxed) as HWND);
-                second::invalidate_widgets();
-            }
-            if TICK.get().is_multiple_of(30) {
-                refresh_windows();
-                i18n::shortcuts::reload();
-                quiet::reload();
-            }
             fs_update(hwnd);
             keep_in_place(hwnd);
-            repaint_if_changed(hwnd, true);
+        }
+        if work.sample && should_poll_widgets(
+            opt(Opt::NoGameSilent) == 0,
+            || FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
+        ) && widgets::poll() {
+            if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
+                show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
+            }
+            invalidate_widgets(hwnd);
+            second::invalidate_widgets();
         }
     }
+    // Reconciliation deadlines must survive slides even when the animation defers painting.
+    if work.reconcile {
+        refresh_windows();
+        i18n::shortcuts::reload();
+        quiet::reload();
+    }
+    if work.status || work.clock || work.reconcile { repaint_if_changed(hwnd, true); }
+    // Potentially slow shell calls can cross a wall-clock boundary.
+    let wall_now = display_now();
+    let wall_ms = u32::from(wall_now.wSecond) * 1000 + u32::from(wall_now.wMilliseconds);
+    let countdown = pomodoro::countdown();
+    let next = SCHEDULE.with_borrow_mut(|s| s.next(now_ms(), wall_ms, d, countdown));
+    let missed = wall_now.wMinute != wall.wMinute || (d.seconds && wall_now.wSecond != wall.wSecond);
+    if IsWindow(hwnd) != 0 { SetTimer(hwnd, 1, if missed { 10 } else { next }, None); }
 }
 
 #[cfg(test)]
@@ -264,10 +343,8 @@ mod tests {
 
     #[test]
     fn smart_scenes_gate_widget_polling() {
-        assert!(!should_poll_widgets(true, || true, false, false, 0));
-        assert!(should_poll_widgets(false, || unreachable!(), false, false, 1));
-        assert!(!should_poll_widgets(true, || unreachable!(), true, true, 3));
-        assert!(should_poll_widgets(true, || false, true, true, 5));
-        assert!(should_poll_widgets(true, || false, true, false, 3));
+        assert!(!should_poll_widgets(true, || true));
+        assert!(should_poll_widgets(false, || unreachable!()));
+        assert!(should_poll_widgets(true, || false));
     }
 }

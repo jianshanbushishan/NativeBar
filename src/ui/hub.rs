@@ -4,6 +4,7 @@
 //! tests (`[[test]] installer-hub-ui`). Contains zero Win32 window handles or blocking I/O.
 
 use std::collections::HashMap;
+use crate::trial::TrialSnapshot;
 use winrust_common::{
     profile::{PRESETS, WorkspacePreset},
     style::{PALS, mix},
@@ -24,7 +25,8 @@ pub(crate) const DEFAULT_TRIAL_SECS: u64 = 15 * 60;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HubMode {
     Fresh,
-    TrialRunning { remaining_secs: u64 },
+    TrialRunning { remaining_secs: u64, snapshot: TrialSnapshot },
+    RecoveryRequired,
     Installed { stale: bool, reshell_alive: bool },
     Working { label: String, close_when_done: bool },
     Done { ok: bool, message: String },
@@ -35,8 +37,11 @@ pub(crate) enum HubAction {
     SelectPreset(WorkspacePreset),
     Install,
     StartTrial,
+    ResumeTrial,
+    AcceptSaved,
     StopTrial,
     KeepAndInstall,
+    RecoverInstall,
     OpenStudio,
     HotUpdate,
     PauseBar,
@@ -54,7 +59,7 @@ pub(crate) struct HubState {
     pub(crate) selected_preset: WorkspacePreset,
     pub(crate) keep_settings: bool,
     pub(crate) audit_expanded: bool,
-    pub(crate) armed_uninstall: bool,
+    pub(crate) armed: Option<HubAction>,
     pub(crate) scroll: ScrollViewport,
     pub(crate) dpi_scale: f32,
     pub(crate) version: String,
@@ -78,7 +83,7 @@ impl HubState {
             selected_preset: WorkspacePreset::Win11Pro,
             keep_settings: true,
             audit_expanded: false,
-            armed_uninstall: false,
+            armed: None,
             scroll: ScrollViewport::default(),
             dpi_scale: 1.0,
             version,
@@ -114,13 +119,14 @@ impl HubState {
         self.mode = result;
         self.scroll.offset = 0;
         self.actions.clear();
-        self.armed_uninstall = false;
+        self.armed = None;
         close
     }
 
-    pub(crate) fn confirm_uninstall(&mut self) -> bool {
-        self.armed_uninstall = !self.armed_uninstall;
-        !self.armed_uninstall
+    pub(crate) fn confirm(&mut self, action: HubAction) -> bool {
+        if self.armed.take() == Some(action) { return true; }
+        self.armed = Some(action);
+        false
     }
 
     pub(crate) fn set_phase(&mut self, phase: &str) -> bool {
@@ -168,7 +174,7 @@ fn draw_stage_preview(ctx: &mut UiCtx<'_>, r: RectI, preset: WorkspacePreset, ca
     draw_live_bar_stage(&mut preview, r, caption, &zones, floating, bg, fg, acc);
 }
 
-/// Pure scene renderer for all 5 Hub lifecycle modes.
+/// Pure scene renderer for all Hub lifecycle modes.
 pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
     state.actions.clear();
     let m = ctx.tok.metrics;
@@ -197,7 +203,8 @@ pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
         let ctx = &mut UiCtx { cv, tok: ctx.tok, focus: ctx.focus, hover_id: ctx.hover_id, pressed_id: ctx.pressed_id };
         match state.mode.clone() {
             HubMode::Fresh => draw_fresh(state, ctx, main_r),
-            HubMode::TrialRunning { remaining_secs } => draw_trial(state, ctx, main_r, remaining_secs),
+            HubMode::TrialRunning { remaining_secs, snapshot } => draw_trial(state, ctx, main_r, remaining_secs, snapshot),
+            HubMode::RecoveryRequired => draw_recovery(state, ctx, main_r),
             HubMode::Installed { stale, reshell_alive } => draw_installed(state, ctx, main_r, stale, reshell_alive),
             HubMode::Working { label, close_when_done } => draw_working(ctx, main_r, &label, close_when_done),
             HubMode::Done { ok, message } => draw_done(state, ctx, main_r, ok, &message),
@@ -217,8 +224,9 @@ fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     let lang_slot = row.take_right(lang_w);
     let lang_r = RectI::from_xywh(lang_slot.left, r.top + (r.h() - m.ctrl_h) / 2, lang_slot.w(), m.ctrl_h);
     state.lang_btn_rect = lang_r;
-    state.bind(1, HubAction::OpenLangMenu);
-    draw_button(ctx, 1, lang_r, state.lang_name, ButtonKind::Secondary, true);
+    let editable = !matches!(state.mode, HubMode::Working { .. } | HubMode::RecoveryRequired);
+    if editable { state.bind(1, HubAction::OpenLangMenu); }
+    draw_button(ctx, 1, lang_r, state.lang_name, ButtonKind::Secondary, editable);
 
     let badge_h = m.px(24);
     let by = r.top + (r.h() - badge_h) / 2;
@@ -306,12 +314,31 @@ fn draw_fresh(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     );
 }
 
-fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_secs: u64) {
+fn draw_recovery(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     let m = ctx.tok.metrics;
     draw_card_shell(ctx, r, true);
-    let mut col = FlexCol::new(r.inset(m.px(20), m.px(18)), m.px(14));
+    let mut col = FlexCol::new(r.inset(m.px(24), m.px(30)), m.px(12));
+    ctx.cv.text(t!("Незавершённая операция", "Setup needs recovery", zh: "上次操作尚未完成"),
+        col.next(m.px(36)), m.font_section, 700, ctx.tok.ink_primary, TextAlign::Left, false);
+    ctx.cv.text(t!("Программа отменит незавершённую установку или закончит удаление либо очистку. Можно вернуться позже.",
+        "Setup will roll back an interrupted installation or finish pending removal or cleanup. You can close this window and return later.",
+        zh: "恢复时将按上次操作记录，回滚未完成的安装，或继续完成卸载或清理。也可以关闭窗口，稍后再处理。"),
+        col.next(m.px(72)), m.font_body, 450, ctx.tok.ink_secondary, TextAlign::Left, true);
+    let slots = grid_cells(col.next(m.px(42)), 2, m.px(42), m.px(12), 0, 2);
+    state.bind(210, HubAction::RecoverInstall);
+    draw_button(ctx, 210, slots[0], t!("Восстановить", "Complete recovery", zh: "继续恢复"), ButtonKind::Primary, true);
+    state.bind(211, HubAction::CloseApp);
+    draw_button(ctx, 211, slots[1], t!("Закрыть", "Close", zh: "关闭"), ButtonKind::Secondary, true);
+}
 
-    let hero = col.next(m.px(64));
+fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_secs: u64, snapshot: TrialSnapshot) {
+    let m = ctx.tok.metrics;
+    draw_card_shell(ctx, r, true);
+    let review = snapshot.needs_review();
+    let compact = r.h() < m.px(370);
+    let mut col = FlexCol::new(r.inset(m.px(20), m.px(12)), m.px(if compact { 8 } else { 14 }));
+
+    let hero = col.next(m.px(92));
     let mut hr = FlexRow::new(hero, m.px(12));
     let cd_r = hr.take_right(m.px(110));
     let cd_box = RectI::from_xywh(cd_r.left, hero.top + (hero.h() - m.px(42)) / 2, cd_r.w(), m.px(42));
@@ -321,7 +348,11 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
     let txt_r = hr.remaining();
     let mid = txt_r.top + m.px(26);
     ctx.cv.text(
-        if remaining_secs == 0 {
+        if snapshot.preset.is_none() {
+            t!("Профиль неполный", "Trial profile incomplete", zh: "试用配置不完整")
+        } else if review {
+            t!("Проверьте настройки", "Trial save failed or was interrupted", zh: "试用设置保存失败或意外中断")
+        } else if remaining_secs == 0 {
             t!("Требуется проверка песочницы", "Trial needs attention", zh: "试用已结束或无法确认运行状态")
         } else {
             t!("Песочница активна — реестр не изменён", "Zero-Registry Sandbox Trial Active", zh: "零注册表沙盒试用正在运行")
@@ -334,8 +365,14 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
         false,
     );
     ctx.cv.text(
-        if remaining_secs == 0 {
-            t!("Повторите установку или восстановите панель Windows и удалите пробные настройки.", "Retry installation or restore Windows and discard trial settings.", zh: "可以重试正式安装，或恢复 Windows 任务栏并清除试用设置。")
+        if snapshot.preset.is_none() {
+            t!("Восстановите панель Windows и удалите неполную копию.", "Restore the Windows taskbar and discard the incomplete copy.", zh: "可恢复 Windows 任务栏并丢弃不完整的试用配置。")
+        } else if review {
+            t!("Проверьте настройки в Studio. Подтверждение завершит сеанс и сохранит только записанные данные.",
+                "Check your changes in Studio. Confirming ends the trial and keeps only settings already saved to disk.",
+                zh: "请在 Studio 中核对并重新保存需要的修改。确认后会结束试用，只保留已写入磁盘的设置。")
+        } else if remaining_secs == 0 {
+            t!("Продолжите с сохранёнными настройками или установите WinRust.", "Resume with your saved settings or install WinRust.", zh: "可以沿用已保存的配置继续试用，或保留设置并正式安装。")
         } else {
             t!("По истечении времени панель задач Windows восстановится автоматически.", "When the timer ends, the stock Windows taskbar restores automatically.", zh: "倒计时结束后将自动退出沙盒并恢复原生 Windows 任务栏。")
         },
@@ -344,7 +381,7 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
         450,
         ctx.tok.ink_secondary,
         TextAlign::Left,
-        false,
+        true,
     );
 
     let bar_r = col.next(m.px(14));
@@ -355,15 +392,40 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
         ctx.cv.round_box(RectI::from_xywh(bar_r.left, bar_r.top, fw, bar_r.h()), m.radius_pill, Some(ctx.tok.accent), None);
     }
 
-    let stage_r = col.next(m.px(78));
-    draw_stage_preview(ctx, stage_r, state.selected_preset, t!("Начальный пресет", "Starting preset", zh: "试用初始预设"));
-
-    let btns = col.next(m.px(42));
-    let slots = grid_cells(btns, 2, m.px(42), m.px(12), 0, 2);
-    state.bind(200, HubAction::KeepAndInstall);
-    draw_button(ctx, 200, slots[0], t!("Сохранить и установить навсегда", "Keep Settings & Install Permanently", zh: "保留体验并正式安装"), ButtonKind::Primary, true);
+    if let Some(preset) = snapshot.preset {
+        if !compact {
+            draw_stage_preview(ctx, col.next(m.px(78)), preset, t!("Начальный пресет", "Starting preset", zh: "试用初始预设"));
+        }
+        let slots = grid_cells(col.next(m.px(42)), 2, m.px(42), m.px(12), 0, 2);
+        let studio = if remaining_secs == 0 {
+            t!("Продолжить в Studio (15 мин)", "Resume in Studio (15 min)", zh: "沿用配置重开 Studio（15 分钟）")
+        } else {
+            t!("Открыть Studio", "Open Studio", zh: "打开 Studio")
+        };
+        if review {
+            state.bind(202, HubAction::ResumeTrial);
+            draw_button(ctx, 202, slots[0], studio, ButtonKind::Primary, true);
+            state.bind(203, HubAction::AcceptSaved);
+            let label = if state.armed == Some(HubAction::AcceptSaved) {
+                t!("Завершить сеанс и подтвердить", "Confirm and end trial", zh: "再次点击确认并结束试用")
+            } else {
+                t!("Принять сохранённые данные", "Use saved settings", zh: "使用已保存的设置")
+            };
+            draw_button(ctx, 203, slots[1], label, ButtonKind::Secondary, true);
+        } else {
+            state.bind(200, HubAction::KeepAndInstall);
+            draw_button(ctx, 200, slots[0], t!("Сохранить и установить", "Keep Settings & Install", zh: "保留体验并正式安装"), ButtonKind::Primary, true);
+            state.bind(202, HubAction::ResumeTrial);
+            draw_button(ctx, 202, slots[1], studio, ButtonKind::Secondary, true);
+        }
+    }
     state.bind(201, HubAction::StopTrial);
-    draw_button(ctx, 201, slots[1], t!("Остановить и вернуть панель Windows", "Stop Trial & Restore Windows Taskbar", zh: "停止试用并恢复系统任务栏"), ButtonKind::Danger, true);
+    let (label, kind) = if state.armed == Some(HubAction::StopTrial) {
+        (t!("Подтвердить удаление настроек", "Confirm discarding trial settings", zh: "再次点击确认丢弃试用设置"), ButtonKind::ConfirmArmed)
+    } else {
+        (t!("Вернуть панель Windows и удалить настройки песочницы", "Restore Windows taskbar & discard trial settings", zh: "恢复 Windows 任务栏并丢弃试用设置"), ButtonKind::Danger)
+    };
+    draw_button(ctx, 201, col.next(m.px(42)), label, kind, true);
 }
 
 fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bool, reshell_alive: bool) {
@@ -440,7 +502,7 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     );
     let ur = ucol.next(m.px(38));
     state.bind(311, HubAction::UninstallArmed);
-    let (ulbl, ukind) = if state.armed_uninstall {
+    let (ulbl, ukind) = if state.armed == Some(HubAction::UninstallArmed) {
         (t!("Подтвердить удаление и вернуть Windows", "Confirm Uninstall & Restore Taskbar", zh: "再次点击确认卸载并恢复原生任务栏"), ButtonKind::ConfirmArmed)
     } else {
         (t!("Удалить WinRust Bar", "Uninstall WinRust Bar", zh: "卸载 WinRust Bar"), ButtonKind::Danger)

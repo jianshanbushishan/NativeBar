@@ -16,7 +16,7 @@ const KEEP: [&str; 5] = ["notepad-session", "regedit-backups", "registry-backups
 pub(crate) fn traces(d: &Folders) -> Vec<PathBuf> {
     let mut v = children(&d.local.join("WinRust"), |n| n.ends_with(".log"));
     v.extend(children(&d.local.join("rs-search"), |n| n.ends_with(".bin")));
-    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"reshell\log.txt"), d.temp.join("WinRust-zip"), d.temp.join("WinRust-Trial")]);
+    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"reshell\log.txt"), d.temp.join("WinRust-zip")]);
     v
 }
 
@@ -67,7 +67,8 @@ mod tests {
         r"roaming\topbar-island.txt", r"roaming\launcher-hotkey.txt", r"roaming\WinRust\shortcuts.txt", r"roaming\rust-explorer\window.txt", r"local\WinRust\search-history.tsv",
         r"local\WinRust\widgets.txt", r"local\reshell\saver_hz.txt",
     ];
-    const OTHERS: [&str; 9] = [
+    const OTHERS: [&str; 10] = [
+        r"temp\WinRust-Trial\profile\save-failed",
         r"local\Other\x.log", r"local\WinRust\notepad-session\1.txt", r"local\WinRust\regedit-backups\a.reg", r"local\WinRust\store\app\a.exe", r"local\rs-search\registry-backups\a.reg",
         r"roaming\Other\topbar-island.txt", r"roaming\WinRust\mods\own.rhai", r"roaming\notes.txt", r"temp\x.log",
     ];
@@ -104,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn trial_folder_is_swept_as_trace() {
+    fn only_trial_operations_may_discard_the_trial() {
         let root = std::env::temp_dir().join(format!("winrust-sweep-trial-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let d = Folders { roaming: root.join("roaming"), local: root.join("local"), temp: root.join("temp") };
@@ -112,7 +113,7 @@ mod tests {
         fs::create_dir_all(trial_lease.parent().unwrap()).unwrap();
         fs::write(&trial_lease, "999999").unwrap();
         assert_eq!(delete(&d, &traces(&d)), Vec::<String>::new());
-        assert!(!d.temp.join("WinRust-Trial").exists());
+        assert_eq!(fs::read(&trial_lease).unwrap(), b"999999");
         let _ = fs::remove_dir_all(&root);
     }
 

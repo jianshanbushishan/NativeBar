@@ -46,8 +46,12 @@ pub fn load_apps() {
             // .url: a game of Steam or Epic has no other shortcut
             if is("lnk") || is("appref-ms") || (is("url") && std::fs::read(&p).is_ok_and(|b| url_starts_app(&String::from_utf8_lossy(&b)))) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let entry = AppEntry::new(winrust_common::tables::start_name(&name).to_owned(), wide(&p.to_string_lossy()), false);
+                let mut entry = AppEntry::new(winrust_common::tables::start_name(&name).to_owned(), wide(&p.to_string_lossy()), false);
                 if !winrust_common::apps::is_uninstall_entry(&entry.lower) {
+                    // Windows DirEntry already carries both fields. Replacing a
+                    // shortcut in place must invalidate its cached Start image.
+                    use std::os::windows::fs::MetadataExt;
+                    entry.shortcut_version = e.metadata().ok().map(|m| (m.last_write_time(), m.len()));
                     out.push(entry);
                 }
             }
@@ -103,7 +107,9 @@ pub fn load_apps() {
         if let Some(i) = target.and_then(|t| by_target.get(t.as_str()).copied().flatten()) {
             if v[i].name != name {
                 let path = v[i].path.clone();
+                let version = v[i].shortcut_version;
                 v[i] = AppEntry::new(name, path, false);
+                v[i].shortcut_version = version;
             }
             continue;
         }
@@ -162,7 +168,8 @@ pub fn load_apps() {
     });
     uninstall::refresh(&v);
     let mut apps = APPS.lock().unwrap();
-    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path && a.group == b.group && a.loose == b.loose);
+    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path && a.group == b.group && a.loose == b.loose
+        && a.shortcut_version == b.shortcut_version);
     if !same {
         *apps = std::sync::Arc::new(v);
         APPS_GEN.fetch_add(1, Release);

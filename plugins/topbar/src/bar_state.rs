@@ -89,13 +89,12 @@ pub(crate) struct Pin {
     pub(crate) target: String,
     pub(crate) args: String,
     pub(crate) aumid: String,
-    pub(crate) icon: HICON,
+    pub(crate) revision: u64, // immutable shortcut instance, survives pin reorder
 }
 #[derive(Clone)]
 pub(crate) struct Btn {
     pub(crate) pin: Option<usize>,
     pub(crate) wins: Vec<HWND>,
-    pub(crate) icon: HICON,
     pub(crate) mon: isize,
     pub(crate) title: String,
 }

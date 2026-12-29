@@ -120,13 +120,9 @@ pub(crate) unsafe fn on_system_theme_change(hwnd: HWND) -> bool {
     false
 }
 
-/// Called from the main bar's regular timer tick. Checks sandbox lease expiration and minute-boundary
+/// Called on wall-clock changes and minute boundaries. Checks
 /// AutoDark schedule transitions without doing redundant I/O between minutes.
 pub(crate) unsafe fn tick(hwnd: HWND) {
-    if ipc::sandbox_remaining_secs() == Some(0) {
-        stop_sandbox(hwnd);
-        return;
-    }
     let cfg = autodark::config();
     let now = autodark::local_clock_now();
     let switched = TRACKER.with_borrow_mut(|tr| {

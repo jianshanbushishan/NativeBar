@@ -193,6 +193,19 @@ impl LogonSnapshot {
         Ok(Some(Self { name: name.into(), previous, folder }))
     }
 
+    /// Updates leave a disabled task alone, including its definition and triggers.
+    pub fn disabled(&self) -> Result<bool, String> {
+        let Some(task) = &self.previous else { return Ok(false) };
+        let mut enabled = Default::default();
+        unsafe { task.Settings().and_then(|s| s.Enabled(&mut enabled)) }
+            .map_err(|e| format!("task {}: {e}", self.name))?;
+        Ok(!enabled.as_bool())
+    }
+
+    pub fn mode(&self, exe: &Path, sid: &str) -> Option<TopbarMode> {
+        self.previous.as_ref().and_then(|task| action_mode(task, exe, sid))
+    }
+
     pub fn existed(&self) -> bool { self.previous.is_some() }
 
     /// Only call after our own successful registration. Avoid firing registration triggers on undo.

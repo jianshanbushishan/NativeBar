@@ -13,13 +13,15 @@ What `topbar` (+ `reshell`) changes in Windows and how that is undone. Used by b
 | `sid.rs` | pure SID parsing and interactive session selection (test target) |
 | `shell.rs` | safe PowerShell invocation helper (test target) |
 | `owned.rs` | safe install-directory cleanup leaving unrelated files untouched (test target) |
-| `put.rs` | copies an unpacked exe into place (test target) |
+| `operation.rs` | shared operation guard, intent and preconditions before the restore point |
+| `put.rs`, `put/journal.rs` | two-file replacement and durable record (test target) |
+| `topbar/recovery.rs` | restore managed startup policy and settings or finish interrupted removal |
 | `sweep.rs` | after uninstall: cleans leftover traces while preserving user settings unless requested (test target) |
 | `winreg.rs` | native Win32 registry helpers |
 
 ## Rules
 
-- An install that fails on a first install is rolled back by `install_plugin`; on an update it must leave the working copy alone.
+- `put::install_pair` rolls back failed replacements on fresh installs and updates, keeping previous binaries until startup is verified. Never invoke uninstall to undo a failed install.
 - Non-fatal problems go to `soft(what, result)`: they become a warning count and a line in `install.log`.
 - The installer is elevated. Anything a user could write (temp folders, user-owned files) must not decide what runs as SYSTEM:
   the payload is unpacked under Program Files.

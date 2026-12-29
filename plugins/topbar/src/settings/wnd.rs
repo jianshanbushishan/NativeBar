@@ -4,17 +4,24 @@
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use winrust_common::{
-    ipc::{self, StudioAnchor},
+    ipc::StudioAnchor,
     shortcuts::{self, Shortcut},
 };
-use winrust_ui::D2dCanvas;
 
 const ANIM_TIMER: usize = 1;
 const LIVE_TIMER: usize = 2;
 const LOGIN_TASK_TIMER: usize = 3;
+const TRAY_TIMER: usize = 4;
+const WATCHDOG_TIMER: usize = 5;
 
 thread_local! {
-    static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::default());
+    static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::closed());
+}
+
+pub(crate) unsafe fn finish_save(bar: HWND) { STUDIO.with(|s| save::check(s, bar)); }
+
+pub(super) unsafe fn edit(patch: ConfigPatch) {
+    if !bar_settings_locked() { STUDIO.with(|s| save::edit(s, patch)); }
 }
 
 pub(crate) fn defer_trial_stop() -> bool {
@@ -26,13 +33,36 @@ pub(crate) unsafe fn is_open() -> bool {
     !w.is_null() && IsWindow(w) != 0 && IsWindowVisible(w) != 0 && IsIconic(w) == 0
 }
 
+/// A minimized window still owns its frame. A nested bar tick during an edit
+/// must also defer reclamation until the window has finished tearing down.
+pub(crate) fn can_reclaim() -> bool {
+    STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| s.hwnd.is_null()))
+}
+
 pub(crate) unsafe fn invalidate() {
-    let w = STUDIO.with_borrow(|s| s.hwnd);
-    if !w.is_null() && IsWindow(w) != 0 {
-        preferences::invalidate();
-        STUDIO.with_borrow_mut(|s| { s.modified = None; s.locked = bar_settings_locked(); });
-        InvalidateRect(w, null(), 0);
-    }
+    let (h, scale) = STUDIO.with_borrow(|s| (s.hwnd, s.dpi_scale));
+    if h.is_null() || IsWindow(h) == 0 { return; }
+    preferences::invalidate();
+    let model = view::StudioViewModel::capture(scale);
+    let locked = bar_settings_locked();
+    STUDIO.with_borrow_mut(|s| {
+        if s.hwnd == h {
+            s.model = Some(model);
+            s.locked = locked;
+        }
+    });
+    sync_live_timer(h);
+    repaint(h);
+}
+
+/// Merge bursts of notification-icon updates. Never enumerate icons while the
+/// tray's WM_COPYDATA handler is updating its own collection.
+pub(crate) unsafe fn tray_changed() {
+    STUDIO.with_borrow_mut(|s| {
+        if !s.hwnd.is_null() && !s.tray_pending {
+            s.tray_pending = SetTimer(s.hwnd, TRAY_TIMER, 80, None) != 0;
+        }
+    });
 }
 
 pub(crate) unsafe fn bar_settings() {
@@ -58,7 +88,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             ShowWindow(existing, SW_RESTORE);
         }
         SetForegroundWindow(existing);
-        InvalidateRect(existing, null(), 0);
+        invalidate();
         return;
     }
 
@@ -105,6 +135,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         return;
     }
 
+    let model = view::StudioViewModel::capture(dpi_scale);
     STUDIO.with_borrow_mut(|s| {
         let p = anchor.pillar_index().min(TAB_COUNT - 1);
         let mut sub_tabs = [0; TAB_COUNT];
@@ -114,35 +145,73 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         *s = StudioState {
             hwnd: h,
             login_task,
+            pending_save: s.pending_save.take(),
             dpi_scale,
             active_pillar: p,
             sub_tabs,
             anchor_highlight: (anchor != StudioAnchor::Overview).then_some(anchor),
             pending_scroll_anchor: (anchor != StudioAnchor::Overview).then_some(anchor),
             locked: bar_settings_locked(),
-            ..StudioState::default()
+            model: Some(model),
+            ..StudioState::closed()
         };
     });
 
     actions::apply_window_frame(h);
     winrust_common::icons::apply(h, 1);
     sync_live_timer(h);
+    repaint(h);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
 }
 
-unsafe fn needs_live_timer() -> bool {
-    ipc::sandbox_remaining_secs().is_some()
-        || crate::pomodoro::snapshot().running
-        || clock_format::seconds()
-}
-
 unsafe fn sync_live_timer(h: HWND) {
-    if needs_live_timer() {
+    if STUDIO.with_borrow(|s| s.model.as_ref().is_some_and(view::StudioViewModel::needs_timer)) {
         SetTimer(h, LIVE_TIMER, 1000, None);
     } else {
         KillTimer(h, LIVE_TIMER);
     }
+}
+
+/// The message that changes the view invalidates its retained frame. System
+/// exposure damage goes straight to WM_PAINT and can reuse it.
+unsafe fn repaint(h: HWND) {
+    let poll = STUDIO.with_borrow_mut(|s| {
+        if s.hwnd != h { return false; }
+        s.mark_dirty();
+        let safety = s.active_pillar == 8 && s.sub_tabs[8] == 1
+            && !s.show_modified_only && s.search_query.trim().is_empty();
+        if safety && !s.login_task.busy() { s.login_task.update(true); }
+        s.login_task.busy()
+    });
+    if poll { SetTimer(h, LOGIN_TASK_TIMER, 100, None); }
+    InvalidateRect(h, null(), 0);
+}
+
+/// Reuse the bar's minute boundary instead of running a dedicated clock timer.
+pub(crate) unsafe fn refresh_live() {
+    let h = STUDIO.with_borrow(|s| s.hwnd);
+    if !h.is_null() && is_open() && !STUDIO.with_borrow(|s| s.view().needs_timer()) {
+        update_live(h);
+        repaint(h);
+    }
+}
+
+unsafe fn update_live(h: HWND) {
+    let live = view::LiveStatus::capture();
+    STUDIO.with_borrow_mut(|s| {
+        if let Some(model) = &mut s.model { model.live = live; }
+    });
+    sync_live_timer(h);
+}
+
+unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
+    let live = matches!(action, StudioAction::TogglePomodoro | StudioAction::ResetPomodoro);
+    let watchdog = matches!(action, StudioAction::StartWatchdog);
+    STUDIO.with(|studio| actions::dispatch_action(studio, h, id, action));
+    if live { update_live(h); }
+    // The watchdog creates its heartbeat after process startup.
+    if watchdog { SetTimer(h, WATCHDOG_TIMER, 1000, None); }
 }
 
 unsafe fn paint_studio(h: HWND) {
@@ -150,57 +219,14 @@ unsafe fn paint_studio(h: HWND) {
     let wdc = BeginPaint(h, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(h, &mut cr);
-    let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
-
-    let mem = CreateCompatibleDC(wdc);
-    let bmp = CreateCompatibleBitmap(wdc, cw, ch);
-    if !mem.is_null() && !bmp.is_null() {
-        let old = SelectObject(mem, bmp as HGDIOBJ);
-        let bounds = RectI::from_xywh(0, 0, cw, ch);
-        let dpi_scale = STUDIO.with_borrow(|s| s.dpi_scale);
-        let font_pct = match crate::opt(Opt::FontPct) { 0 => 100, v => v };
-        let tok = Tokens::active(dpi_scale, font_pct);
-
-        let mut cv = D2dCanvas::new(mem, bounds);
-        cv.fill_rect(bounds, tok.bg_window);
-
-        let any_active = STUDIO.with_borrow_mut(|state| {
-            let safety_visible = state.active_pillar == 8 && state.sub_tabs[8] == 1
-                && !state.show_modified_only && state.search_query.trim().is_empty();
-            state.login_task.update(safety_visible);
-            let mut focus = std::mem::take(&mut state.focus);
-            focus.begin_frame();
-            {
-                let mut ctx = UiCtx {
-                    cv: &mut cv,
-                    tok: &tok,
-                    focus: &mut focus,
-                    hover_id: state.hover_id,
-                    pressed_id: state.pressed_id,
-                };
-                render_studio(state, &mut ctx);
-            }
-            state.focus = focus;
-            state.springs.any_active()
+    if !wdc.is_null() && cr.right > 0 && cr.bottom > 0 {
+        let active = STUDIO.with_borrow_mut(|s| {
+            if s.hwnd != h { return false; }
+            s.present(wdc, RectI::from_xywh(0, 0, cr.right, cr.bottom));
+            s.springs.any_active()
         });
-
-        BitBlt(wdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteObject(bmp as HGDIOBJ);
-        DeleteDC(mem);
-
-        if any_active {
-            SetTimer(h, ANIM_TIMER, 16, None);
-        } else {
-            KillTimer(h, ANIM_TIMER);
-        }
-        sync_live_timer(h);
-        if STUDIO.with_borrow(|s| s.login_task.busy()) {
-            SetTimer(h, LOGIN_TASK_TIMER, 100, None);
-        }
-    } else {
-        if !bmp.is_null() { DeleteObject(bmp as HGDIOBJ); }
-        if !mem.is_null() { DeleteDC(mem); }
+        if active { SetTimer(h, ANIM_TIMER, 16, None); }
+        else { KillTimer(h, ANIM_TIMER); }
     }
     EndPaint(h, &ps);
 }
@@ -210,16 +236,21 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match msg {
         WM_PAINT => paint_studio(h),
+        save::READY => finish_save(h),
+        WM_TIMER if wp == save::TIMER => finish_save(h),
         WM_CLOSE if STUDIO.with_borrow_mut(save::defer_close) => return 0,
-        WM_SETTINGCHANGE | WM_SETFOCUS => {
-            preferences::invalidate();
-            STUDIO.with_borrow_mut(|s| s.modified = None);
-            InvalidateRect(h, null(), 0);
+        WM_SETFOCUS => {
+            // Opening already captured the settings before the very first paint.
+            if STUDIO.with_borrow(|s| s.frame.is_some()) { invalidate(); }
         }
-        WM_TIMER if wp == save::TIMER => STUDIO.with(|s| save::check(s, h)),
+        WM_TIMECHANGE => {
+            update_live(h);
+            repaint(h);
+        }
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_FONTCHANGE => invalidate(),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
-            InvalidateRect(h, null(), 0);
+            repaint(h);
         }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp as *mut MINMAXINFO);
@@ -230,14 +261,24 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             };
         }
         WM_DPICHANGED => {
-            let dpi = GetDpiForWindow(h);
-            let new_scale = if dpi > 0 { dpi as f32 / 96.0 } else { (wp & 0xFFFF) as f32 / 96.0 };
-            STUDIO.with_borrow_mut(|s| s.dpi_scale = new_scale.clamp(0.75, 4.0));
+            let dpi = (wp & 0xFFFF) as u32;
+            let new_scale = if dpi > 0 { dpi } else { GetDpiForWindow(h) } as f32 / 96.0;
+            let scale = new_scale.clamp(0.75, 4.0);
+            // A captured drag uses the old window's pixel coordinates. Finish
+            // it before relayout. WM_CAPTURECHANGED re-enters this procedure.
+            let end_drag = STUDIO.with_borrow(|s| {
+                s.dpi_scale != scale && (s.dragging_scroll.is_some() || s.dragging_slider.is_some())
+            });
+            if end_drag && GetCapture() == h { ReleaseCapture(); }
+            STUDIO.with_borrow_mut(|s| {
+                s.scroll.rescale(s.dpi_scale, scale);
+                s.dpi_scale = scale;
+            });
             if lp != 0 {
                 let r = &*(lp as *const RECT);
                 SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            InvalidateRect(h, null(), 0);
+            invalidate();
         }
         WM_TIMER => {
             if wp == ANIM_TIMER {
@@ -245,12 +286,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 if !active {
                     KillTimer(h, ANIM_TIMER);
                 }
-                InvalidateRect(h, null(), 0);
-            } else if wp == LIVE_TIMER {
-                if !needs_live_timer() {
-                    KillTimer(h, LIVE_TIMER);
-                }
-                InvalidateRect(h, null(), 0);
+                repaint(h);
+            } else if wp == LIVE_TIMER || wp == WATCHDOG_TIMER {
+                if wp == WATCHDOG_TIMER { KillTimer(h, wp); }
+                update_live(h);
+                repaint(h);
+            } else if wp == TRAY_TIMER {
+                KillTimer(h, TRAY_TIMER);
+                let tray = view::TraySnapshot::capture();
+                STUDIO.with_borrow_mut(|s| {
+                    s.tray_pending = false;
+                    if let Some(model) = &mut s.model { model.tray = tray; }
+                });
+                repaint(h);
             } else if wp == LOGIN_TASK_TIMER {
                 // No redraws while waiting for UAC. Stop polling as soon as the worker replies.
                 let busy = STUDIO.with_borrow_mut(|s| {
@@ -259,7 +307,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 });
                 if !busy {
                     KillTimer(h, LOGIN_TASK_TIMER);
-                    InvalidateRect(h, null(), 0);
+                    repaint(h);
                 }
             }
         }
@@ -271,6 +319,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 dwHoverTime: 0,
             };
             TrackMouseEvent(&mut te);
+            let mut preview = None;
             let handled_drag = STUDIO.with_borrow_mut(|s| {
                 if let Some((_id, track)) = s.dragging_slider {
                     if !s.locked && s.pending_save.is_none() {
@@ -278,7 +327,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         let pct = (frac * 100.0).round() as u8;
                         if s.drag_opacity_pct != Some(pct) {
                             s.drag_opacity_pct = Some(pct);
-                            actions::preview_opacity_pct(pct);
+                            preview = Some(pct);
                             return true;
                         }
                         return false;
@@ -288,15 +337,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     return false;
                 }
                 if let Some((start_y, start_off)) = s.dragging_scroll {
-                    let travel = s.scroll_track.h().max(1);
+                    let travel = s.layout.map_or(1, |layout| layout.scrollbar.h().max(1));
                     let delta = ((y - start_y) as i64 * s.scroll.content_h.max(1) as i64 / travel as i64) as i32;
                     s.scroll.offset = (start_off + delta).clamp(0, s.scroll.max_offset());
                     return true;
                 }
                 false
             });
+            // Changing layered window styles may dispatch synchronous messages.
+            if let Some(pct) = preview { actions::preview_opacity_pct(pct); }
             if handled_drag {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
                 return 0;
             }
             let changed = STUDIO.with_borrow_mut(|s| {
@@ -305,13 +356,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 prev != now
             });
             if changed {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
             }
         }
         WM_MOUSELEAVE => {
             let changed = STUDIO.with_borrow_mut(|s| s.hover_id.take().is_some());
             if changed {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
             }
         }
         WM_LBUTTONDOWN => {
@@ -319,16 +370,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             enum Press { Slider(u32, RectI, u8), Scroll(i32, i32), Node(u32), None }
             let press = STUDIO.with_borrow_mut(|s| {
                 s.focus.set_pointer_mode();
-                if s.scroll_track.contains(x, y) && s.scroll.max_offset() > 0 {
+                if s.layout.is_some_and(|layout| layout.scrollbar.contains(x, y)) && s.scroll.max_offset() > 0 {
                     return Press::Scroll(y, s.scroll.offset);
                 }
-                if let Some(&(id, track)) = s.slider_tracks.iter().find(|(_, tr)| tr.contains(x, y)) {
-                    if !s.locked && s.pending_save.is_none() {
+                if let Some(node) = s.focus.hit_test(x, y) {
+                    let id = node.id;
+                    if node.role == winrust_ui::UiRole::Slider && !s.locked && s.pending_save.is_none() {
+                        let track = node.rect;
                         let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
                         return Press::Slider(id, track, (frac * 100.0).round() as u8);
                     }
-                }
-                if let Some(id) = s.focus.hit_test(x, y).map(|n| n.id) {
                     s.pressed_id = Some(id);
                     if !matches!(id, 1 | 3206 | 4096) {
                         s.active_input = ActiveInput::None;
@@ -356,12 +407,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 Press::Node(id) => {
                     let act = STUDIO.with_borrow(|s| s.actions.get(&id).cloned());
                     if let Some(a) = act {
-                        STUDIO.with(|studio| actions::dispatch_action(studio, h, id, a));
+                        dispatch(h, id, a);
                     }
                 }
                 Press::None => {}
             }
-            InvalidateRect(h, null(), 0);
+            repaint(h);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             let commit_opacity = STUDIO.with_borrow_mut(|s| {
@@ -371,13 +422,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 s.drag_opacity_pct.take()
             });
             if let Some(pct) = commit_opacity {
-                STUDIO.with_borrow_mut(|s| s.modified = None);
-                actions::apply_opacity_pct(pct);
+                STUDIO.with(|s| save::edit(s, actions::opacity_patch(pct)));
+                STUDIO.with_borrow_mut(|s| {
+                    if s.pending_save.is_some() && let Some(model) = &mut s.model { model.opacity = pct; }
+                });
             }
             if msg == WM_LBUTTONUP {
                 ReleaseCapture();
             }
-            InvalidateRect(h, null(), 0);
+            repaint(h);
         }
         WM_MOUSEWHEEL => {
             let delta = (wp >> 16) as i16 as i32;
@@ -387,12 +440,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 px
             });
             if step != 0 {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
             }
         }
         WM_KILLFOCUS => {
             if STUDIO.with_borrow_mut(|s| s.armed_confirm.take().is_some()) {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
             }
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -411,12 +464,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     s.active_input = ActiveInput::GlobalSearch;
                     s.focus.set_focus(Some(1), true);
                 });
-                InvalidateRect(h, null(), 0);
+                repaint(h);
                 return 0;
             }
             if ctrl && vk == b'Z' as u32 && STUDIO.with_borrow(|s| s.active_input == ActiveInput::None) {
-                STUDIO.with(|studio| actions::dispatch_action(studio, h, 32, StudioAction::UndoLast));
-                InvalidateRect(h, null(), 0);
+                dispatch(h, 32, StudioAction::UndoLast);
+                repaint(h);
                 return 0;
             }
             let input_mode = STUDIO.with_borrow(|s| s.active_input);
@@ -436,7 +489,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                                 buf.clear();
                             }
                         });
-                        InvalidateRect(h, null(), 0);
+                        repaint(h);
                         return 0;
                     }
                     0x08 => {
@@ -446,7 +499,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                             ActiveInput::ShortcutSearch => { s.shortcut_search.pop(); }
                             ActiveInput::None => {}
                         });
-                        InvalidateRect(h, null(), 0);
+                        repaint(h);
                         return 0;
                     }
                     0x0D | 0x09 => {
@@ -462,15 +515,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 0x09 => {
                     let shift = GetKeyState(VK_SHIFT as i32) < 0;
                     step_and_reveal(!shift);
-                    InvalidateRect(h, null(), 0);
+                    repaint(h);
                 }
                 0x28 | 0x27 => {
                     step_and_reveal(true);
-                    InvalidateRect(h, null(), 0);
+                    repaint(h);
                 }
                 0x26 | 0x25 => {
                     step_and_reveal(false);
-                    InvalidateRect(h, null(), 0);
+                    repaint(h);
                 }
                 0x20 | 0x0D => {
                     let hit = STUDIO.with_borrow(|s| {
@@ -478,8 +531,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         Some((id, s.actions.get(&id).cloned()?))
                     });
                     if let Some((id, a)) = hit {
-                        STUDIO.with(|studio| actions::dispatch_action(studio, h, id, a));
-                        InvalidateRect(h, null(), 0);
+                        dispatch(h, id, a);
+                        repaint(h);
                     }
                 }
                 _ => return DefWindowProcW(h, msg, wp, lp),
@@ -509,24 +562,37 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 false
             });
             if typing {
-                InvalidateRect(h, null(), 0);
+                repaint(h);
                 return 0;
             }
         }
         WM_DESTROY => {
-            D2dCanvas::release_cached_target();
+            KillTimer(h, WATCHDOG_TIMER);
+            KillTimer(h, TRAY_TIMER);
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
             KillTimer(h, LOGIN_TASK_TIMER);
             STUDIO.with_borrow_mut(|s| {
-                s.hwnd = null_mut();
-                s.recording_action = None;
-                s.armed_confirm = None;
+                *s = StudioState {
+                    login_task: std::mem::take(&mut s.login_task),
+                    pending_save: s.pending_save.take(),
+                    ..StudioState::closed()
+                };
             });
+            // The frame and text layouts are gone. Let the existing bar tick
+            // reclaim their heap pages only after repeated opens have stopped.
+            crate::residency::after_burst();
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
     0
+}
+
+#[test]
+fn reclamation_defers_during_studio_mutation() {
+    assert!(can_reclaim());
+    STUDIO.with_borrow_mut(|_| assert!(!can_reclaim()));
+    assert!(can_reclaim());
 }
 
 unsafe fn step_and_reveal(forward: bool) {
@@ -542,7 +608,7 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
     }
     if vk == VK_ESCAPE as u32 {
         STUDIO.with_borrow_mut(|s| s.recording_action = None);
-        InvalidateRect(h, null(), 0);
+        repaint(h);
         return;
     }
     let next = if vk == VK_BACK as u32 {
@@ -554,10 +620,10 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
         STUDIO.with_borrow_mut(|s| {
             s.set_status(t!("Нужен модификатор (Ctrl / Alt / Shift / Win)", "Global shortcut requires a modifier key", zh: "全局快捷键需搭配修饰键（Ctrl/Alt/Shift/Win）"), false);
         });
-        InvalidateRect(h, null(), 0);
+        repaint(h);
         return;
     }
     let prev = shortcuts::cached_table()[act as usize];
-    STUDIO.with(|s| save::start(s, h, save::Request::Bind(act, next, prev), false));
-    InvalidateRect(h, null(), 0);
+    STUDIO.with(|s| save::start(s, save::Request::Bind(act, next, prev)));
+    repaint(h);
 }

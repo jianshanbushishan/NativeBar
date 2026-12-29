@@ -1,4 +1,4 @@
-//! Return unused heap space once a burst of Shell/COM allocations has settled.
+//! Return unused heap space once a burst of Shell/COM or Studio allocations has settled.
 //! No dedicated timer, polling of memory counters, or eviction of live working-set pages.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows_sys::Win32::System::{
@@ -21,19 +21,42 @@ fn take_due(due: &AtomicU64, now: u64, last: u64) -> bool {
         && due.compare_exchange(at, 0, Relaxed, Relaxed).is_ok()
 }
 
-/// Called on the existing 1 s bar tick. Heap optimization can acquire allocator
+fn queue_if_due(due: &AtomicU64, now: u64, last: u64, submit: impl FnOnce() -> bool) -> bool {
+    if !take_due(due, now, last) { return false; }
+    if submit() { return true; }
+    // Retry later without overwriting any newer request from another thread.
+    due.fetch_max(now + QUIET_MS, Relaxed);
+    false
+}
+
+/// Called on the existing bar status tick. Heap optimization can acquire allocator
 /// locks, so never do it in the window procedure or while a panel is open.
 pub(crate) fn on_tick() {
     thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-    if DUE.load(Relaxed) == 0 || crate::fly::any_open() { return; }
+    if DUE.load(Relaxed) == 0 || crate::fly::any_open() || !crate::settings::can_reclaim() { return; }
     let now = unsafe { crate::now_ms() };
-    if !take_due(&DUE, now, LAST.get()) { return; }
     unsafe extern "system" fn run(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
         reclaim();
     }
-    if unsafe { TrySubmitThreadpoolCallback(Some(run), std::ptr::null_mut(), std::ptr::null()) } != 0 {
+    if queue_if_due(&DUE, now, LAST.get(), || unsafe {
+        TrySubmitThreadpoolCallback(Some(run), std::ptr::null_mut(), std::ptr::null()) != 0
+    }) {
         LAST.set(now);
     }
+}
+
+#[test]
+fn failed_submit_retries_after_quiet_and_preserves_newer_requests() {
+    let due = AtomicU64::new(QUIET_MS);
+    assert!(!queue_if_due(&due, QUIET_MS, 0, || false));
+    assert!(!queue_if_due(&due, QUIET_MS + 1, 0, || panic!("early retry")));
+    assert!(!queue_if_due(&due, 2 * QUIET_MS, 0, || {
+        due.store(4 * QUIET_MS, Relaxed);
+        false
+    }));
+    assert!(!queue_if_due(&due, 3 * QUIET_MS, 0, || panic!("newer request lost")));
+    assert!(queue_if_due(&due, 4 * QUIET_MS, 0, || true));
+    assert_eq!(due.load(Relaxed), 0);
 }
 
 pub(crate) fn reclaim() -> bool {

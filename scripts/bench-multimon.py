@@ -1,12 +1,16 @@
 """Benchmark secondary-bar painting on Windows without starting the desktop shell.
 
 Run from the repository root with cached Cargo dependencies:
-    python -X utf8 scripts/bench-multimon.py --base ca6b844d --rounds 4
+    python -X utf8 scripts/bench-multimon.py --base target/m456-before/source.zip --rounds 3
 
 Only disposable copies receive probes. Real hidden STATIC windows belonging to
 the test process stand in for 16 app groups split across two logical monitors.
 The primary is 1920x1080 at 100%. Only secondary horizontal content is drawn
 to a DIB. Neither DWM presentation nor physical monitor discovery is timed.
+The legacy model already has primary icons. M4 starts cold, measures the first
+fallback paint, then pumps completions until every visible window has a cached
+image at its target size. All test windows belong to one executable, so M4
+can share its image. No shell extraction is allowed on the M4 UI thread.
 """
 import argparse
 import io
@@ -38,7 +42,7 @@ fn bench_secondary() {
         assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
         let dpi: i32 = std::env::var("BENCH_DPI").unwrap().parse().unwrap();
         let (width, height) = if dpi == 150 { (2560, 1440) } else { (1920, 1080) };
-        BASE.set(1.0);
+        // SET_BASE
         SCALE.set(dpi as f32 / 100.0);
         opt_vals()[Opt::OwnMonitor as usize].store(1, Relaxed);
         let cr = RECT { left: 0, top: 0, right: width, bottom: sc(48) };
@@ -56,18 +60,15 @@ fn bench_secondary() {
         assert_ne!(secondary, 0);
         let primary = isize::MIN;
         assert_ne!(secondary, primary);
-        let icon = LoadIconW(null_mut(), IDI_APPLICATION);
-        assert!(!icon.is_null());
+        // INIT_ICONS
         let windows: Vec<_> = (0..32).map(|_| window()).collect();
-        let mut groups = vec![Btn { pin: None, wins: vec![], icon, mon: 0, title: String::new() }];
+        let mut groups = vec![Btn { pin: None, wins: vec![], /* ICON */ mon: 0, title: String::new() }];
         let mut ids = HashMap::new();
         for (i, pair) in windows.chunks_exact(2).enumerate() {
             ids.insert(pair[0], primary);
             ids.insert(pair[1], secondary);
-            for &w in pair {
-                META.with_borrow_mut(|m| m.insert(w as usize, (std::process::id(), 1, String::new(), icon)));
-            }
-            groups.push(Btn { pin: None, wins: pair.to_vec(), icon, mon: 0, title: format!("App {i}") });
+            // LEGACY_META
+            groups.push(Btn { pin: None, wins: pair.to_vec(), /* ICON */ mon: 0, title: format!("App {i}") });
         }
         let split = || by_monitor(groups.clone(), primary, |w| ids[&w]);
         let (btns, n) = split();
@@ -91,11 +92,13 @@ fn bench_secondary() {
         SetBkMode(dc, TRANSPARENT as i32);
         let fonts = bar_fonts();
         let paint = || {
+            // BEGIN_FRAME
             let old = SelectObject(dc, fonts[0]);
             fill(dc, cr, pal().bg, 0);
             winrust_common::dwrite::begin_text_frame(dc, width, cr.bottom);
             paint_horiz(bar, dc, cr, fonts);
             winrust_common::dwrite::finish_text_frame();
+            // END_FRAME
             SelectObject(dc, old);
             assert_ne!(GdiFlush(), 0);
         };
@@ -127,7 +130,7 @@ fn bench_secondary() {
         let split_ns = t.elapsed().as_nanos() / 10000;
         eprintln!("\nsecondary dpi={dpi} width={width} first_us={first} icons_ready_us={ready} p50_ns={} p95_ns={} cpu_500_us={cpu_us} private_kib={} ws_kib={} clone_split_ns={split_ns}",
             samples[249], samples[474], m.PrivateUsage/1024, m.WorkingSetSize/1024);
-        clear_icons();
+        // RELEASE_ICONS
         slot.get().release();
         ReleaseDC(bar, wdc);
         for w in windows.into_iter().chain([bar]) { DestroyWindow(w); }
@@ -135,6 +138,46 @@ fn bench_secondary() {
         windows::Win32::System::Com::CoUninitialize();
     }
 }
+"""
+
+LEGACY_META = r"""
+            for &w in pair {
+                META.with_borrow_mut(|m| m.insert(w as usize, (std::process::id(), 1, String::new(), icon)));
+            }
+"""
+
+SERVICE_PROBE = r"""
+#[cfg(test)]
+pub(crate) fn bench_loaded(visible: &[(HWND, i32)]) -> bool {
+    SERVICE.with_borrow(|s| {
+        s.work.lock().unwrap().pending.is_empty() && visible.iter().all(|&(w, px)| {
+            s.windows.get(&Window::of(w)).is_some_and(|meta| {
+                let key = Key::Image(Source::App(meta.art.clone()), px);
+                s.bar.entries.get(&key).is_some_and(|e| e.icon.0.is_some())
+            })
+        })
+    })
+}
+"""
+
+SERVICE_WAIT = r"""
+        let visible: Vec<_> = windows.chunks_exact(2).zip(row.iter().skip(1))
+            .map(|(pair, &(_, bw))| (pair[1], bar_compact_icon().min(bw - sc(6)))).collect();
+        assert_eq!(visible.len(), 16);
+        while !icon_service::bench_loaded(&visible) {
+            let mut msg: MSG = zeroed();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.hwnd == bar && msg.message == icon_service::READY {
+                    icon_service::drain(bar);
+                    // The first metadata batch enables the actual image requests.
+                    if !icon_service::bench_loaded(&visible) { paint(); }
+                } else {
+                    DispatchMessageW(&msg);
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "service icons not ready");
+            std::thread::yield_now();
+        }
 """
 
 WAIT = r"""
@@ -156,8 +199,10 @@ WAIT = r"""
 
 def snapshot(dst, revision):
     if revision:
-        data = subprocess.check_output(["git", "archive", "--format=zip", revision])
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        source = Path(revision)
+        if not source.is_file():
+            source = io.BytesIO(subprocess.check_output(["git", "archive", "--format=zip", revision]))
+        with zipfile.ZipFile(source) as archive:
             archive.extractall(dst)
     else:
         names = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -167,8 +212,42 @@ def snapshot(dst, revision):
                 out.parent.mkdir(exist_ok=True, parents=True)
                 shutil.copyfile(name, out)
     second = dst / "plugins/topbar/src/second"
+    # Source-only zip snapshots omit this static include_bytes! dependency.
+    mask = Path("plugins/topbar/src/status/system-icons.alpha")
+    if not (dst / mask).exists():
+        shutil.copyfile(mask, dst / mask)
     icons = second / "icons.rs"
+    service = second.parent / "icon_service.rs"
     probe = PROBE
+    if (second.parent / "paint/apps_damage.rs").exists():
+        probe = probe.replace("// BEGIN_FRAME", "paint::apps_damage::begin(bar, cr, bar_alpha());")
+        probe = probe.replace("// END_FRAME", "paint::apps_damage::finish(bar, true);")
+    if service.exists():
+        with service.open("a", encoding="utf8") as stream:
+            stream.write(SERVICE_PROBE)
+        probe = probe.replace("// INIT_ICONS", """
+        crate::BENCH_UI.set(std::thread::current().id()).unwrap();
+        icon_service::attach(bar);""")
+        probe = probe.replace("// WAIT_FOR_ICONS", SERVICE_WAIT)
+        probe = probe.replace("// RELEASE_ICONS", "icon_service::shutdown();")
+        with (second.parent / "main.rs").open("a", encoding="utf8") as stream:
+            stream.write("\nstatic BENCH_UI: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();\n")
+        for module, names in (("icons", ["item_icon"]), ("win_icon", ["inspect_window", "window_copy"]),
+                              ("msix", ["win_aumid", "win_relaunch_icon", "relaunch_icon"])):
+            path = second.parent / "apps" / (module + ".rs")
+            text = path.read_text(encoding="utf8")
+            for name in names:
+                offset = text.index("{", text.index("unsafe fn " + name + "(")) + 1
+                guard = f'\n    assert_ne!(crate::BENCH_UI.get(), Some(&std::thread::current().id()), "UI called {name}");'
+                text = text[:offset] + guard + text[offset:]
+            path.write_text(text, encoding="utf8")
+    else:
+        probe = probe.replace("// SET_BASE", "BASE.set(1.0);")
+        probe = probe.replace("// INIT_ICONS", """
+        let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+        assert!(!icon.is_null());""")
+        probe = probe.replace("// LEGACY_META", LEGACY_META).replace("/* ICON */", "icon,")
+        probe = probe.replace("// RELEASE_ICONS", "clear_icons();")
     if icons.exists():
         with icons.open("a", encoding="utf8") as stream:
             stream.write("""
@@ -178,7 +257,7 @@ pub(super) fn bench_loaded() -> usize {
 }
 """)
         probe = probe.replace("// WAIT_FOR_ICONS", WAIT)
-    else:
+    elif not service.exists():
         probe = probe.replace("{Duration, Instant}", "Instant")
     with (second / "draw.rs").open("a", encoding="utf8") as stream:
         stream.write(probe)

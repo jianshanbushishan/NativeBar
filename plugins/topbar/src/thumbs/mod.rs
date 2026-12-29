@@ -1,7 +1,6 @@
 //! topbar: window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92).
 //! (split out of main.rs; shares its items through `super::*`)
 use super::*;
-use std::collections::HashSet;
 use windows_sys::Win32::{
     Foundation::SIZE,
     Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties},
@@ -16,8 +15,6 @@ const MEDIA_H: i32 = 34; // bottom transport strip for media-playing apps (#572)
 /// The close box glyph: U+E711 (ChromeClose) from the icon font, see `close_glyph`.
 const CLOSE_GLYPH: &str = "\u{E711}";
 const PV_MEDIA_REFRESH: u32 = WM_APP + 52; // background SMTC read finished while preview is open
-pub(crate) const CARD_ICON_READY: u32 = WM_APP + 53; // the icon worker finished one (sent to either popup)
-const EXE_CARD_CAP: usize = 128; // more programs than anyone has open; past that they are loaded again
 
 /// `n` cards of `cw` x `ch` in rows that fit `aw` x `ah`: the rows are balanced, a short last row is centered, and the
 /// cards shrink (down to a third) when there are too many. Returns the card rects from (0,0) and the total width / height.
@@ -139,7 +136,7 @@ pub(crate) use cards::paint;
 pub(crate) use dirty::{card_paint_pad, clamp_paint_rect, inflate_rect, invalidate_cards, rects_intersect};
 #[cfg(test)]
 pub(crate) use dirty::dirty_cards_rect;
-pub(crate) use icons::{Thumbnail, clear_exe_cards, next_card, take_exe_icons, unregister};
+pub(crate) use icons::{Thumbnail, next_card, unregister};
 pub(crate) use preview_state::{PVWND, mouse_down};
 pub(crate) use preview_wnd::{hide_preview, preview_of, preview_open_on_bar, preview_open_on_primary, pv_proc, show_preview, show_preview_on, show_preview_pinned};
 

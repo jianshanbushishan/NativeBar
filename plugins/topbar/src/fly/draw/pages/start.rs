@@ -118,7 +118,8 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 if *bottom <= sy || *top >= sy + height {
                     if *bottom > sy - height && *top < sy + height * 2
                         && let Some(app) = layout.app(*idx).filter(|a| !a.is_group) {
-                        prefetch_missing(&app.path, icons.pin);
+                        let recent = layout.horizontal_recent && *idx < layout.recent_count;
+                        prefetch_missing(&app.path, if recent { icons.recent } else if *tile { icons.pin } else { icons.list });
                     }
                     continue;
                 }
@@ -152,7 +153,8 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                     text(dc, if folder == Some(lock_open_group().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, at, pal().accent, DT_CENTER);
                     SelectObject(dc, f_txt);
                 } else {
-                    let ic = cached_icon(&app.path, icons.pin);
+                    let held = cached_icon(&app.path, icon_size);
+                    let ic = held.handle();
                     if !ic.is_null() {
                         let (ix, iy) = if *tile { ((rc.left + rc.right - icon_size) / 2, rc.top + sc(if recent { 7 } else { 10 })) } else { (rc.left + sc(12), (rc.top + rc.bottom - icon_size) / 2) };
                         DrawIconEx(dc, ix, iy, ic, icon_size, icon_size, 0, null_mut(), DI_NORMAL);

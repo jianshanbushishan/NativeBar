@@ -68,7 +68,7 @@ impl Lang {
             Lang::Pl => Lang::En,
         }
     }
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW", "ko", "uk", "ar", "pl"][self as usize]
     }
     /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`, `uk`, `ar`, `pl`; `zh-CN`, `zh_CN`, `ar-SA`, and `ar_SA` work too).
@@ -100,6 +100,7 @@ static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `L
 static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
 pub(crate) fn file() -> Option<PathBuf> {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("shared/lang.txt")); }
     // Debug builds and tests can isolate the file under WINRUST_TEST_ROOT; release builds always use Windows' ProgramData.
     if cfg!(debug_assertions) {
         if let Some(root) = std::env::var_os("WINRUST_TEST_ROOT") {
@@ -109,8 +110,33 @@ pub(crate) fn file() -> Option<PathBuf> {
     Some(PathBuf::from(launch::program_data_dir()).join("WinRust").join("lang.txt"))
 }
 
+thread_local! {
+    static SCOPED_LANG: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
+/// Render a complete scene in one language without polling lang.txt mid-frame.
+pub fn with_language<T>(language: Lang, draw: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Lang>);
+    impl Drop for Restore {
+        fn drop(&mut self) { SCOPED_LANG.set(self.0); }
+    }
+    let _guard = Restore(SCOPED_LANG.replace(Some(language)));
+    draw()
+}
+
+#[test]
+fn language_scopes_are_nested_and_local_to_the_caller() {
+    assert_eq!(SCOPED_LANG.get(), None);
+    with_language(Lang::Zh, || {
+        assert_eq!(with_language(Lang::Ja, lang), Lang::Ja);
+        assert_eq!(lang(), Lang::Zh);
+    });
+    assert_eq!(SCOPED_LANG.get(), None);
+}
+
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
 pub fn lang() -> Lang {
+    if let Some(language) = SCOPED_LANG.get() { return language; }
     if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
         reload_lang(); // another WinRust program may have switched it
     }

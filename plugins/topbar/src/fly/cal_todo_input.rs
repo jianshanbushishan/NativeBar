@@ -3,13 +3,46 @@
 use super::*;
 use windows_sys::Win32::UI::Input::Ime::*;
 
+type Day = (i32, i32, i32);
+pub(super) type Moment = (Day, (u8, u8));
+
+fn shift(((y, m, d), (h, min)): Moment, delta: i32) -> Moment {
+    let serial = calendar::days_from_civil(y, m as u32, d as u32);
+    let days = (i32::from(h) * 60 + i32::from(min) + delta).div_euclid(24 * 60);
+    (cal_wheel::glide::day_date(serial + days), crate::todo::step_hm(h, min, delta))
+}
+
+fn in_fifteen_minutes(day: Option<Day>) -> Moment {
+    let now = unsafe { crate::display_now() };
+    let today = (now.wYear as i32, now.wMonth as i32, now.wDay as i32);
+    let hm = (now.wHour as u8, now.wMinute as u8);
+    // Opening the picker on another day respects that choice. The +15m shortcut
+    // always means fifteen minutes from now, even across New Year.
+    let target = shift((today, hm), 15);
+    match day {
+        Some(picked) if picked != today => (picked, target.1),
+        _ => target,
+    }
+}
+
+fn select(day: Day) {
+    CAL.set((day.0, day.1));
+    SELDAY.set(day);
+}
+
+#[derive(Default)]
+struct Draft {
+    text: String,
+    reminder: Option<(u8, u8)>,
+    failed_day: Option<Day>,
+}
+
 thread_local! {
     static TODO_FOCUS: Cell<bool> = const { Cell::new(false) };
-    static TODO_DRAFT: RefCell<String> = const { RefCell::new(String::new()) };
+    static TODO_DRAFT: RefCell<Draft> = RefCell::default();
     static CAL_PREEDIT: RefCell<String> = const { RefCell::new(String::new()) };
-    static TODO_DRAFT_REM: Cell<Option<(u8, u8)>> = const { Cell::new(None) };
     static TODO_REM_OPEN: Cell<bool> = const { Cell::new(false) };
-    static TODO_EDIT_REM: Cell<Option<(u64, u8, u8)>> = const { Cell::new(None) };
+    static TODO_EDIT_REM: Cell<Option<(u64, Moment)>> = const { Cell::new(None) };
     static TODO_SHOW_ALL: Cell<bool> = const { Cell::new(false) };
     static TODO_SCROLL: Cell<usize> = const { Cell::new(0) };
     static NOTIF_COLLAPSED: Cell<bool> = const { Cell::new(false) };
@@ -17,9 +50,12 @@ thread_local! {
 
 pub(super) fn reset_on_open() {
     TODO_FOCUS.set(false);
-    TODO_DRAFT.set(String::new());
+    if let Some(day) = TODO_DRAFT.with_borrow(|d| d.failed_day) {
+        select(day);
+    } else {
+        TODO_DRAFT.set(Draft::default());
+    }
     CAL_PREEDIT.set(String::new());
-    TODO_DRAFT_REM.set(None);
     TODO_REM_OPEN.set(false);
     TODO_EDIT_REM.set(None);
     TODO_SCROLL.set(0);
@@ -32,11 +68,12 @@ pub(super) fn set_focused(on: bool) {
     }
 }
 
-pub(super) fn draft() -> String { TODO_DRAFT.with_borrow(Clone::clone) }
+pub(super) fn draft() -> String { TODO_DRAFT.with_borrow(|d| d.text.clone()) }
 pub(super) fn preedit() -> String { CAL_PREEDIT.with_borrow(Clone::clone) }
-pub(super) fn draft_rem() -> Option<(u8, u8)> { TODO_DRAFT_REM.get() }
+pub(super) fn draft_rem() -> Option<(u8, u8)> { TODO_DRAFT.with_borrow(|d| d.reminder) }
+fn set_draft_rem(reminder: Option<(u8, u8)>) { TODO_DRAFT.with_borrow_mut(|d| d.reminder = reminder); }
 pub(super) fn rem_open() -> bool { TODO_REM_OPEN.get() || TODO_EDIT_REM.get().is_some() }
-pub(super) fn edit_rem() -> Option<(u64, u8, u8)> { TODO_EDIT_REM.get() }
+pub(super) fn edit_rem() -> Option<(u64, Moment)> { TODO_EDIT_REM.get() }
 pub(super) fn show_all() -> bool { TODO_SHOW_ALL.get() }
 pub(super) fn scroll() -> usize { TODO_SCROLL.get() }
 pub(super) fn set_scroll(v: usize) { TODO_SCROLL.set(v); }
@@ -55,68 +92,57 @@ pub(super) fn toggle_draft_rem() {
     TODO_EDIT_REM.set(None);
     let open = !TODO_REM_OPEN.get();
     TODO_REM_OPEN.set(open);
-    if open && TODO_DRAFT_REM.get().is_none() {
-        let now = unsafe { crate::display_now() };
-        TODO_DRAFT_REM.set(Some(crate::todo::step_hm(now.wHour as u8, now.wMinute as u8, 15)));
+    if open && draft_rem().is_none() {
+        let (day, hm) = in_fifteen_minutes(Some(pick_day()));
+        select(day);
+        set_draft_rem(Some(hm));
     }
 }
 
-pub(super) fn toggle_edit_rem(id: u64, existing: Option<(u8, u8)>) {
+pub(super) fn toggle_edit_rem(item: &crate::todo::TodoItem) {
     TODO_REM_OPEN.set(false);
-    if TODO_EDIT_REM.get().is_some_and(|(cur, _, _)| cur == id) {
+    if TODO_EDIT_REM.get().is_some_and(|(cur, _)| cur == item.id) {
         TODO_EDIT_REM.set(None);
         return;
     }
-    let (h, m) = existing.unwrap_or_else(|| {
-        let now = unsafe { crate::display_now() };
-        crate::todo::step_hm(now.wHour as u8, now.wMinute as u8, 15)
-    });
-    TODO_EDIT_REM.set(Some((id, h, m)));
+    let at = item.reminder.map_or_else(|| in_fifteen_minutes(Some(item.date)), |hm| (item.date, hm));
+    TODO_EDIT_REM.set(Some((item.id, at)));
 }
 
 pub(super) fn step_active_rem(delta_mins: i16) {
-    let next_hm = |h: u8, m: u8| {
-        if delta_mins == i16::MAX {
-            let now = unsafe { crate::display_now() };
-            crate::todo::step_hm(now.wHour as u8, now.wMinute as u8, 15)
-        } else {
-            crate::todo::step_hm(h, m, delta_mins as i32)
-        }
+    let step = |at| {
+        if delta_mins == i16::MAX { in_fifteen_minutes(None) } else { shift(at, i32::from(delta_mins)) }
     };
-    if let Some((id, h, m)) = TODO_EDIT_REM.get() {
-        let (nh, nm) = next_hm(h, m);
-        TODO_EDIT_REM.set(Some((id, nh, nm)));
-    } else if TODO_REM_OPEN.get() {
-        let (h, m) = TODO_DRAFT_REM.get().unwrap_or_else(|| {
-            let now = unsafe { crate::display_now() };
-            (now.wHour as u8, now.wMinute as u8)
-        });
-        TODO_DRAFT_REM.set(Some(next_hm(h, m)));
+    if let Some((id, at)) = TODO_EDIT_REM.get() {
+        TODO_EDIT_REM.set(Some((id, step(at))));
+    } else if TODO_REM_OPEN.get() && let Some(hm) = draft_rem() {
+        let (day, next) = step((pick_day(), hm));
+        select(day);
+        set_draft_rem(Some(next));
     }
 }
 
 pub(super) fn active_rem_hm() -> (u8, u8) {
-    if let Some((_, h, m)) = TODO_EDIT_REM.get() {
-        return (h, m);
-    }
-    TODO_DRAFT_REM.get().unwrap_or_else(|| {
-        let now = unsafe { crate::display_now() };
-        crate::todo::step_hm(now.wHour as u8, now.wMinute as u8, 15)
-    })
+    edit_rem().map(|(_, (_, hm))| hm).or_else(draft_rem).unwrap_or_default()
 }
 
 pub(super) fn clear_active_rem() {
-    if let Some((id, _, _)) = TODO_EDIT_REM.take() {
-        crate::todo::set_reminder(id, None);
+    if let Some((id, _)) = TODO_EDIT_REM.get() {
+        if crate::todo::set_reminder(id, None) {
+            TODO_EDIT_REM.set(None);
+        }
     } else {
-        TODO_DRAFT_REM.set(None);
+        set_draft_rem(None);
         TODO_REM_OPEN.set(false);
     }
 }
 
 pub(super) fn apply_active_rem() {
-    if let Some((id, h, m)) = TODO_EDIT_REM.take() {
-        crate::todo::set_reminder(id, Some((h, m)));
+    if let Some((id, at)) = TODO_EDIT_REM.get() {
+        if crate::todo::set_reminder(id, Some(at)) {
+            if !show_all() { select(at.0); }
+            TODO_EDIT_REM.set(None);
+        }
     } else {
         TODO_REM_OPEN.set(false);
     }
@@ -130,16 +156,21 @@ pub(super) fn close_rem_picker() -> bool {
 }
 
 pub(super) fn submit() -> bool {
-    let text = TODO_DRAFT.with_borrow(|s| s.clone());
-    let rem = TODO_DRAFT_REM.get();
-    if crate::todo::add(pick_day(), &text, rem).is_some() {
-        TODO_DRAFT.set(String::new());
+    submit_with(pick_day(), crate::todo::add)
+}
+
+fn submit_with(day: Day, save: impl FnOnce(Day, &str, Option<(u8, u8)>) -> Option<u64>) -> bool {
+    let text = draft();
+    if text.trim().is_empty() { return false; }
+    if save(day, &text, draft_rem()).is_some() {
+        TODO_DRAFT.set(Draft::default());
         CAL_PREEDIT.set(String::new());
-        TODO_DRAFT_REM.set(None);
         TODO_REM_OPEN.set(false);
         TODO_SCROLL.set(0);
         true
     } else {
+        TODO_DRAFT.with_borrow_mut(|d| d.failed_day = Some(day));
+        set_focused(true);
         false
     }
 }
@@ -149,8 +180,8 @@ pub(super) fn handle_escape() -> bool {
         return true;
     }
     if TODO_FOCUS.get() {
-        if !TODO_DRAFT.with_borrow(|s| s.is_empty()) {
-            TODO_DRAFT.set(String::new());
+        if !TODO_DRAFT.with_borrow(|d| d.text.is_empty()) {
+            TODO_DRAFT.set(Draft::default());
             CAL_PREEDIT.set(String::new());
         } else {
             set_focused(false);
@@ -162,8 +193,8 @@ pub(super) fn handle_escape() -> bool {
 
 unsafe fn append_text(s: &str) {
     TODO_DRAFT.with_borrow_mut(|d| {
-        let left = 80usize.saturating_sub(d.chars().count());
-        d.extend(s.chars().filter(|ch| !ch.is_control()).take(left));
+        let left = 80usize.saturating_sub(d.text.chars().count());
+        d.text.extend(s.chars().filter(|ch| !ch.is_control()).take(left));
     });
 }
 
@@ -176,12 +207,12 @@ pub(super) unsafe fn handle_char(hw: HWND, c: u32) -> bool {
             submit();
         }
         8 => {
-            TODO_DRAFT.with_borrow_mut(|d| { let _ = d.pop(); });
+            TODO_DRAFT.with_borrow_mut(|d| { let _ = d.text.pop(); });
         }
         127 => {
             TODO_DRAFT.with_borrow_mut(|d| {
-                let end = d.trim_end().rfind(' ').map_or(0, |i| i + 1);
-                d.truncate(end);
+                let end = d.text.trim_end().rfind(' ').map_or(0, |i| i + 1);
+                d.text.truncate(end);
             });
         }
         22 => {
@@ -247,4 +278,33 @@ pub(super) unsafe fn ime_message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     refresh_calendar();
     InvalidateRect(hw, null(), 0);
     Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminder_steps_move_the_date_in_both_directions() {
+        assert_eq!(shift(((2026, 12, 31), (23, 55)), 15), ((2027, 1, 1), (0, 10)));
+        assert_eq!(shift(((2028, 3, 1), (0, 0)), -5), ((2028, 2, 29), (23, 55)));
+    }
+
+    #[test]
+    fn failed_add_keeps_text_date_and_reminder_until_success() {
+        let date = (2026, 12, 31);
+        TODO_DRAFT.set(Draft { text: "保留".into(), ..Draft::default() });
+        set_draft_rem(Some((23, 51)));
+        assert!(!submit_with(date, |_, _, _| None));
+        assert!(focused());
+        reset_on_open();
+        assert_eq!(pick_day(), date);
+        assert!(submit_with(date, |_, text, rem| {
+            assert_eq!(text, "保留");
+            assert_eq!(rem, Some((23, 51)));
+            Some(1)
+        }));
+        assert!(draft().is_empty());
+        assert!(draft_rem().is_none());
+    }
 }

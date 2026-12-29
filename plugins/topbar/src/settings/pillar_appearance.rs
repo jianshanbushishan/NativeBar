@@ -6,8 +6,8 @@ use super::*;
 use winrust_common::{
     autodark::{self, AutoDarkMode, ScheduleKind},
     ipc::StudioAnchor,
-    profile::{self, PRESETS, WorkspacePreset},
-    style::{self as st, ALL, Corners, PALS, Style},
+    profile::{PRESETS, WorkspacePreset},
+    style::{ALL, Corners, PALS, Style},
 };
 use winrust_ui::{
     TextAlign, contrast_ratio,
@@ -41,7 +41,7 @@ fn draw_presets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
     let m = ctx.tok.metrics;
     let hdr_h = m.px(28);
     let preset_h = m.px(88);
-    let custom_list = profile::list_custom_presets();
+    let custom_list = state.view().presets.clone();
     let total_cards = PRESETS.len() + custom_list.len();
     let grid_h = grid_total_height(2, preset_h, m.gap_row, total_cards);
 
@@ -94,11 +94,11 @@ fn draw_presets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             let mut dc = FlexCol::new(dr.inset(m.px(6), m.px(4)), m.px(2));
             let hdr = dc.next(m.px(20));
             ctx.cv.text(&tf!("✓ {} — предпросмотр изменений", "✓ {} — Review Changes", zh: "✓ 校验通过（{}）— 导入前差异对比", source), hdr.inset(m.px(6), 0), m.font_caption, 650, ctx.tok.good, TextAlign::Left, false);
-            draw_diff_row(ctx, dc.next(m.px(20)), t!("Стиль", "Style", zh: "外观风格"), style_name(st::bar_style()), style_name(snap.style));
-            draw_diff_row(ctx, dc.next(m.px(20)), t!("Прозрачность", "Opacity", zh: "不透明度"), &format!("{}%", st::bar_opacity()), &format!("{}%", snap.opacity));
-            draw_diff_row(ctx, dc.next(m.px(20)), t!("Край экрана", "Edge", zh: "停靠边缘"), side_name(st::side()), side_name(snap.side));
-            draw_diff_row(ctx, dc.next(m.px(20)), t!("Капсула", "Floating", zh: "悬浮胶囊"), if st::floating() { "On" } else { "Off" }, if snap.floating { "On" } else { "Off" });
-            draw_diff_row(ctx, dc.next(m.px(20)), "AutoDark", autodark::config().mode.name(), snap.autodark.mode.name());
+            draw_diff_row(ctx, dc.next(m.px(20)), t!("Стиль", "Style", zh: "外观风格"), style_name(state.view().style), style_name(snap.style));
+            draw_diff_row(ctx, dc.next(m.px(20)), t!("Прозрачность", "Opacity", zh: "不透明度"), &format!("{}%", state.drag_opacity_pct.unwrap_or(state.view().opacity)), &format!("{}%", snap.opacity));
+            draw_diff_row(ctx, dc.next(m.px(20)), t!("Край экрана", "Edge", zh: "停靠边缘"), side_name(state.view().side), side_name(snap.side));
+            draw_diff_row(ctx, dc.next(m.px(20)), t!("Капсула", "Floating", zh: "悬浮胶囊"), if state.view().floating { "On" } else { "Off" }, if snap.floating { "On" } else { "Off" });
+            draw_diff_row(ctx, dc.next(m.px(20)), "AutoDark", state.view().auto.mode.name(), snap.autodark.mode.name());
             let act_r = dc.next(m.ctrl_h);
             let (cancel_r, apply_r) = act_r.split_right(m.px(108), m.px(6));
             let (_, cr) = cancel_r.split_right(m.px(74), 0);
@@ -109,8 +109,8 @@ fn draw_presets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         }
     }
 
-    let cur_style = st::bar_style();
-    let cur_float = st::floating();
+    let cur_style = state.view().style;
+    let cur_float = state.view().floating;
     let gr = inner.next(grid_h);
     let cells = grid_cells(gr, 2, preset_h, m.gap_row, m.gap_row, total_cards);
     for (idx, (&preset, &cell)) in PRESETS.iter().zip(cells.iter()).enumerate() {
@@ -118,14 +118,14 @@ fn draw_presets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         let (pbg, pacc, pfloat, ptop) = preset_preview(preset);
         let active = match preset {
             WorkspacePreset::FloatingDock => cur_style == Style::Dock && cur_float,
-            WorkspacePreset::DevTopbar => cur_style == Style::Normal && st::side() == Side::Top,
-            WorkspacePreset::OledStealth => cur_style == Style::Win11Dark && crate::opt(Opt::DimIdle) != 0,
-            WorkspacePreset::Win11Pro => cur_style == Style::Win11Dark && !cur_float && crate::opt(Opt::DimIdle) == 0,
+            WorkspacePreset::DevTopbar => cur_style == Style::Normal && state.view().side == Side::Top,
+            WorkspacePreset::OledStealth => cur_style == Style::Win11Dark && state.view().opt(Opt::DimIdle) != 0,
+            WorkspacePreset::Win11Pro => cur_style == Style::Win11Dark && !cur_float && state.view().opt(Opt::DimIdle) == 0,
         };
         state.bind(id, StudioAction::ApplyPreset(preset));
         draw_preset_card_ex(ctx, id, cell, preset.title(), preset.subtitle(), pbg, pacc, pfloat, ptop, active, !state.locked, None, None);
     }
-    for (ci, cp) in custom_list.into_iter().enumerate() {
+    for (ci, cp) in custom_list.iter().enumerate() {
         let cell = cells[PRESETS.len() + ci];
         let apply_id = 1020 + (ci as u32) * 2;
         let del_id = apply_id + 1;
@@ -134,9 +134,9 @@ fn draw_presets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         let pacc = PALS[s_idx].accent;
         let pfloat = cp.snapshot.floating;
         let ptop = cp.snapshot.side == Side::Top;
-        let active = cur_style == cp.snapshot.style && cur_float == pfloat && st::side() == cp.snapshot.side && st::bar_opacity() == cp.snapshot.opacity;
+        let active = cur_style == cp.snapshot.style && cur_float == pfloat && state.view().side == cp.snapshot.side && state.drag_opacity_pct.unwrap_or(state.view().opacity) == cp.snapshot.opacity;
         state.bind(apply_id, StudioAction::ApplyCustomPreset(cp.id.clone()));
-        state.bind(del_id, StudioAction::DeleteCustomPreset(cp.id));
+        state.bind(del_id, StudioAction::DeleteCustomPreset(cp.id.clone()));
         draw_preset_card_ex(
             ctx,
             apply_id,
@@ -161,7 +161,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
     let row_h = m.row_min_h;
     let tile_h = m.px(46);
 
-    let ad = autodark::config();
+    let ad = state.view().auto.clone();
     let mode_idx = match ad.mode {
         AutoDarkMode::Fixed => 0,
         AutoDarkMode::FollowSystem => 1,
@@ -190,7 +190,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
     }
     ad_heights.push(tile_h);
 
-    let ov_badge = (autodark::manual_override_active() && !is_fixed).then_some((
+    let ov_badge = (state.view().manual && !is_fixed).then_some((
         t!("Временно", "Override", zh: "临时覆盖"),
         ctx.tok.warn,
     ));
@@ -219,7 +219,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
             );
 
             if is_fixed {
-                let cur_style = st::bar_style();
+                let cur_style = state.view().style;
                 let sr = inner.next(m.px(40)).inset(m.px(8), 0);
                 let cells = row_cells(sr, 4, m.px(8));
                 let names = [
@@ -236,7 +236,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
             } else {
                 let day_idx = ALL.iter().position(|&s| s == ad.day_style).unwrap_or(2);
                 let night_idx = ALL.iter().position(|&s| s == ad.night_style).unwrap_or(3);
-                let is_night = !st::bar_style().light();
+                let is_night = !state.view().style.light();
                 state.bind(1110, StudioAction::CycleDayStyle);
                 state.bind(1111, StudioAction::CycleNightStyle);
                 draw_day_night_pair_row(
@@ -292,7 +292,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
                         state.bind(id, StudioAction::SetSunLat(lat));
                         draw_chip_button(ctx, id, cr[i], lbl, (ad.sun_lat_x10 - lat).abs() <= 5, !state.locked);
                     }
-                    let (_, doy) = autodark::local_clock_now();
+                    let doy = state.view().live.day;
                     let (rise, set) = ad.effective_bounds(doy);
                     let note = tf!("Рассвет {} · закат {}", "Sunrise {} · Sunset {}", zh: "今日推算：日出 {} · 日落 {}", autodark::format_hhmm(rise), autodark::format_hhmm(set));
                     ctx.cv.text(&note, inner.next(m.px(22)).inset(m.px(12), 0), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, false);
@@ -306,7 +306,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
                 let cells = row_cells(tr, 2, m.gap_row);
                 draw_switch_tile(ctx, 1140, cells[0], t!("Синхронизация с Windows", "Sync Windows Theme", zh: "同步 Windows 深浅色"), t!("Меняет тему системы и приложений", "Updates OS & apps theme", zh: "联动系统与应用外观"), ad.sync_global_apps, sw_t, !state.locked);
                 state.bind(1141, StudioAction::ToggleAutoDarkOverride);
-                let ov_lbl = if autodark::manual_override_active() {
+                let ov_lbl = if state.view().manual {
                     t!("Сбросить временную тему", "Clear Override", zh: "解除临时日夜覆盖")
                 } else {
                     t!("Временно переключить тему", "Quick Flip Now", zh: "临时切换一次日夜")
@@ -320,9 +320,9 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
     state.note_anchor(StudioAnchor::AutoDark, ad_card.top);
 
     // 2. Surface, Opacity, OLED & live WCAG Contrast Auto-Fix
-    let op = st::bar_opacity();
-    let corner_idx = usize::from(st::corners() == Corners::Square);
-    let dim_on = crate::dim::enabled();
+    let op = state.drag_opacity_pct.unwrap_or(state.view().opacity);
+    let corner_idx = usize::from(state.view().corners == Corners::Square);
+    let dim_on = state.view().opt(Opt::DimIdle) != 0;
     let mut s_heights = vec![row_h, row_h, tile_h, tile_h];
     if dim_on {
         s_heights.push(row_h);
@@ -340,20 +340,19 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
             state.bind(1210, StudioAction::StepOpacity(-5));
             state.bind(1211, StudioAction::StepOpacity(0));
             state.bind(1212, StudioAction::StepOpacity(5));
-            let track_r = draw_slider_row(ctx, 1210, 1211, 1212, inner.next(row_h), t!("Непрозрачность", "Bar Opacity", zh: "任务栏不透明度"), "", &format!("{op}%"), op as f32 / 100.0);
-            state.slider_tracks.push((1211, track_r));
+            draw_slider_row(ctx, 1210, 1211, 1212, inner.next(row_h), t!("Непрозрачность", "Bar Opacity", zh: "任务栏不透明度"), "", &format!("{op}%"), op as f32 / 100.0);
 
             state.bind(1220, StudioAction::SetCorners(Corners::Style));
             state.bind(1221, StudioAction::SetCorners(Corners::Square));
             draw_segmented_row(ctx, 1220, inner.next(row_h), t!("Углы", "Corners", zh: "圆角风格"), "", &[t!("Скругл.", "Round", zh: "圆角"), t!("Прямые", "Square", zh: "直角")], corner_idx);
 
             let c1 = row_cells(inner.next(tile_h), 2, m.gap_row);
-            let flat = crate::opt(Opt::FlatBar) != 0;
+            let flat = state.view().opt(Opt::FlatBar) != 0;
             let flat_t = state.switch_val(1230, flat);
             state.bind(1230, StudioAction::ToggleOpt(Opt::FlatBar));
             draw_switch_tile(ctx, 1230, c1[0], t!("Плоская панель", "Flat Bar", zh: "扁平无边框"), "", flat, flat_t, !state.locked);
 
-            let glass = crate::opt(Opt::PreviewGlass) != 0;
+            let glass = state.view().opt(Opt::PreviewGlass) != 0;
             let glass_t = state.switch_val(1231, glass);
             state.bind(1231, StudioAction::ToggleOpt(Opt::PreviewGlass));
             draw_switch_tile(ctx, 1231, c1[1], t!("Стеклянное превью", "Glass Previews", zh: "缩略图玻璃背景"), "", glass, glass_t, !state.locked);
@@ -364,7 +363,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
 
             if dim_on {
                 let strengths = crate::dim::STRENGTH_CHOICES;
-                let s_idx = strengths.iter().position(|&v| v == crate::dim::strength()).unwrap_or(2);
+                let s_idx = strengths.iter().position(|&v| v == state.view().dim_strength).unwrap_or(2);
                 let labels: Vec<String> = strengths.iter().map(|v| format!("{v}%")).collect();
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                 for (i, &val) in strengths.iter().enumerate() {
@@ -373,7 +372,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
                 draw_segmented_row(ctx, 1240, inner.next(row_h), t!("Сила", "Strength", zh: "降亮强度"), "", &refs, s_idx);
 
                 let delays = crate::dim::DELAY_CHOICES;
-                let d_idx = delays.iter().position(|&(k, _)| k == crate::dim::delay_opt()).unwrap_or(1);
+                let d_idx = delays.iter().position(|&(k, _)| k == state.view().opt(Opt::DimDelay)).unwrap_or(1);
                 let d_labels: Vec<String> = delays.iter().map(|&(_, ms)| if ms == 0 { "0s".into() } else { format!("{:.1}s", ms as f32 / 1000.0) }).collect();
                 let d_refs: Vec<&str> = d_labels.iter().map(String::as_str).collect();
                 for (i, &(opt_v, _)) in delays.iter().enumerate() {
@@ -382,7 +381,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
                 draw_segmented_row(ctx, 1250, inner.next(row_h), t!("Задержка", "Delay", zh: "触发延迟"), "", &d_refs, d_idx);
             }
 
-            let p = st::pal();
+            let p = state.view().pal;
             let cr = contrast_ratio(p.accent, p.bg);
             let low_cr = cr < 4.5;
             let mut crow = FlexRow::new(inner.next(m.ctrl_h), m.px(6));

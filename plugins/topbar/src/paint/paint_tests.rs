@@ -100,9 +100,9 @@ fn settled_row_requires_exact_positions_and_current_button_identities() {
     use crate::{Btn, DragButton, Pin};
     let pins = [Pin {
         lnk: vec![65, 0], target: String::new(), args: String::new(), aumid: String::new(),
-        icon: null_mut(),
+        revision: 1,
     }];
-    let button = |pin, wins| Btn { pin, wins, icon: null_mut(), mon: 0, title: String::new() };
+    let button = |pin, wins| Btn { pin, wins, mon: 0, title: String::new() };
     let btns = [button(None, vec![]), button(Some(0), vec![]), button(None, vec![null_mut()])];
     let mut slides = [(DragButton::Pin(vec![65, 0]), 40.0), (DragButton::Window(0), 80.0)];
     let settled = |row: &[(DragButton, f32)]| row_settled(&btns, &pins, row, |i| i * 40);

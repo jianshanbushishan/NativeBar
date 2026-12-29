@@ -75,7 +75,7 @@ pub(super) fn read_colors() -> [u32; 8] {
 }
 
 /// `bg=RRGGBB` pairs, one per line or separated by `;`; unknown names and junk are skipped.
-pub(super) fn parse_colors(text: &str) -> [u32; 8] {
+pub(crate) fn parse_colors(text: &str) -> [u32; 8] {
     let mut o = [u32::MAX; 8];
     for l in text.split(['\n', ';']) {
         if let Some((k, v)) = l.split_once('=') {
@@ -87,7 +87,7 @@ pub(super) fn parse_colors(text: &str) -> [u32; 8] {
     o
 }
 
-pub(super) fn colors_text(c: &[u32; 8], sep: &str) -> String {
+pub(crate) fn colors_text(c: &[u32; 8], sep: &str) -> String {
     c.iter().enumerate().filter(|(_, v)| **v != u32::MAX).map(|(i, v)| format!("{}={:02X}{:02X}{:02X}{sep}", COLOR_NAMES[i], v & 255, (v >> 8) & 255, (v >> 16) & 255)).collect()
 }
 
@@ -120,6 +120,11 @@ pub fn try_reset_custom() -> io::Result<()> {
 
 pub fn reset_custom() {
     let _ = try_reset_custom();
+}
+
+/// A successful single-file transaction can publish directly from its bytes.
+pub(crate) fn publish_colors(text: &str) {
+    COLORS.store(parse_colors(text));
 }
 
 pub(super) fn save_colors_quiet(c: [u32; 8]) -> io::Result<()> {

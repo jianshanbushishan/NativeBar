@@ -2,6 +2,7 @@ target/
 /share
 /ripgrep
 /payload/*.exe
+/scripts/__pycache__/
 *.log
 **/.claude/*
 !/.claude/settings.json

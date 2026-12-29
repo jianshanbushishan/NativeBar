@@ -256,9 +256,9 @@ pub(crate) unsafe fn invalidate_widgets() {
 
 /// Removes the bars and gives their strips back.
 pub(crate) unsafe fn release() {
-    icons::reset();
     for (w, _) in BARS.take() {
         paint::reset_tray(w);
+        paint::apps_damage::forget(w);
         crate::drop_target::uninstall(w);
         KEPT.with_borrow_mut(|k| k.remove(&(w as isize)));
         DestroyWindow(w);

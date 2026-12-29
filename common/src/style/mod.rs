@@ -44,8 +44,10 @@ use bar::{clear_tray_all, invalidate_all as invalidate_bar, invalidate_opacity};
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
 use corners::{invalidate_corners, square_with};
 use fonts::invalidate_fonts;
-use palette::{colors_text, invalidate_colors, parse_colors, read_colors, save_colors, save_colors_quiet};
-pub(crate) use storage::{read_file, write_file};
+pub(crate) use fonts::parse_font_substitute;
+pub(crate) use palette::{colors_text, parse_colors, publish_colors};
+use palette::{invalidate_colors, read_colors, save_colors, save_colors_quiet};
+pub(crate) use storage::{read_file, write_file, write_bytes_in, replace_bytes_in};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
@@ -155,6 +157,12 @@ pub fn set_style(s: Style) {
 /// Notify windows after the effective look changes.
 pub fn broadcast() {
     unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+}
+
+/// Studio refreshes its own bar from the completed transaction. Other processes
+/// must still reload, even when they receive the message before its UI callback.
+pub(crate) fn broadcast_committed() {
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), std::process::id() as usize, 0) };
 }
 
 /// The broadcast message a window gets when the style changed: call `reload()` and repaint.

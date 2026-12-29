@@ -116,7 +116,7 @@ fn save_full(f: &std::path::Path, t: &Table) -> Result<(), String> {
 /// Cross-process lock for the read-modify-write in `save`: a named mutex, so two programs (or two threads of one)
 /// cannot read the same file, edit different bindings, and have the second replace clobber the first. The handle is
 /// released when the guard drops; a process that dies while holding it releases it too.
-struct SaveLock(*mut core::ffi::c_void);
+pub(crate) struct SaveLock(*mut core::ffi::c_void);
 
 impl Drop for SaveLock {
     fn drop(&mut self) {
@@ -127,7 +127,7 @@ impl Drop for SaveLock {
     }
 }
 
-fn lock_save() -> Result<SaveLock, String> {
+pub(crate) fn lock_save() -> Result<SaveLock, String> {
     let name: Vec<u16> = "Local\\WinRust-ShortcutsSave\0".encode_utf16().collect();
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if h.is_null() {
@@ -158,9 +158,13 @@ fn save(edit: impl FnOnce(&mut Table)) -> Result<(), String> {
     let mut t = parse_table(&on_disk);
     edit(&mut t);
     save_full(&f, &t)?;
-    store(&t);
-    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+    publish(&t);
     Ok(())
+}
+
+pub(crate) fn publish(t: &Table) {
+    store(t);
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
 }
 
 pub fn set(a: Action, s: Shortcut) -> Result<(), String> {

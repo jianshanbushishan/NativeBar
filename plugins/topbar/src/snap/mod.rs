@@ -8,6 +8,7 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
         return;
     }
     drag_watch(ev == 0x000A);
+    if ev == 0x000B { events::window_move_ended(w); }
 }
 
 /// The window's visible frame (without the invisible resize borders Windows 10/11 add around it).

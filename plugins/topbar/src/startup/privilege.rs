@@ -54,6 +54,8 @@ pub(crate) fn change(enabled: bool) -> Result<(), String> {
 /// account must never replace the interactive user's task with one for the administrator.
 fn apply(exe: &Path, enabled: bool) -> Result<(), String> {
     if !proc::elevated() || crate::settings::bar_settings_locked() { return Err(failed()); }
+    let _operation = winrust_common::install::Operation::acquire()?;
+    if winrust_common::install::recovery_pending() { return Err(failed()); }
     let (sid, _) = mode(exe).ok_or_else(failed)?;
     Task { name: "topbar", exe, args: "", user: Some(&sid), highest: enabled, when: When::Logon }
         .register().map_err(|_| failed())

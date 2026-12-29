@@ -233,7 +233,7 @@ pub(super) struct CalendarPage {
     todo_draft: String,
     todo_draft_rem: Option<(u8, u8)>,
     todo_rem_open: bool,
-    todo_edit_rem: Option<(u64, u8, u8)>,
+    todo_edit_rem: Option<(u64, cal_todo_input::Moment)>,
     pomo_gen: u64,
     pomo_remaining: u32,
 }

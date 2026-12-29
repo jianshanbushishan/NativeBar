@@ -175,6 +175,7 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
                     }
                 }
             } else if changed {
+                settings::tray_changed();
                 second::invalidate();
                 let bar = BAR.load(Relaxed) as HWND;
                 if IsWindowVisible(TRAYFLY.get()) != 0 { fly_refresh(); }

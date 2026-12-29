@@ -157,7 +157,6 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
-        CARD_ICON_READY => take_exe_icons(),
         PV_MEDIA_REFRESH => {
             if IsWindowVisible(hwnd) == 0 { return 0; }
             let (cards, had_media, cx) = PV.with_borrow(|p| (p.cards.clone(), p.media.clone(), p.cx));

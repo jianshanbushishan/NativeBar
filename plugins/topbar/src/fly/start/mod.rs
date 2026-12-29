@@ -12,6 +12,7 @@ pub(super) struct AppEntry {
     pub(super) pinyin: Vec<(String, String)>, // (full pinyin, initials) per reading of a name with Han characters: 音乐 -> yinle/yl, yinyue/yy
     pub(super) path: Vec<u16>,
     pub(super) path_str: String,
+    shortcut_version: Option<(u64, u64)>, // last write and size from the background directory scan
     path_folded: Option<String>, // path_str.to_lowercase() when it is not all ASCII, made once: Start's Recent compares it on every layout
     pub(super) is_store: bool,
     pub(super) is_group: bool,
@@ -71,7 +72,7 @@ impl AppEntry {
         let is_group = path_str.starts_with(GROUP);
         let group = catalog::group_of(&path_str).map(str::to_string);
         let heading = crate::start_index::profile_for(crate::start_index::system_locale()).letter_bucket(&name);
-        Self { name, lower, heading, initials, pinyin, path, path_str, path_folded, is_store, is_group, loose, group }
+        Self { name, lower, heading, initials, pinyin, path, path_str, shortcut_version: None, path_folded, is_store, is_group, loose, group }
     }
 
     /// Whether this entry's path is `folded`, a path lower-cased with `to_lowercase`, without allocating.

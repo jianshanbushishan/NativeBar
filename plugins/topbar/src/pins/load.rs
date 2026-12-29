@@ -164,40 +164,45 @@ unsafe fn taskband_links(cache: &mut LinkCache) -> Vec<((String, String), PathBu
     out
 }
 
-/// Pinned apps (the .lnk files Windows keeps for the taskbar) with their icons and target exe.
+/// Pinned apps (the .lnk files Windows keeps for the taskbar) with their target exe. Visible buttons request artwork on demand.
 pub(crate) unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
-    PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
+    PINS.take();
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
     files.sort();
-    // keep a copy of every pin shortcut, for taskband_links() to restore from (copies of pins removed in Windows are harmless: only a pin Windows still lists is restored)
-    let bk = appdata_file(r"topbar-taskband\backup");
-    let _ = std::fs::create_dir_all(&bk);
-    for f in &files {
-        if let Some(n) = f.file_name() {
-            copy_pin(f, &bk.join(n));
+    let writable = can_edit_shortcuts();
+    if writable {
+        // keep a copy of every pin shortcut, for taskband_links() to restore from (copies of pins removed in Windows are harmless: only a pin Windows still lists is restored)
+        let bk = appdata_file(r"topbar-taskband\backup");
+        let _ = std::fs::create_dir_all(&bk);
+        for f in &files {
+            if let Some(n) = f.file_name() {
+                copy_pin(f, &bk.join(n));
+            }
         }
     }
     files.sort_by_cached_key(|f| std::cmp::Reverse(lnk_uses(f))); // most used first (stable: ties stay alphabetical)
     // the Windows taskbar's own order (#90) and the pins that have no file in the folder (#93)
     let mut cache = LinkCache::default();
-    let fav = taskband_links(&mut cache);
+    // Reading FavoritesResolve requires unpacking links and may restore a real
+    // missing shortcut. A trial only enumerates existing files in TaskBar.
+    let fav = if writable { taskband_links(&mut cache) } else { Vec::new() };
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     let files = arrange_pins(files, |f| cache.read(f).key(), &fav, &order);
     PINS.set(materialize(files, &mut cache));
     note_icons_loaded();
+    if !writable { return; }
     // The existence probe can block on a disconnected network drive. Move only
     // owned strings to the worker, never a thread-local pin or icon handle.
-    let rows: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.icon.is_null(), p.target.clone(), p.args.clone())).collect());
+    let rows: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.target.clone(), p.args.clone())).collect());
     crate::shared::spawn(move || {
         use std::fmt::Write;
         let mut log = String::new();
-        for (missing_icon, target, args) in rows {
-            let icon = if missing_icon { "NO-ICON " } else { "" };
+        for (target, args) in rows {
             let status = if !target.is_empty() && !std::path::Path::new(&target).exists() { "MISSING-TARGET" } else { "ok" };
-            let _ = writeln!(log, "{icon}{status} | {target} {args}");
+            let _ = writeln!(log, "{status} | {target} {args}");
         }
         let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
     });
@@ -215,9 +220,8 @@ unsafe fn materialize(files: Vec<PathBuf>, cache: &mut LinkCache) -> Vec<Pin> {
         let ShortcutInfo { target, args, aumid } = cache.read(&f).clone();
         // Only an actual package repair reopens the link for writing.
         let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
-        let icon = lnk_icon_known(&lnk, &target, || aumid.clone());
         let aumid = aumid.to_lowercase();
-        pins.push(Pin { lnk, target, args, aumid, icon });
+        pins.push(Pin { lnk, target, args, aumid, revision: icon_service::next_pin() });
     }
     pins
 }

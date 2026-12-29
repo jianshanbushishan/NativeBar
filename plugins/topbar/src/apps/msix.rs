@@ -63,6 +63,7 @@ pub(crate) unsafe fn exe_names(exe: &str) -> Vec<String> {
 /// Returns the new target (lower-case), None if the target exists or is not in a package.
 pub(crate) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
     let (family, rest) = msix_family(target)?;
+    if !crate::pins::can_edit_shortcuts() { return None; }
     if std::path::Path::new(target).exists() {
         return None;
     }

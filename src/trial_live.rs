@@ -1,5 +1,5 @@
 //! Trial orchestration. Only the interactive user's token may change trial files.
-use crate::{PAYLOAD, bar_dir, disk_payload, trial::{self, Recovery}};
+use crate::{PAYLOAD, bar_dir, disk_payload, install, trial::{self, Recovery, TrialSnapshot}};
 use std::{fs, io, path::PathBuf, ptr::{null, null_mut}, thread, time::Duration};
 use windows_sys::Win32::{
     System::RemoteDesktop::ProcessIdToSessionId,
@@ -11,7 +11,7 @@ fn trial_exe_path() -> PathBuf {
     ipc::sandbox_trial_dir().join("topbar.exe")
 }
 
-fn user_files(f: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
+fn user_files<T>(f: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
     launch::as_user(f).ok_or_else(|| {
         t!("Нет пользователя рабочего стола.", "Cannot access the desktop user's files.", zh: "无法访问当前桌面用户的试用文件。").to_string()
     })?.map_err(|e| e.to_string())
@@ -19,17 +19,21 @@ fn user_files(f: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
 
 /// Serialize trial access across launcher windows, including the interval
 /// between capturing settings, creating a restore point and installing.
-fn profile_lock() -> Result<fs::File, String> {
+fn profile_lock() -> Result<(install::Operation, fs::File), String> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
+    let operation = install::begin_operation()?;
     let path = ipc::sandbox_trial_dir().with_extension("lock");
-    launch::as_user(|| {
+    let guard = launch::as_user(|| {
         if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
-        fs::OpenOptions::new().write(true).create_new(true).share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(path)
+        // A power loss can leave a lock file behind. Exclusivity comes from
+        // share_mode(0), so an orphan must not make recovery impossible.
+        fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).open(path)
     }).and_then(Result::ok).ok_or_else(|| {
-        t!("Не удалось заблокировать настройки. Повторите попытку.", "Cannot lock the profile. Close other setup windows and retry.", zh: "无法锁定配置，请关闭其他安装窗口后重试。").into()
-    })
+        t!("Не удалось заблокировать настройки. Повторите попытку.", "Cannot lock the profile. Close other setup windows and retry.", zh: "无法锁定配置，请关闭其他安装窗口后重试。").to_string()
+    })?;
+    Ok((operation, guard))
 }
 
 fn session(pid: u32) -> Option<u32> {
@@ -57,9 +61,24 @@ fn bar_window_pid() -> Option<u32> {
 /// enumeration is reserved for start/stop workers, never the live timer.
 pub(crate) fn active_trial_remaining() -> Option<u64> {
     let lease = ipc::read_sandbox_lease_remaining_secs();
-    let files = trial_exe_path().is_file() || ipc::sandbox_profile_dir().is_dir();
     let live = bar_window_pid().is_some_and(trial_pid);
+    let files = !live && lease.is_none() && (trial_exe_path().is_file() || ipc::sandbox_profile_dir().is_dir());
     trial::trial_countdown(lease, live, files)
+}
+
+pub(crate) fn snapshot(running: bool) -> Result<TrialSnapshot, String> {
+    user_files(|| TrialSnapshot::read(&ipc::sandbox_profile_dir(), running))
+}
+
+fn changed() -> String {
+    t!("Состояние изменилось. Вернитесь для проверки.", "Setup state changed. Go back to check it again.", zh: "安装或试用状态已变更，请返回主界面重新检查。").into()
+}
+
+fn check_trial(expected: Option<TrialSnapshot>) -> Result<TrialSnapshot, String> {
+    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())? { return Err(changed()); }
+    let current = snapshot(bar_window_pid().is_some_and(trial_pid))?;
+    if expected.is_some_and(|seen| seen != current) { return Err(changed()); }
+    Ok(current)
 }
 
 fn instances() -> (Vec<u32>, bool) {
@@ -149,7 +168,7 @@ pub(crate) fn start_trial(mins: u64) -> Result<String, String> {
 
 pub(crate) fn start_with_preset(mins: u64, preset: WorkspacePreset) -> Result<String, String> {
     let _lock = profile_lock()?;
-    if bar_dir().join("topbar.exe").is_file() {
+    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())? {
         return Err(t!(
             "topbar уже установлен: песочница доступна только до установки.",
             "topbar is already installed; sandbox trial is only for fresh systems.",
@@ -158,17 +177,52 @@ pub(crate) fn start_with_preset(mins: u64, preset: WorkspacePreset) -> Result<St
     }
     let (ours, other) = instances();
     if other { return Err(conflict()); }
-    if active_trial_remaining().is_some() || !ours.is_empty() {
-        stop_and_verify()?;
-        cleanup()?;
+    if !ours.is_empty() || active_trial_remaining().is_some() || user_files(|| ipc::sandbox_profile_dir().try_exists())? {
+        return Err(t!(
+            "Сначала возобновите песочницу (try --resume) или остановите её в установщике.",
+            "Trial files already exist. Use try --resume or discard them in Setup.",
+            zh: "已有试用配置。请用 try --resume 继续体验，或在安装器中明确丢弃。"
+        ).into());
     }
-    let clamped = trial::clamp_trial_mins(mins);
     write_payload()?;
     profile::prepare_trial(preset).map_err(|e| e.to_string())?;
-    user_files(|| ipc::write_sandbox_lease(clamped * 60))?;
+    launch_trial(trial::clamp_trial_mins(mins), false)
+}
+
+pub(crate) fn resume_trial() -> Result<String, String> {
+    reopen_studio(None)
+}
+
+pub(crate) fn reopen_studio(expected: Option<TrialSnapshot>) -> Result<String, String> {
+    let _lock = profile_lock()?;
+    let seen = check_trial(expected)?;
+    if seen.preset.is_none() {
+        return Err(t!("Профиль неполный.", "No complete trial profile is available.", zh: "没有可继续使用的完整试用配置。").into());
+    }
+    let (ours, other) = instances();
+    if other { return Err(conflict()); }
+    if !ours.is_empty() && active_trial_remaining().is_some_and(|n| n > 0) {
+        ipc::request_open_studio(ipc::StudioAnchor::Overview);
+        return Ok(t!("Запрошен запуск Studio.", "Requested Studio.", zh: "已请求打开 Studio。").into());
+    }
+    stop_and_verify()?;
+    let stopped = snapshot(false)?;
+    if stopped != seen { return Err(changed()); }
+    user_files(|| stopped.retain_interrupted(&ipc::sandbox_profile_dir()))?;
+    write_payload()?;
+    // Never seed the profile again. Both the original baseline and edits matter.
+    launch_trial(trial::DEFAULT_TRIAL_MINS, true)
+}
+
+fn launch_trial(clamped: u64, open_studio: bool) -> Result<String, String> {
+    user_files(|| {
+        winrust_common::style::write_atomic_bytes(&ipc::sandbox_profile_dir().join("session"), b"1")?;
+        ipc::write_sandbox_lease(clamped * 60)
+    })?;
     if launch::executable_args(&trial_exe_path(), &["--sandbox", &clamped.to_string()]) {
         for _ in 0..100 {
             if bar_window_pid().is_some_and(trial_pid) {
+                if open_studio { ipc::request_open_studio(ipc::StudioAnchor::Overview); }
                 return Ok(tf!(
                     "Песочница запущена на {} мин.",
                     "Sandbox trial started for {} min.",
@@ -194,7 +248,7 @@ fn stop_and_verify() -> Result<(), String> {
         // Let a pending Studio save finish, including its 10-second lock timeout.
         let saving = ipc::sandbox_profile_dir().join("saving");
         for tick in 0..120 {
-            if instances().0.is_empty() { break; }
+            if !pids.iter().copied().any(trial_pid) { break; }
             if tick >= 15 && !saving.try_exists().unwrap_or(true) { break; }
             thread::sleep(Duration::from_millis(100));
         }
@@ -224,7 +278,16 @@ fn stop_and_verify() -> Result<(), String> {
             }
             Recovery::Restore if !evidence => break,
             Recovery::Restore => {}
-            Recovery::Verified => return Ok(()),
+            Recovery::Verified => {
+                if evidence {
+                    user_files(|| match fs::remove_file(ipc::sandbox_lease_path()) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                        result => result,
+                    })?;
+                    ipc::set_sandbox_duration_secs(0);
+                }
+                return Ok(());
+            }
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -236,8 +299,22 @@ fn stop_and_verify() -> Result<(), String> {
 }
 
 pub(crate) fn stop_trial() -> Result<String, String> {
+    discard_trial(None)
+}
+
+pub(crate) fn discard_trial(expected: Option<TrialSnapshot>) -> Result<String, String> {
     let _lock = profile_lock()?;
+    if expected.is_some() { check_trial(expected)?; }
     stop_and_verify()?;
+    let stopped = snapshot(false)?;
+    if expected.is_some_and(|seen| seen != stopped) { return Err(changed()); }
+    if expected.is_none() && stopped.needs_review() {
+        return Ok(t!(
+            "Панель Windows восстановлена. Проверьте настройки в Studio (try --resume).",
+            "Windows taskbar restored. Trial files kept after a save error. Review with try --resume.",
+            zh: "已恢复 Windows 任务栏。因保存异常，试用文件已保留，请用 try --resume 重新核对。"
+        ).into());
+    }
     cleanup()?;
     Ok(t!(
         "Песочница остановлена, панель задач Windows восстановлена.",
@@ -260,21 +337,25 @@ pub(crate) fn verify_trial_end() -> Result<(), String> {
         }
         if !instances().0.is_empty() { return Ok(()); }
     }
-    stop_and_verify()?;
-    let root = ipc::sandbox_profile_dir();
-    if trial::discard_on_timer(lease, root.join("saving").try_exists().unwrap_or(true), root.join("save-failed").try_exists().unwrap_or(true)) {
-        cleanup()?;
-    }
-    Ok(())
+    stop_and_verify()
 }
 
-pub(crate) fn promote_trial(install: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+pub(crate) fn accept_saved(expected: TrialSnapshot) -> Result<(), String> {
     let _lock = profile_lock()?;
-    if bar_dir().join("topbar.exe").is_file() { return Err(conflict()); }
+    check_trial(Some(expected))?;
+    stop_and_verify()?;
+    user_files(|| expected.accept_saved(&ipc::sandbox_profile_dir()))
+}
+
+pub(crate) fn promote_trial(expected: TrialSnapshot) -> Result<String, String> {
+    let (operation, _trial_guard) = profile_lock()?;
+    check_trial(Some(expected))?;
+    if expected.preset.is_none() || expected.needs_review() { return Err(changed()); }
     ensure_save_succeeded()?;
     stop_and_verify()?;
     ensure_save_succeeded()?;
-    let message = profile::install_with_profile(None, install)?;
+    if snapshot(false)? != expected { return Err(changed()); }
+    let message = install::install_profile(&operation, None)?;
     if let Err(e) = cleanup() {
         return Ok(tf!("{} (очистка: {})", "{} (trial cleanup failed: {})", zh: "{}（清理试用文件失败：{}）", message, e));
     }
@@ -290,18 +371,19 @@ fn ensure_save_succeeded() -> Result<(), String> {
     }
     if pending() || root.join("save-failed").try_exists().unwrap_or(true) {
         return Err(t!(
-            "Настройки не сохранены. Повторите сохранение в Studio.",
-            "Trial changes were not saved. Retry saving in Studio before installing.",
-            zh: "试用设置保存失败，请在 Studio 中重新保存后再安装。"
+            "Проверьте настройки в Studio и подтвердите их в установщике.",
+            "Trial save incomplete. Review changes in Studio and confirm the saved settings in Setup.",
+            zh: "试用设置保存未完成。请在 Studio 中核对后，回到安装器确认已保存的设置。"
         ).into());
     }
     Ok(())
 }
 
-pub(crate) fn install_fresh(preset: WorkspacePreset, install: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
-    let _lock = profile_lock()?;
-    if bar_dir().join("topbar.exe").is_file() || active_trial_remaining().is_some() {
-        return Err(t!("Состояние изменилось. Вернитесь для проверки.", "Setup state changed. Go back to check it again.", zh: "安装或试用状态已变更，请返回主界面重新检查。").into());
+pub(crate) fn install_fresh(preset: WorkspacePreset) -> Result<String, String> {
+    let (operation, _trial_guard) = profile_lock()?;
+    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())?
+        || active_trial_remaining().is_some() || user_files(|| ipc::sandbox_profile_dir().try_exists())? {
+        return Err(changed());
     }
-    profile::install_with_profile(Some(preset), install)
+    install::install_profile(&operation, Some(preset))
 }

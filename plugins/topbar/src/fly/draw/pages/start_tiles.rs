@@ -53,7 +53,8 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
     match item {
         crate::start_pins::StartItem::App(path) => {
             let wpath = wide(path);
-            let ic = cached_icon(&wpath, px);
+            let held = cached_icon(&wpath, px);
+            let ic = held.handle();
             let icon_top = rc.top + sc(10);
             if !ic.is_null() {
                 DrawIconEx(dc, (rc.left + rc.right - px) / 2, icon_top, ic, px, px, 0, null_mut(), DI_NORMAL);
@@ -73,7 +74,8 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
             let mini = ((box_sz - pad * 2 - gap) / 2).max(sc(10));
             for (m, mpath) in members.iter().take(4).enumerate() {
                 let wpath = wide(mpath);
-                let ic = cached_icon(&wpath, px);
+                let held = cached_icon(&wpath, mini);
+                let ic = held.handle();
                 if !ic.is_null() {
                     let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
                     let mx = box_rc.left + pad + mc * (mini + gap);

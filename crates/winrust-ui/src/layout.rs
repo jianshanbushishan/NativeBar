@@ -220,6 +220,16 @@ pub struct ScrollViewport {
 }
 
 impl ScrollViewport {
+    /// Preserve the logical scroll position across WM_DPICHANGED. The next
+    /// layout measures both heights again and clamps against the new extent.
+    pub fn rescale(&mut self, from: f32, to: f32) {
+        if from == to || from <= 0.0 || to <= 0.0 { return; }
+        let scale = |v: i32| (v as f64 * to as f64 / from as f64).round() as i32;
+        self.offset = scale(self.offset);
+        self.content_h = scale(self.content_h);
+        self.view_h = scale(self.view_h);
+    }
+
     pub fn max_offset(self) -> i32 {
         (self.content_h - self.view_h).max(0)
     }
@@ -261,6 +271,21 @@ mod tests {
                 assert!(!cells[i].intersects(cells[j]), "cell {i} overlapped {j}");
             }
         }
+    }
+
+    #[test]
+    fn changing_monitors_preserves_logical_scroll_and_clamps_after_layout() {
+        let mut view = ScrollViewport { offset: 64, content_h: 1000, view_h: 600 };
+        let mut old = 1.0;
+        for scale in [1.25, 1.5, 2.0, 1.0] {
+            view.rescale(old, scale);
+            assert_eq!(view.offset, (64.0 * scale) as i32);
+            assert_eq!(view.max_offset(), (400.0 * scale) as i32);
+            old = scale;
+        }
+        view.content_h = 625;
+        view.clamp();
+        assert_eq!(view.offset, 25);
     }
 
     #[test]

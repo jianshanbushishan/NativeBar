@@ -16,6 +16,10 @@ pub const SHARED_FILES: &[&str] = &[
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("shared")); }
+    // Keep shared transactions and the language reader in the same debug fixture.
+    if cfg!(debug_assertions) && let Some(root) = std::env::var_os("WINRUST_TEST_ROOT") {
+        return Some(PathBuf::from(root).join("WinRust"));
+    }
     Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
 }
 
@@ -121,10 +125,24 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::Result<()> {
+    write_bytes_in(dir, name, text.as_bytes())
+}
+
+pub(crate) fn write_bytes_in(dir: Option<&Path>, name: &str, bytes: &[u8]) -> io::Result<()> {
     let dir = dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
     std::fs::create_dir_all(dir)?;
+    match replace_bytes_in(dir, name, bytes) {
+        // Non-elevated settings apps may have ACL write access without directory-create permission.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => std::fs::write(dir.join(name), bytes),
+        res => res,
+    }
+}
+
+/// Setup must never fall back to truncating a shared file. A restart can only
+/// safely recognize the exact before or after value recorded in its journal.
+pub(crate) fn replace_bytes_in(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
-    let res = write_tmp(dir, std::ffi::OsStr::new(name), text.as_bytes()).and_then(|tmp| {
+    write_tmp(dir, std::ffi::OsStr::new(name), bytes).and_then(|tmp| {
         #[cfg(windows)]
         {
             // Preserve the target file's existing per-file ACL when replacing a shared file.
@@ -141,13 +159,7 @@ pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::R
         }
         #[cfg(not(windows))]
         rename_or_cleanup(&tmp, &target)
-    });
-    match res {
-        Ok(()) => Ok(()),
-        // Non-elevated settings apps may have ACL write access to an existing shared file without directory-create permission.
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => std::fs::write(&target, text),
-        Err(e) => Err(e),
-    }
+    })
 }
 
 pub(crate) fn write_file(name: &str, text: &str) -> io::Result<()> {

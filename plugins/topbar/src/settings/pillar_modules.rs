@@ -7,8 +7,7 @@
 use super::*;
 use winrust_common::{
     ipc::StudioAnchor,
-    profile::{self, TrayRule},
-    style as st,
+    profile::TrayRule,
 };
 use winrust_ui::{
     TextAlign,
@@ -19,22 +18,16 @@ use winrust_ui::{
     },
 };
 
-pub(super) fn tray_total_count() -> usize {
-    let saved = profile::tray_rules();
-    let mut extra = 0usize;
-    for (k, _) in crate::tray::snapshot_icons() {
-        if !saved.contains_key(&k) {
-            extra += 1;
-        }
-    }
-    saved.len() + extra
+pub(super) fn collapse_patch() -> ConfigPatch {
+    crate::tray::snapshot_icons().into_iter().filter(|entry| entry.can_collapse())
+        .fold(ConfigPatch::default(), |patch, entry| patch.tray_rule(&entry.key, Some(TrayRule::Overflow)))
 }
 
 pub(super) fn draw_nav(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
     let tile_h = m.px(44);
-    let power_ids = crate::fly::base_power_order();
+    let power_ids = state.view().power;
     let power_h = grid_total_height(4, m.ctrl_h, m.px(6), power_ids.len().max(1));
 
     let card = draw_card_block(
@@ -44,21 +37,21 @@ pub(super) fn draw_nav(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
         ('\u{E8A9}', t!("Пуск и навигация", "Start & Navigation", zh: "导航与开始"), None),
         &[row_h, row_h, tile_h, tile_h, tile_h, power_h],
         |ctx, inner| {
-            let align_l = st::align_left();
+            let align_l = state.view().align_left;
             state.bind(3000, StudioAction::SetAlignLeft(false));
             state.bind(3001, StudioAction::SetAlignLeft(true));
             draw_segmented_row(ctx, 3000, inner.next(row_h), t!("Выравнивание", "Alignment", zh: "应用图标对齐"), "", &[t!("По центру", "Centered", zh: "居中"), t!("Слева", "Left", zh: "靠左")], usize::from(align_l));
 
-            let logo_idx = usize::from(crate::paint::resolve_start_logo(crate::opt(Opt::StartLogo)) == crate::paint::ResolvedStartLogo::Win10);
+            let logo_idx = usize::from(crate::paint::resolve_start_logo(state.view().opt(Opt::StartLogo)) == crate::paint::ResolvedStartLogo::Win10);
             state.bind(3020, StudioAction::SetOpt(Opt::StartLogo, 0));
             state.bind(3021, StudioAction::SetOpt(Opt::StartLogo, 1));
             draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标风格"), "", &["Win11", "Win10"], logo_idx);
 
-            let sl = st::start_left();
-            let tv = crate::opt(Opt::NoTaskView) == 0;
-            let rb = crate::opt(Opt::RecycleBin) != 0;
-            let grid = crate::start_prefs::grid();
-            let pconf = crate::power_confirm();
+            let sl = state.view().start_left;
+            let tv = state.view().opt(Opt::NoTaskView) == 0;
+            let rb = state.view().opt(Opt::RecycleBin) != 0;
+            let grid = state.view().grid;
+            let pconf = state.view().opt(Opt::NoPowerConfirm) == 0;
 
             let r1 = row_cells(inner.next(tile_h), 2, m.gap_row);
             let sl_t = state.switch_val(3010, sl);
@@ -84,7 +77,7 @@ pub(super) fn draw_nav(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
             let (lbl_r, chips_r) = pr.split_left(m.px(114), m.px(6));
             let lbl_row1 = RectI::new(lbl_r.left, lbl_r.top, lbl_r.right, lbl_r.top + m.ctrl_h);
             ctx.cv.text(t!("Кнопки в «Пуске»", "Start Power Items", zh: "开始菜单电源项"), lbl_row1, m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
-            let mask = crate::opt(Opt::HideStartPower);
+            let mask = state.view().opt(Opt::HideStartPower);
             let count = power_ids.len().max(1);
             let chip_cells = grid_cells(chips_r, 4, m.ctrl_h, m.px(6), m.px(6), count);
             for (idx, (&pid, &cr)) in power_ids.iter().zip(chip_cells.iter()).enumerate() {
@@ -105,11 +98,8 @@ pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &m
     let row_h = m.row_min_h;
     let tile_h = m.px(48);
 
-    let pomo = crate::pomodoro::snapshot();
-    let now = unsafe { crate::display_now() };
-    let today = (now.wYear as i32, now.wMonth as i32, now.wDay as i32);
-    let todos = crate::todo::list_for(today, false);
-    let todo_done = todos.iter().filter(|t| t.done).count();
+    let pomo = state.view().live.pomo.clone();
+    let (todo_done, total) = state.view().live.todos;
 
     let focus_card = draw_card_block(
         ctx,
@@ -119,7 +109,7 @@ pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &m
         &[tile_h, m.px(28), m.ctrl_h],
         |ctx, inner| {
             let cells = row_cells(inner.next(tile_h), 2, m.gap_row);
-            let pomo_pin = crate::opt(Opt::PomoPill) != 0;
+            let pomo_pin = state.view().opt(Opt::PomoPill) != 0;
             let pp_t = state.switch_val(3155, pomo_pin);
             state.bind(3155, StudioAction::ToggleOpt(Opt::PomoPill));
             draw_switch_tile(
@@ -133,14 +123,14 @@ pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &m
                 !state.locked,
             );
 
-            let todo_pin = crate::opt(Opt::TodoPill) != 0;
+            let todo_pin = state.view().opt(Opt::TodoPill) != 0;
             let tp_t = state.switch_val(3156, todo_pin);
             state.bind(3156, StudioAction::ToggleOpt(Opt::TodoPill));
             draw_switch_tile(
                 ctx,
                 3156,
                 cells[1],
-                &tf!("Задачи ({todo_done}/{})", "To-Do Pill ({todo_done}/{})", zh: "微待办进度 ({todo_done}/{})", todos.len()),
+                &tf!("Задачи ({todo_done}/{})", "To-Do Pill ({todo_done}/{})", zh: "微待办进度 ({todo_done}/{})", total),
                 "",
                 todo_pin,
                 tp_t,
@@ -158,7 +148,7 @@ pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &m
                 mode_lbl,
                 pomo.mmss(),
                 pomo.completed_today,
-                todos.len()
+                total
             );
             ctx.cv.text(&summary, inner.next(m.px(28)).inset(m.px(8), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
 
@@ -185,30 +175,30 @@ pub(super) fn draw_widgets(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &m
         ('\u{E9D9}', t!("Мониторинг оборудования", "Hardware Telemetry", zh: "硬件监控胶囊"), None),
         &[row_h, row_h, m.px(44)],
         |ctx, inner| {
-            let cpu_mode = crate::opt(Opt::CpuWidget).min(2) as usize;
+            let cpu_mode = state.view().opt(Opt::CpuWidget).min(2) as usize;
             for i in 0..3u32 {
                 state.bind(3100 + i, StudioAction::SetOpt(Opt::CpuWidget, i));
             }
             draw_segmented_row(ctx, 3100, inner.next(row_h), "CPU", "", &[t!("Выкл.", "Off", zh: "关闭"), "%", t!("График", "Graph", zh: "实时波形")], cpu_mode);
 
-            let net = crate::opt(Opt::NetWidget).min(3) as usize;
+            let net = state.view().opt(Opt::NetWidget).min(3) as usize;
             for i in 0..4u32 {
                 state.bind(3120 + i, StudioAction::SetOpt(Opt::NetWidget, i));
             }
             draw_segmented_row(ctx, 3120, inner.next(row_h), t!("Сеть", "Network", zh: "网络速率"), "", &[t!("Выкл.", "Off", zh: "关闭"), "Auto", "MB/s", "Mb/s"], net);
 
             let cells = row_cells(inner.next(m.px(44)), 3, m.gap_row);
-            let mem = crate::opt(Opt::MemWidget) != 0;
+            let mem = state.view().opt(Opt::MemWidget) != 0;
             let mem_t = state.switch_val(3110, mem);
             state.bind(3110, StudioAction::ToggleOpt(Opt::MemWidget));
             draw_switch_tile(ctx, 3110, cells[0], t!("Память (RAM)", "RAM", zh: "内存 (RAM)"), "", mem, mem_t, !state.locked);
 
-            let gpu = crate::opt(Opt::GpuWidget) != 0;
+            let gpu = state.view().opt(Opt::GpuWidget) != 0;
             let gpu_t = state.switch_val(3111, gpu);
             state.bind(3111, StudioAction::ToggleOpt(Opt::GpuWidget));
             draw_switch_tile(ctx, 3111, cells[1], t!("Графика (GPU)", "GPU", zh: "显卡 (GPU)"), "", gpu, gpu_t, !state.locked);
 
-            let cmp = crate::opt(Opt::CompactStats) != 0;
+            let cmp = state.view().opt(Opt::CompactStats) != 0;
             let cmp_t = state.switch_val(3130, cmp);
             state.bind(3130, StudioAction::ToggleOpt(Opt::CompactStats));
             draw_switch_tile(ctx, 3130, cells[2], t!("2 строки", "Compact 2-Line", zh: "双行紧凑堆叠"), "", cmp, cmp_t, !state.locked);
@@ -220,21 +210,10 @@ pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
     let tile_h = m.px(44);
-    let cf = clock_format::current();
-    let now = unsafe { crate::display_now() };
-    let show_lunar = crate::opt(Opt::ShowLunar) != 0;
-    let show_sec = clock_format::seconds();
-    let base_time = if show_sec {
-        format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
-    } else {
-        format!("{:02}:{:02}", now.wHour, now.wMinute)
-    };
-    let (live_t, live_d) = clock_format::render_with_lunar(
-        &now,
-        (base_time, format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)),
-        show_lunar,
-    );
-    let preview_badge = if live_d.is_empty() { live_t } else { format!("{live_t} {live_d}") };
+    let cf = state.view().clock;
+    let show_lunar = state.view().opt(Opt::ShowLunar) != 0;
+    let show_sec = state.view().seconds;
+    let preview_badge = state.view().live.preview.clone();
 
     let card = draw_card_block(
         ctx,
@@ -258,8 +237,8 @@ pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut
             }
             draw_segmented_row(ctx, 3420, inner.next(row_h), t!("Дата", "Date", zh: "日期格式"), "", &[t!("Сист.", "Sys", zh: "系统"), "Y-M-D", "D/M/Y", "ROC", "M/D/Y"], cf.date.min(4) as usize);
 
-            let show_clk = crate::opt(Opt::NoClock) == 0;
-            let cal_no_notif = crate::opt(Opt::CalNoNotifs) != 0;
+            let show_clk = state.view().opt(Opt::NoClock) == 0;
+            let cal_no_notif = state.view().opt(Opt::CalNoNotifs) != 0;
 
             let pairs: [[(u32, &str, &str, bool, StudioAction); 2]; 3] = [
                 [
@@ -295,23 +274,24 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
     let tile_h = m.px(44);
-    let all_entries = collect_tray_entries();
+    let all_entries = state.view().tray.rows.clone();
+    let can_collapse = all_entries.iter().any(|(entry, _)| entry.can_collapse());
     let count_all = all_entries.len();
-    let count_bar = all_entries.iter().filter(|e| e.2 == TrayRule::Bar).count();
-    let count_ov = all_entries.iter().filter(|e| e.2 == TrayRule::Overflow).count();
-    let count_hid = all_entries.iter().filter(|e| e.2 == TrayRule::Hidden).count();
+    let count_bar = all_entries.iter().filter(|(e, _)| e.rule == TrayRule::Bar).count();
+    let count_ov = all_entries.iter().filter(|(e, _)| e.rule == TrayRule::Overflow).count();
+    let count_hid = all_entries.iter().filter(|(e, _)| e.rule == TrayRule::Hidden).count();
 
     let tq = state.tray_search.trim().to_lowercase();
     let filtered: Vec<_> = all_entries
-        .into_iter()
-        .filter(|(k, title, rule)| {
+        .iter()
+        .filter(|(entry, _)| {
             let match_rule = match state.tray_filter {
-                1 => *rule == TrayRule::Bar,
-                2 => *rule == TrayRule::Overflow,
-                3 => *rule == TrayRule::Hidden,
+                1 => entry.rule == TrayRule::Bar,
+                2 => entry.rule == TrayRule::Overflow,
+                3 => entry.rule == TrayRule::Hidden,
                 _ => true,
             };
-            match_rule && (tq.is_empty() || k.to_lowercase().contains(&tq) || title.to_lowercase().contains(&tq))
+            match_rule && (tq.is_empty() || entry.key.contains(&tq) || entry.app.contains(&tq) || entry.title.to_lowercase().contains(&tq))
         })
         .collect();
 
@@ -330,7 +310,7 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
         ('\u{E712}', t!("Значки трея", "System Tray", zh: "系统托盘"), Some((badge_txt.as_str(), ctx.tok.accent))),
         &heights,
         |ctx, inner| {
-            let all_on = st::tray_all();
+            let all_on = state.view().tray_all;
             let all_t = state.switch_val(3200, all_on);
             state.bind(3200, StudioAction::ToggleTrayAll);
             draw_switch_tile(
@@ -348,7 +328,7 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
             let mut row = FlexRow::new(inner.next(m.ctrl_h), m.px(6));
             let bulk_r = row.take_right(m.px(108));
             state.bind(3209, StudioAction::CollapseAllTrayToOverflow);
-            draw_button(ctx, 3209, bulk_r, t!("Всё в меню", "All to Drawer", zh: "全部移入抽屉"), ButtonKind::Subtle, !state.locked && count_bar > 0);
+            draw_button(ctx, 3209, bulk_r, t!("Всё в меню", "All to Drawer", zh: "全部移入抽屉"), ButtonKind::Subtle, !state.locked && can_collapse);
 
             let sr = row.take_left(m.px(164).min(row.remaining().w() / 3));
             state.bind(3206, StudioAction::FocusTraySearch);
@@ -393,25 +373,25 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
                     t!("Скрыть", "Hide", zh: "隐藏"),
                 ];
                 let priv_lbl = t!("Прив.", "Priv", zh: "隐私");
-                for (i, (key, title, rule)) in filtered.into_iter().enumerate() {
+                for (i, (entry, sensitive)) in filtered.into_iter().enumerate() {
+                    let key = &entry.key;
                     let base = 3300 + (i as u32) * 4;
                     let priv_id = base + 3;
-                    let sensitive = profile::is_tray_key_sensitive(&key);
                     state.bind(base, StudioAction::SetTrayRule(key.clone(), TrayRule::Bar));
                     state.bind(base + 1, StudioAction::SetTrayRule(key.clone(), TrayRule::Overflow));
                     state.bind(base + 2, StudioAction::SetTrayRule(key.clone(), TrayRule::Hidden));
-                    state.bind(priv_id, StudioAction::ToggleTraySensitive(key.clone()));
+                    state.bind(priv_id, StudioAction::ToggleTraySensitive(entry.app.clone()));
                     draw_tray_row_ex(
                         ctx,
                         base,
                         priv_id,
                         inner.next(row_h),
-                        &title,
-                        &key,
-                        monogram_color(&key),
-                        sensitive,
+                        &entry.title,
+                        &entry.app,
+                        monogram_color(&entry.app),
+                        *sensitive,
                         priv_lbl,
-                        rule as usize,
+                        entry.rule as usize,
                         slot_labels,
                         !state.locked,
                     );
@@ -420,18 +400,4 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
         },
     );
     state.note_anchor(StudioAnchor::TrayManager, card.top);
-}
-
-fn collect_tray_entries() -> Vec<(String, String, TrayRule)> {
-    let saved = profile::tray_rules();
-    let mut merged: std::collections::BTreeMap<String, (String, TrayRule)> = std::collections::BTreeMap::new();
-    for (k, r) in &saved {
-        let title = k.trim_end_matches(".exe").to_string();
-        merged.insert(k.clone(), (title, *r));
-    }
-    for (k, title) in crate::tray::snapshot_icons() {
-        let rule = saved.get(&k).copied().unwrap_or(TrayRule::Overflow);
-        merged.insert(k, (title, rule));
-    }
-    merged.into_iter().map(|(k, (t, r))| (k, t, r)).collect()
 }

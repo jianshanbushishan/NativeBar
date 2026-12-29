@@ -127,6 +127,8 @@ unsafe fn right_click(hwnd: HWND, x: i32, y: i32) {
 pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
     if matches!(msg, WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_DESTROY) {
+        // A removed monitor may never send a leave. A late leave from another bar must not end this hover.
+        if matches!(msg, WM_MOUSELEAVE | WM_DESTROY) && HOT.get().0 == hwnd { HOT.set((null_mut(), NONE)); }
         tray::hover::leave(hwnd);
         KillTimer(hwnd, PREVIEW_TIMER);
     }
@@ -194,7 +196,6 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             } else { tray::hover::moved(hwnd); }
         }
         WM_MOUSELEAVE => {
-            HOT.set((null_mut(), NONE));
             InvalidateRect(hwnd, null(), 0);
         }
         WM_LBUTTONUP | WM_RBUTTONUP if (TAPP..TAPP + 64).contains(&over()) => {
@@ -262,6 +263,37 @@ fn secondary_preview_targets_an_app_on_the_hovered_bar() {
     assert_eq!(preview_target(bar, (other, 1)), None);
     for hit in [NONE, 0, CLOCK, CHEV, TAPP, TAPP + 1] {
         assert_eq!(preview_target(bar, (bar, hit)), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_hovered_bar_can_end_its_preview_when_monitors_change() {
+    // Delegate only these messages: an actual WM_DPICHANGED would run sync and reserve work areas.
+    unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_MOUSELEAVE | WM_DESTROY => proc(w, msg, wp, lp),
+            _ => DefWindowProcW(w, msg, wp, lp),
+        }
+    }
+    unsafe {
+        let class = wide("WinRustTestSecondaryHover");
+        let instance = GetModuleHandleW(null());
+        let wc = WNDCLASSW { lpfnWndProc: Some(test_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..zeroed() };
+        assert_ne!(RegisterClassW(&wc), 0);
+        let [old, current] = [(); 2].map(|_| CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP,
+            0, 0, 16, 16, null_mut(), null_mut(), instance, null()));
+        assert!(!old.is_null() && !current.is_null());
+        let previous = HOT.replace((current, 1));
+        SendMessageW(old, WM_MOUSELEAVE, 0, 0);
+        let after_leave = hovered();
+        HOT.set((current, 1));
+        assert_ne!(DestroyWindow(old), 0);
+        let after_old = hovered();
+        assert_ne!(DestroyWindow(current), 0);
+        let after_current = HOT.replace(previous);
+        assert_ne!(UnregisterClassW(class.as_ptr(), instance), 0);
+        assert_eq!((after_leave, after_old, after_current), ((current, 1), (current, 1), (null_mut(), NONE)));
     }
 }
 

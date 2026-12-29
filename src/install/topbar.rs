@@ -21,19 +21,28 @@ use winrust_common::{proc as processes, task::LogonSnapshot};
 
 /// Excludes a second launcher, including an uninstall, while a pair of files is in transition.
 /// The file lives in protected Program Files, never inside an existing plugin directory.
-fn operation_lock() -> Result<fs::File, String> {
+pub(super) fn operation_lock() -> Result<fs::File, String> {
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
-    fs::OpenOptions::new().write(true).create_new(true).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+    fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
         .open(program_files().join("WinRust-topbar.lock"))
         .map_err(|e| tf!("Не удалось заблокировать установку: {e}", "Could not lock the installation: {e}", zh: "无法锁定安装目录：{e}"))
 }
 
-pub(crate) fn bar_install() -> Result<(), String> {
-    let _lock = operation_lock()?;
+use winrust_common::profile::InstallProfile;
+mod recovery;
+pub(super) use recovery::recover;
+
+pub(crate) fn bar_install(plan: InstallPlan, before: InstalledPair) -> Result<(), String> {
+    if put::snapshot(&bar_dir())? != before { return Err(super::operation::changed()); }
     with_payload(&["topbar.exe", "reshell.exe"], |stage| {
         let dir = bar_dir();
         let existing = super::owned::plain_dir(&dir)?;
         let mut desktop = BarDesktop::capture(&dir)?;
+        desktop.intent = plan.intent();
+        if let InstallPlan::Profile(preset) = plan {
+            desktop.profile = Some(InstallProfile::prepare(preset)?);
+        }
+        if put::snapshot(&dir)? != before { return Err(super::operation::changed()); }
         if !existing { fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?; }
         set_phase(InstallPhase::Replacing);
         let result = put::install_pair(stage, &dir, &mut desktop);
@@ -43,6 +52,7 @@ pub(crate) fn bar_install() -> Result<(), String> {
 }
 
 pub(crate) fn pause_bar() -> Result<(), String> {
+    let _operation = begin_operation()?;
     init()?;
     let _lock = operation_lock()?;
     let mut desktop = BarDesktop::capture(&bar_dir())?;
@@ -112,6 +122,7 @@ impl Component {
 
     fn register(&mut self, updating: bool) -> Result<(), String> {
         let name = self.name;
+        if let Some(task) = &self.task && task.disabled()? { return Ok(()); }
         let result = if self.task.is_none() {
             Err(tf!("Планировщик недоступен: {name}", "Task Scheduler unavailable for {name}", zh: "{name} 计划任务服务不可用"))
         } else if name == "topbar" {
@@ -199,6 +210,9 @@ struct BarDesktop {
     guard: Component,
     updating: bool,
     verifying: bool,
+    intent: put::Intent,
+    profile: Option<InstallProfile>,
+    recovery: Option<[recovery::Startup; 2]>,
 }
 
 impl BarDesktop {
@@ -215,7 +229,7 @@ impl BarDesktop {
             return Err(t!("Сначала закройте другую копию WinRust", "Close the other WinRust instance first", zh: "请先关闭其他 WinRust 实例").into());
         }
         let updating = bar.exe.is_file();
-        Ok(Self { bar, guard, updating, verifying: false })
+        Ok(Self { bar, guard, updating, verifying: false, intent: put::Intent::Remove, profile: None, recovery: None })
     }
 
     fn verify(&self, bar: bool, guard: bool) -> Result<(), String> {
@@ -229,6 +243,18 @@ impl BarDesktop {
 }
 
 impl put::Desktop for BarDesktop {
+    fn intent(&self, _: bool) -> put::Intent { self.intent }
+    fn journal_root(&self, _: &Path) -> PathBuf { program_files() }
+    fn record(&self) -> Result<Vec<u8>, String> { self.serialize() }
+
+    fn apply_settings(&mut self) -> Result<(), String> {
+        self.profile.as_mut().map_or(Ok(()), InstallProfile::apply)
+    }
+
+    fn undo_settings(&mut self) -> Result<(), String> {
+        self.profile.as_ref().map_or(Ok(()), InstallProfile::undo)
+    }
+
     fn stop(&mut self) -> Result<(), String> {
         if self.verifying { set_phase(InstallPhase::Restoring); }
         self.guard.stop()?;
@@ -267,7 +293,11 @@ impl put::Desktop for BarDesktop {
 
     fn undo_registration(&mut self) -> Result<(), String> {
         set_phase(InstallPhase::Restoring);
-        match (self.bar.undo(), self.guard.undo()) {
+        let results = match self.recovery {
+            Some([bar, guard]) => (bar.restore(&self.bar), guard.restore(&self.guard)),
+            None => (self.bar.undo(), self.guard.undo()),
+        };
+        match results {
             (Err(a), Err(b)) => Err(format!("{a} | {b}")),
             (a, b) => a.and(b),
         }
@@ -276,7 +306,9 @@ impl put::Desktop for BarDesktop {
     fn resume(&mut self) -> Result<(), String> {
         let resume = |item: &Component| {
             if item.was_running && item.pids().is_empty() {
-                item.start(item.task.as_ref().is_some_and(LogonSnapshot::existed))?;
+                let task = if self.recovery.is_some() { crate::task::launches(item.name, &item.exe) }
+                    else { item.task.as_ref().is_some_and(LogonSnapshot::existed) };
+                item.start(task)?;
             }
             Ok::<(), String>(())
         };
@@ -299,31 +331,6 @@ pub(crate) fn tool_files(name: &str) -> Result<Vec<PathBuf>, String> {
     Ok(exes.iter().flat_map(|exe| crate::update::target_files(exe)).collect())
 }
 
-fn tool_remove(name: &str) {
-    let files = match tool_files(name) {
-        Ok(files) => files,
-        Err(e) => return soft(name, Err(e)),
-    };
-    let Some(dir) = files.first().and_then(|p| p.parent()) else { return };
-    for exe in i18n::install::component_exe_paths(name) {
-        i18n::proc::kill_exe(&exe);
-    }
-    soft(name, super::owned::remove(dir, &files));
-}
-
 pub(crate) fn bar_uninstall() -> Result<(), String> {
-    let _lock = operation_lock()?;
-    let _ = reg_del_val(RUN_KEY, "topbar");
-    let _ = crate::task::delete("topbar");
-    let _ = reg_del_val(RUN_KEY, "reshell");
-    let _ = crate::task::delete("reshell");
-    let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
-    let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
-    let exe = bar_dir().join("topbar.exe");
-    let r = if exe.is_file() { run(exe.to_str().unwrap(), &["--restore"]) } else { Ok(()) };
-    winrust_common::settings::ensure_explorer_shell();
-    if r.is_ok() {
-        tool_remove("topbar");
-    }
-    r
+    recovery::remove()
 }

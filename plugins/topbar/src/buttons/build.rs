@@ -9,8 +9,8 @@ pub(crate) fn refresh_buttons() {
         false
     }));
     progress::forget_closed();
-    BTNS.set(build_buttons(wins));
-    second::prune_icons();
+    model::replace(build_buttons(wins));
+    icon_service::prune();
 }
 
 thread_local! {
@@ -38,8 +38,8 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     } else {
         wins
     };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), mon: 0, title: String::new() }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), mon: 0, title: String::new() })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], mon: 0, title: String::new() }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], mon: 0, title: String::new() })));
     let mut loose: Vec<HWND> = Vec::new();
     let mut anchors: Vec<(DragButton, DragButton)> = Vec::new();
     // AUMID-less pins already standing for a window's AppUserModelID: a browser's web apps must not all collapse into
@@ -53,7 +53,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
         // stands for a single web app, never for all of them (#508)
         let pin = PINS.with_borrow(|p| {
-            let id = unsafe { win_meta(w).0 };
+            let id = unsafe { win_meta(w) };
             let keys = pinmatch::candidates(p.iter().enumerate().map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
             if keys.is_empty() {
                 return pin_for_other_exe(p, &exe, &id);
@@ -68,10 +68,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
                 }
             }
             Some(i) => {
-                let meta_icon = unsafe { win_meta(w).1 };
-                let pin_icon = PINS.with_borrow(|p| p.get(i).map_or(null_mut(), |x| x.icon));
-                let icon = if meta_icon.is_null() { pin_icon } else { meta_icon };
-                btns.push(Btn { pin: None, wins: vec![w], icon, mon: 0, title: unsafe { win_title(w) } });
+                btns.push(Btn { pin: None, wins: vec![w], mon: 0, title: unsafe { win_title(w) } });
                 PINS.with_borrow(|p| {
                     if let Some(p) = p.get(i) {
                         anchors.push((DragButton::Window(w as isize), DragButton::Pin(p.lnk.clone())));
@@ -83,7 +80,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     }
     if split {
         for w in loose {
-            btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0, title: unsafe { win_title(w) } });
+            btns.push(Btn { pin: None, wins: vec![w], mon: 0, title: unsafe { win_title(w) } });
         }
     } else {
         // EnumWindows lists by z-order, so clicking a window would jump its button to the front: keep the order they first appeared in
@@ -95,12 +92,12 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
                 // the window's own AppUserModelID, which is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
                 let exe = unsafe { exe_of(w) };
                 let meta = unsafe { win_meta(w) };
-                let key = group_key(&exe, &meta.0);
+                let key = group_key(&exe, &meta);
                 let same = key.as_ref().and_then(|key| keys.iter().position(|k| k == key));
                 match same {
                     Some(i) => btns[i].wins.push(w),
                     None => {
-                        btns.push(Btn { pin: None, wins: vec![w], icon: meta.1, mon: 0, title: String::new() });
+                        btns.push(Btn { pin: None, wins: vec![w], mon: 0, title: String::new() });
                         keys.push(key.unwrap_or_default());
                     }
                 }
@@ -182,7 +179,7 @@ pub(crate) fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize
                 return true;
             }
             let entry = secondary.entry((mon, i)).or_insert_with(|| Btn {
-                pin: b.pin, wins: Vec::new(), icon: b.icon, mon, title: b.title.clone(),
+                pin: b.pin, wins: Vec::new(), mon, title: b.title.clone(),
             });
             entry.wins.push(w);
             false
@@ -207,7 +204,7 @@ pub(crate) fn primary_n() -> usize {
 #[test]
 fn monitor_split_resolves_each_window_once_and_preserves_groups() {
     let h = |n: usize| n as HWND;
-    let button = |wins| Btn { pin: None, wins, icon: null_mut(), mon: 0, title: String::new() };
+    let button = |wins| Btn { pin: None, wins, mon: 0, title: String::new() };
     let calls = Cell::new(0);
     let buttons = vec![button(vec![]), button(vec![h(3), h(2), h(1), h(4)]), button(vec![h(5)])];
     let (out, primary) = by_monitor(buttons, 1, |w| {

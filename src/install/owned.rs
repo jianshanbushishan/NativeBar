@@ -1,5 +1,32 @@
 //! A Program Files directory can predate the install. Never recurse into it (#3400).
 use std::{fs, io::ErrorKind, os::windows::fs::MetadataExt, path::{Path, PathBuf}, thread};
+use winrust_common::install::Operation;
+
+const MARKER: &str = ".WinRust-payload-v1";
+
+/// Only the operation lock holder may unpack. One reserved path lets recovery
+/// find an incomplete extraction without globbing directories by PID.
+pub(crate) fn create_stage(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(Operation::STAGE);
+    fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::File::create_new(dir.join(MARKER)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+pub(crate) fn discard_stage(root: &Path) -> Result<(), String> {
+    let dir = root.join(Operation::STAGE);
+    if !plain_dir(&dir)? { return Ok(()); }
+    let marker = dir.join(MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(m) if m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0 => {
+            for name in ["topbar.exe", "reshell.exe"] { remove_file(&dir.join(name))?; }
+            remove_file(&marker)?;
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (), // died before creating or after deleting the marker
+        _ => return Err(format!("{}: {}", marker.display(), ErrorKind::InvalidData)),
+    }
+    fs::remove_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
 
 pub(crate) fn plain_dir(dir: &Path) -> Result<bool, String> {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -48,6 +75,21 @@ mod tests {
         let d = std::env::temp_dir().join(format!("winrust-owned-{name}-{}", std::process::id()));
         fs::create_dir(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn repeated_stage_cleanup_preserves_unmarked_payloads_and_unrelated_files() {
+        let root = dir("stage");
+        let stage = create_stage(&root).unwrap();
+        fs::write(stage.join("topbar.exe"), "half unpacked").unwrap();
+        fs::write(stage.join("notes"), "keep").unwrap();
+        assert!(discard_stage(&root).is_err());
+        assert!(!stage.join("topbar.exe").exists());
+        assert_eq!(fs::read(stage.join("notes")).unwrap(), b"keep");
+        fs::write(stage.join("topbar.exe"), "unmarked").unwrap();
+        assert!(discard_stage(&root).is_err());
+        assert_eq!(fs::read(stage.join("topbar.exe")).unwrap(), b"unmarked");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -3,10 +3,46 @@
 
 #[path = "hub.rs"]
 mod hub;
+#[path = "../trial.rs"]
+mod trial;
 
-use hub::{HubMode, HubState, HUB_H, HUB_W, render_hub};
-use winrust_common::style::Style;
+use hub::{HubAction, HubMode, HubState, HUB_H, HUB_W, render_hub};
+use winrust_common::{profile::WorkspacePreset, style::Style};
 use winrust_ui::{Tokens, headless::audit_scene};
+
+fn trial_mode(remaining_secs: u64, review: bool) -> HubMode {
+    let snapshot = trial::TrialSnapshot::sample(WorkspacePreset::DevTopbar, review);
+    HubMode::TrialRunning { remaining_secs, snapshot }
+}
+
+#[test]
+fn recovery_blocks_install_and_only_offers_explicit_actions() {
+    let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 100);
+    for mode in [HubMode::RecoveryRequired, trial_mode(0, true), trial_mode(840, true),
+        trial_mode(0, false), HubMode::TrialRunning { remaining_secs: 0, snapshot: Default::default() }] {
+        let mut state = HubState::new(mode, String::new(), "English", sample_lines());
+        let (_, audit) = audit_scene(&tok, hub::MIN_W, hub::MIN_H, |ctx| render_hub(&mut state, ctx));
+        assert!(audit.is_ok(), "{:?}", audit.violations);
+        let offers = |action| state.actions.values().any(|&a| a == action);
+        assert!(!offers(HubAction::Install) && !offers(HubAction::StartTrial));
+        if let HubMode::TrialRunning { snapshot, .. } = state.mode {
+            assert!(offers(HubAction::StopTrial));
+            assert_eq!(offers(HubAction::ResumeTrial), snapshot.preset.is_some());
+            assert_eq!(offers(HubAction::AcceptSaved), snapshot.needs_review());
+            assert_eq!(offers(HubAction::KeepAndInstall), snapshot.preset.is_some() && !snapshot.needs_review());
+        } else {
+            assert!(offers(HubAction::RecoverInstall) && offers(HubAction::CloseApp));
+            assert!(!offers(HubAction::OpenLangMenu));
+            assert!(!offers(HubAction::KeepAndInstall) && !offers(HubAction::HotUpdate));
+        }
+        assert!(!state.confirm(HubAction::StopTrial));
+        assert!(!state.confirm(HubAction::AcceptSaved));
+        assert!(state.confirm(HubAction::AcceptSaved));
+        assert!(!state.confirm(HubAction::UninstallArmed));
+        assert!(!state.confirm(HubAction::StopTrial));
+        assert!(state.confirm(HubAction::StopTrial));
+    }
+}
 
 #[test]
 fn waiting_for_a_restore_point_does_not_animate_or_reset_the_close_request() {
@@ -29,7 +65,7 @@ fn expanded_audit_never_covers_an_action_at_small_client_sizes() {
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
             for hc in [false, true] {
                 let tok = Tokens::for_style(Style::Win11Dark, hc, scale, 125);
-                for mode in [HubMode::Fresh, HubMode::TrialRunning { remaining_secs: 0 }, HubMode::Installed { stale: true, reshell_alive: false }] {
+                for mode in [HubMode::Fresh, trial_mode(0, false), trial_mode(0, true), HubMode::RecoveryRequired, HubMode::Installed { stale: true, reshell_alive: false }] {
                     let mut lines = sample_lines();
                     lines[1] = "安装目标路径".repeat(64);
                     let mut state = HubState::new(mode, String::new(), "Português (Brasil)", lines);
@@ -81,11 +117,11 @@ fn holding_an_activation_key_cannot_confirm_uninstall() {
         let first = (scan << 16) | 1;
         for event in std::iter::once(first).chain(std::iter::repeat_n(first | (1 << 30), 60)) {
             if winrust_ui::focus::first_key_press(event) {
-                assert!(!hub.confirm_uninstall());
+                assert!(!hub.confirm(HubAction::UninstallArmed));
             }
         }
-        assert!(hub.armed_uninstall);
-        assert!(winrust_ui::focus::first_key_press(first) && hub.confirm_uninstall());
+        assert_eq!(hub.armed, Some(HubAction::UninstallArmed));
+        assert!(winrust_ui::focus::first_key_press(first) && hub.confirm(HubAction::UninstallArmed));
     }
 }
 
@@ -103,7 +139,9 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
     let modes = [
         ("fresh", HubMode::Fresh, false),
         ("fresh-audit", HubMode::Fresh, true),
-        ("trial", HubMode::TrialRunning { remaining_secs: 842 }, true),
+        ("trial", trial_mode(842, false), true),
+        ("trial-review", trial_mode(0, true), true),
+        ("recovery", HubMode::RecoveryRequired, true),
         ("installed", HubMode::Installed { stale: false, reshell_alive: true }, false),
         ("installed-stale", HubMode::Installed { stale: true, reshell_alive: false }, true),
         ("working", HubMode::Working { label: "Installing topbar...".into(), close_when_done: true }, false),

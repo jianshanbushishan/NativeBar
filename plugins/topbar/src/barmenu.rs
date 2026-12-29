@@ -3,9 +3,9 @@
 
 use super::*;
 
-pub(crate) use winrust_common::barmenu::{CATALOG, Entry, Item, default_order, parse, serialize, shifted, shown};
+pub(crate) use winrust_common::barmenu::{CATALOG, Entry, Item, default_order, parse, serialize, shown};
 #[cfg(test)]
-pub(crate) use winrust_common::barmenu::{divided, has_divider_above};
+pub(crate) use winrust_common::barmenu::{divided, has_divider_above, shifted};
 
 pub(crate) fn file() -> PathBuf {
     appdata_file("topbar-barmenu.txt")
@@ -15,8 +15,8 @@ pub(crate) fn order() -> Vec<Entry> {
     parse(&std::fs::read_to_string(file()).unwrap_or_default())
 }
 
-pub(crate) fn save(entries: &[Entry]) {
-    let _ = std::fs::write(file(), serialize(entries));
+pub(crate) fn patch(entries: &[Entry]) -> winrust_common::profile::ConfigPatch {
+    winrust_common::profile::ConfigPatch::default().user_file("topbar-barmenu.txt", Some(serialize(entries).into_bytes()))
 }
 
 #[cfg(test)]

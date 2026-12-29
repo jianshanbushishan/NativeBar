@@ -72,7 +72,7 @@ pub(super) unsafe fn spinner(dc: HDC, b: RECT, color: u32, angle: f32) {
 }
 
 pub(super) fn order_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\tiles.txt")
+    crate::appdata_file(r"WinRust\tiles.txt")
 }
 
 /// The first slider's row.
@@ -140,10 +140,10 @@ pub(super) fn order() -> [u8; TILES as usize] {
 }
 
 pub(super) fn set_order(o: [u8; TILES as usize]) {
-    ORDER.set(Some(o));
-    let f = order_file();
-    let _ = f.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(f, o.map(|i| i.to_string()).join(" "));
+    let value = o.map(|i| i.to_string()).join(" ");
+    if winrust_common::style::write_atomic_bytes(&order_file(), value.as_bytes()).is_ok() {
+        ORDER.set(Some(o));
+    }
 }
 
 /// Top left of grid place `p`, in unscaled pixels.

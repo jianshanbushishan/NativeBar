@@ -32,36 +32,36 @@ fn draw_behavior(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
         ('\u{E765}', t!("Окна и жесты", "Windows & Pointer", zh: "窗口分组与常用鼠标手势"), None),
         &[row_h, row_h, row_h, tile_h, tile_h],
         |ctx, inner| {
-            let ind = crate::opt(Opt::IndicatorStyle).min(3) as usize;
+            let ind = state.view().opt(Opt::IndicatorStyle).min(3) as usize;
             for i in 0..4u32 {
                 state.bind(4010 + i, StudioAction::SetOpt(Opt::IndicatorStyle, i));
             }
             draw_segmented_row(ctx, 4010, inner.next(row_h), t!("Индикатор", "Indicator", zh: "运行状态指示条"), "", &[t!("Полоска", "Pill", zh: "药丸"), t!("Точка", "Dot", zh: "圆点"), t!("Широк.", "Wide", zh: "宽条"), t!("Нет", "None", zh: "无")], ind);
 
-            let mid = crate::opt(Opt::MidNew).min(2) as usize;
+            let mid = state.view().opt(Opt::MidNew).min(2) as usize;
             for i in 0..3u32 {
                 state.bind(4020 + i, StudioAction::SetOpt(Opt::MidNew, i));
             }
             draw_segmented_row(ctx, 4020, inner.next(row_h), t!("Средний клик", "Middle Click", zh: "鼠标中键点击应用"), "", &[t!("Закрыть", "Close", zh: "关闭窗口"), t!("Новое", "New", zh: "新开实例"), t!("Нет", "None", zh: "无动作")], mid);
 
-            let gc = crate::opt(Opt::GroupClick).min(2) as usize;
+            let gc = state.view().opt(Opt::GroupClick).min(2) as usize;
             for i in 0..3u32 {
                 state.bind(4030 + i, StudioAction::SetOpt(Opt::GroupClick, i));
             }
             draw_segmented_row(ctx, 4030, inner.next(row_h), t!("Клик по группе", "Group Click", zh: "点击多窗口分组"), "", &[t!("Превью", "Preview", zh: "弹出预览"), t!("Сверн.", "Min", zh: "最小化"), t!("Цикл", "Cycle", zh: "轮换聚焦")], gc);
 
             let c1 = row_cells(inner.next(tile_h), 2, m.gap_row);
-            let nc = crate::opt(Opt::NeverCombine) != 0;
+            let nc = state.view().opt(Opt::NeverCombine) != 0;
             let nc_t = state.switch_val(4000, nc);
             state.bind(4000, StudioAction::ToggleOpt(Opt::NeverCombine));
             draw_switch_tile(ctx, 4000, c1[0], t!("Не группировать окна", "Never Combine", zh: "从不合并同应用窗口"), "", nc, nc_t, !state.locked);
 
-            let wh_b = crate::opt(Opt::WheelBright) != 0;
+            let wh_b = state.view().opt(Opt::WheelBright) != 0;
             let wb_t = state.switch_val(4040, wh_b);
             state.bind(4040, StudioAction::ToggleOpt(Opt::WheelBright));
             draw_switch_tile(ctx, 4040, c1[1], t!("Колесо: яркость/звук", "Scroll Bright/Volume", zh: "任务栏滚轮调亮度/音量"), t!("Слева яркость · справа звук", "Left bright · right vol", zh: "左侧亮度 · 右侧音量"), wh_b, wb_t, !state.locked);
 
-            let wh_w = crate::opt(Opt::WheelWindow) != 0;
+            let wh_w = state.view().opt(Opt::WheelWindow) != 0;
             let ww_t = state.switch_val(4041, wh_w);
             state.bind(4041, StudioAction::ToggleOpt(Opt::WheelWindow));
             draw_switch_tile(ctx, 4041, inner.next(tile_h), t!("Колесо над кнопкой сворачивает", "Scroll Button Min/Max", zh: "应用按钮滚轮最小化/最大化"), "", wh_w, ww_t, !state.locked);
@@ -80,7 +80,7 @@ fn draw_scenes(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
         ('\u{E706}', t!("Умные сцены", "Smart Scenes", zh: "智能场景联动"), None),
         &[tile_h, tile_h, tile_h],
         |ctx, inner| {
-            let game_on = crate::opt(Opt::NoGameSilent) == 0;
+            let game_on = state.view().opt(Opt::NoGameSilent) == 0;
             let gt = state.switch_val(4050, game_on);
             state.bind(4050, StudioAction::ToggleOpt(Opt::NoGameSilent));
             draw_switch_tile(
@@ -94,7 +94,7 @@ fn draw_scenes(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
                 !state.locked,
             );
 
-            let bat_on = crate::opt(Opt::BatterySaver) != 0;
+            let bat_on = state.view().opt(Opt::BatterySaver) != 0;
             let bt = state.switch_val(4051, bat_on);
             state.bind(4051, StudioAction::ToggleOpt(Opt::BatterySaver));
             draw_switch_tile(
@@ -108,7 +108,7 @@ fn draw_scenes(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
                 !state.locked,
             );
 
-            let priv_on = crate::opt(Opt::PrivacyMode) != 0;
+            let priv_on = state.view().opt(Opt::PrivacyMode) != 0;
             let pt = state.switch_val(4052, priv_on);
             state.bind(4052, StudioAction::ToggleOpt(Opt::PrivacyMode));
             draw_switch_tile(
@@ -129,8 +129,8 @@ fn draw_scenes(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
 fn draw_menu_and_advanced(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let tile_h = m.px(44);
-    let entries = crate::barmenu::order();
-    let op = winrust_common::style::bar_opacity();
+    let entries = state.view().menu.clone();
+    let op = state.view().opacity;
     let menu_items = crate::barmenu::CATALOG;
     let menu_rows = menu_items.len().div_ceil(2);
 
@@ -147,12 +147,12 @@ fn draw_menu_and_advanced(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
         |ctx, inner| {
             let pairs = [
                 [
-                    (4042, t!("Блокировать F1", "Block Lone F1", zh: "屏蔽单按 F1 帮助键"), preferences::get("BlockF1", 0) != 0, StudioAction::TogglePref("BlockF1", false)),
-                    (4043, t!("Перетаскивать превью", "Drag Previews", zh: "允许拖拽排序缩略图"), preferences::get("DragPreviews", 0) != 0, StudioAction::TogglePref("DragPreviews", false)),
+                    (4042, t!("Блокировать F1", "Block Lone F1", zh: "屏蔽单按 F1 帮助键"), state.view().block_f1, StudioAction::TogglePref("BlockF1", false)),
+                    (4043, t!("Перетаскивать превью", "Drag Previews", zh: "允许拖拽排序缩略图"), state.view().drag_previews, StudioAction::TogglePref("DragPreviews", false)),
                 ],
                 [
-                    (4044, t!("Панели Win10", "Win10 Flyouts", zh: "独立音量与网络浮层"), crate::opt(Opt::ClassicFlyouts) != 0, StudioAction::ToggleOpt(Opt::ClassicFlyouts)),
-                    (4045, t!("«Завершить процесс»", "Show 'End Process'", zh: "右键显示「结束进程」"), crate::opt(Opt::NoKill) == 0, StudioAction::ToggleOpt(Opt::NoKill)),
+                    (4044, t!("Панели Win10", "Win10 Flyouts", zh: "独立音量与网络浮层"), state.view().opt(Opt::ClassicFlyouts) != 0, StudioAction::ToggleOpt(Opt::ClassicFlyouts)),
+                    (4045, t!("«Завершить процесс»", "Show 'End Process'", zh: "右键显示「结束进程」"), state.view().opt(Opt::NoKill) == 0, StudioAction::ToggleOpt(Opt::NoKill)),
                 ],
             ];
             for pair in pairs {
@@ -164,7 +164,7 @@ fn draw_menu_and_advanced(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
                 }
             }
 
-            let hints_on = crate::opt(Opt::NoMenuHints) == 0;
+            let hints_on = state.view().opt(Opt::NoMenuHints) == 0;
             let ht = state.switch_val(4300, hints_on);
             state.bind(4300, StudioAction::ToggleOpt(Opt::NoMenuHints));
             draw_switch_tile(ctx, 4300, inner.next(tile_h), t!("Подсказки клавиш в меню", "Show Menu Shortcut Hints", zh: "右键菜单显示快捷键提示"), "", hints_on, ht, !state.locked);
@@ -203,7 +203,7 @@ fn draw_menu_and_advanced(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
 pub(super) fn draw_shortcuts(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
-    let table = shortcuts::snapshot();
+    let table = state.view().shortcuts;
     let sq = state.shortcut_search.trim().to_lowercase();
     let visible_acts: Vec<shortcuts::Action> = shortcuts::ALL
         .into_iter()

@@ -89,7 +89,8 @@ impl D2dCanvas {
 
     /// Release the surface and text layouts when the host window closes.
     pub fn release_cached_target() {
-        VEC_ENGINE.with_borrow_mut(|kept| kept.0 = None);
+        // A host may itself be thread-local and outlive this thread's engine.
+        let _ = VEC_ENGINE.try_with(|kept| kept.borrow_mut().0 = None);
     }
 
     pub(super) fn batch_label(

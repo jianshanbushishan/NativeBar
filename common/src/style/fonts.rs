@@ -7,7 +7,7 @@ fn font_file(name: &str) -> bool {
 }
 
 /// Extracts the target font face from a Windows `FontSubstitutes` value (stripping any `,charset` suffix).
-pub(super) fn parse_font_substitute(raw: &str) -> Option<&str> {
+pub(crate) fn parse_font_substitute(raw: &str) -> Option<&str> {
     let face = raw.split(',').next().unwrap_or("").trim();
     (!face.is_empty() && !face.eq_ignore_ascii_case("Segoe UI")).then_some(face)
 }

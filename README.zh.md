@@ -53,16 +53,29 @@ python -X utf8 scripts/check-adr-lines.py
 # 15 分钟零注册表沙盒试用（不写入注册表、Program Files 或计划任务）
 plugin-launcher try
 plugin-launcher try 20
+plugin-launcher try --resume
 plugin-launcher try --stop
 
 # 正式安装、预览与卸载
-plugin-launcher install topbar
+plugin-launcher install topbar --yes
+plugin-launcher update topbar
 plugin-launcher install topbar --dry-run --json
 plugin-launcher uninstall topbar
+plugin-launcher recover
 ```
+
+试用到期后安装器会保留试用配置。使用 `try --resume` 可以用原配置重新打开 Studio，继续试用 15 分钟。正在运行的试用会保留原截止时间。保存中断时，`try --stop` 会保留配置。请核对后在安装器中确认使用已保存的设置，再继续安装，也可以明确选择丢弃试用。
+
+如果安装器提示操作中断，请用同一个桌面用户登录，在安装器中选择恢复，或执行 `plugin-launcher recover`。恢复会回滚未验证的替换、清理已验证的备份，或继续完成中断的卸载。恢复不会重复执行可选的设置删除。恢复完成前请保留 Program Files 下的 `WinRust-topbar.staging` 临时目录、`WinRust-*.previous` 备份和 `WinRust-topbar` 的 `.preparing`、`.recovery`、`.committed` 记录。
 
 > [!WARNING]
 > 运行期间 `topbar` 会隐藏 Windows 原生任务栏；停止沙盒试用或卸载后会自动恢复系统原生任务栏。
+
+## Studio 设置与试用
+
+- 切换内置工作区预设会保留隐私模式、托盘规则、自定义颜色和快捷键。导入完整配置时，这些设置可能被替换。在同一次 Studio 会话中，按 Ctrl+Z 可逐次撤销最近 12 次已保存的配置更改。
+- 时钟默认跟随 Windows。切换显示秒钟只影响 Topbar。禁用 F1 和拖动预览会先读取旧注册表设置，保存后使用本地配置。
+- 试用中的设置、待办和专注次数保存在独立目录。Windows 任务栏固定项在试用期间只读，缺少快捷方式文件的项目可能不会显示。休眠唤醒后，过期提醒会显示原定时间，番茄钟会计入已过去的时间。
 
 ## Topbar 运行权限
 

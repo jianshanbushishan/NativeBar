@@ -62,15 +62,6 @@ pub(crate) fn with_others<R>(f: impl FnOnce(&[[i32; 4]]) -> R) -> R {
     OTHERS.with_borrow(|o| f(o))
 }
 
-/// Stores the chosen monitor (its GDI name, "" = primary), reads it back and tells the bar to place itself again.
-pub(crate) fn set_chosen(dev: &str) {
-    let _ = if dev.is_empty() { std::fs::remove_file(file()) } else { std::fs::write(file(), dev) };
-    apply();
-    unsafe {
-        crate::apply_main_scale(crate::main_bar_scale());
-    }
-}
-
 /// The monitor of `mons` (name, rectangle, primary) that hosts the bar: the stored choice by name, else the primary
 /// one, else the first. None for an empty list.
 pub(crate) fn pick(want: Option<&str>, mons: &[(String, [i32; 4], bool)]) -> Option<[i32; 4]> {

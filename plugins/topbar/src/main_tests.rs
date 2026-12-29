@@ -705,7 +705,7 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), mon: 0, title: "win".into() };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, mon: 0, title: "win".into() };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
         let got: Vec<(isize, usize, &str)> = out.iter().map(|b| (b.mon, b.wins.len(), b.title.as_str())).collect();

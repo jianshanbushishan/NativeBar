@@ -12,6 +12,12 @@ pub enum Corners {
 
 pub const CORNERS: [Corners; 3] = [Corners::Style, Corners::Round, Corners::Square];
 
+impl Corners {
+    pub(crate) fn name(self) -> &'static str {
+        ["", "round", "square"][self as usize]
+    }
+}
+
 static CORNER: CachedU8 = CachedU8::new("corners.txt", 0);
 
 fn parse(text: Option<&str>) -> u8 {
@@ -29,7 +35,7 @@ pub fn corners() -> Corners {
 
 /// The caller announces it with `broadcast()`.
 pub fn try_set_corners(c: Corners) -> io::Result<()> {
-    CORNER.set(c as u8, ["", "round", "square"][c as usize])
+    CORNER.set(c as u8, c.name())
 }
 
 pub(super) fn invalidate_corners() {

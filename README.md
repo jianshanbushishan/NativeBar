@@ -53,16 +53,29 @@ Run `target\release\plugin-launcher.exe` (requires Administrator privileges):
 # 15-minute zero-registry sandbox trial (leaves registry, Program Files, and Task Scheduler untouched)
 plugin-launcher try
 plugin-launcher try 20
+plugin-launcher try --resume
 plugin-launcher try --stop
 
 # Permanent install, preview, and uninstall
-plugin-launcher install topbar
+plugin-launcher install topbar --yes
+plugin-launcher update topbar
 plugin-launcher install topbar --dry-run --json
 plugin-launcher uninstall topbar
+plugin-launcher recover
 ```
+
+When a trial expires, Setup keeps its profile. Use `try --resume` to open Studio with the same settings for another 15 minutes. An active trial keeps its original deadline. After an interrupted save, `try --stop` retains the profile. Review the saved settings and confirm them in Setup before installing, or explicitly discard the trial.
+
+If Setup reports an interruption, sign in as the same desktop user and choose recovery in Setup or run `plugin-launcher recover`. Recovery rolls back an unverified replacement, finishes cleanup after verification, or completes an interrupted uninstall. It never repeats optional settings deletion. Leave the temporary `WinRust-topbar.staging` directory, `WinRust-*.previous` backups and `WinRust-topbar` records (`.preparing`, `.recovery`, `.committed`) in Program Files until recovery finishes.
 
 > [!WARNING]
 > `topbar` hides the native Windows taskbar while running. Stopping the sandbox trial or uninstalling restores the stock Windows taskbar automatically.
+
+## Studio settings and trials
+
+- Built-in workspace presets preserve privacy mode, tray rules, custom colors and shortcuts. A full profile import can replace these preferences. During a Studio session, Ctrl+Z restores up to 12 successful configuration edits.
+- The clock follows Windows by default. Toggling seconds changes only Topbar. Studio reads legacy Block F1 and drag preview registry values until you save a local override.
+- Trial settings, tasks and focus counts use a separate profile. Windows taskbar pins are read-only during trials. Pins with no shortcut file may be absent. After sleep, overdue tasks keep their original reminder time and the focus timer accounts for elapsed time.
 
 ## Topbar permissions
 

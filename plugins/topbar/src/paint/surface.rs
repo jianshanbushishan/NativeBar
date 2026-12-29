@@ -245,3 +245,40 @@ pub(crate) fn bar_label_pad() -> (i32, i32) { (sc(8), sc(6)) }
 /// Largest icon a compact (icon-only) bar button draws.
 pub(crate) fn bar_compact_icon() -> i32 { icon_px() }
 
+
+/// Restore alpha and dimming only inside a cell whose background was just repainted.
+/// Callers can use the same back buffer for other DIB regions without double dimming.
+pub(super) unsafe fn paint_damage(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: RECT, d: RECT, alpha: u8, draw: impl FnOnce() -> bool) -> bool {
+    let (x, y, w, h) = (d.left, d.top, d.right - d.left, d.bottom - d.top);
+    if x < 0 || y < 0 || w <= 0 || h <= 0 || d.right > cr.right || d.bottom > cr.bottom { return false; }
+    let dim = crate::dim::amount(hwnd);
+    // The rest of the bitmap has already been composited and dimmed. Snapshot only
+    // the dirty cell and check the DIB again after drawing (icon lookup may reenter).
+    let rows = || {
+        GdiFlush();
+        std::slice::from_raw_parts_mut(bits, cr.right as usize * cr.bottom as usize)
+            .chunks_exact_mut(cr.right as usize).skip(y as usize).take(h as usize)
+            .map(|row| &mut row[x as usize..d.right as usize])
+    };
+    let mut bg = Vec::new();
+    if alpha < 255 {
+        if bits.is_null() || !buffer_is_current(dc, bits, cr.right, cr.bottom) { return false; }
+        bg.reserve((w * h) as usize);
+        bg.extend(rows().flatten().map(|p| { *p &= 0x00ff_ffff; *p }));
+    }
+    if !draw() { return false; }
+    if !bits.is_null() && (dim != 0 || alpha < 255) {
+        if !buffer_is_current(dc, bits, cr.right, cr.bottom) { return false; }
+        if alpha < 255 { rows().flatten().zip(bg).for_each(|(p, b)| *p = composite_pixel(b, *p, alpha)); }
+        if dim != 0 { for row in rows() { crate::dim::darken_pixels(row, dim); } }
+    }
+    if alpha == 255 { return BitBlt(wdc, x, y, w, h, dc, x, y, SRCCOPY) != 0; }
+    let size = SIZE { cx: cr.right, cy: cr.bottom };
+    let from = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, BlendFlags: 0 };
+    let info = UPDATELAYEREDWINDOWINFO {
+        cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32, psize: &size, hdcSrc: dc, pptSrc: &from,
+        pblend: &blend, dwFlags: ULW_ALPHA, prcDirty: &d, ..zeroed()
+    };
+    UpdateLayeredWindowIndirect(hwnd, &info) != 0
+}

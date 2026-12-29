@@ -67,6 +67,7 @@ unsafe fn write_link(r: &Relaunch, file: &std::path::Path) -> windows::core::Res
 
 /// Pins the app a window named, under its own name, icon and app id. Already pinned = nothing.
 pub(crate) unsafe fn pin_relaunch(r: &Relaunch) {
+    if !can_edit_shortcuts() { return; }
     if PINS.with_borrow(|p| p.iter().any(|p| p.aumid.eq_ignore_ascii_case(&r.id))) {
         return;
     }
@@ -151,7 +152,6 @@ mod tests {
             let pins = load_pin_files(vec![file.clone()]);
             let p = &pins[0];
             assert_eq!((pins.len(), p.aumid.as_str(), &p.target, p.args.as_str()), (1, "netflix.webapp", &exe.to_lowercase(), args));
-            DestroyIcon(p.icon);
         }
         std::fs::remove_file(file).unwrap();
     }

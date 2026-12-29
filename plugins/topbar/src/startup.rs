@@ -127,7 +127,9 @@ pub(super) fn run() {
             return; // already running
         }
         if let Some(mins) = autodark_rt::parse_sandbox_minutes(&argv) {
-            let _ = winrust_common::ipc::write_sandbox_lease(mins * 60);
+            // Fail before reserving the screen or hiding Explorer if isolation or timeout is unavailable.
+            if winrust_common::ipc::sandbox_config_root().is_none()
+                || winrust_common::ipc::write_sandbox_lease(mins * 60).is_err() { return; }
         }
         winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -147,7 +149,8 @@ pub(super) fn run() {
         SCALE_BITS.store(s.to_bits(), Relaxed);
         // Start opens immediately with its pins and scans the catalog on first use (fly::open).
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
-        load_pins();
+        mark_colors(|_| ()); // read app accents before the first frame
+        load_pins(); // shortcut metadata only, icons are requested by visible cells
         fly::init(GetModuleHandleW(null()));
         let hi = GetModuleHandleW(null());
         let class = wide("topbar");
@@ -155,6 +158,7 @@ pub(super) fn run() {
         RegisterClassW(&wc);
         let [bx, by, br, _] = barmon::rect();
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), class.as_ptr(), WS_POPUP, bx, by, br - bx, bar_h(), null_mut(), null_mut(), hi, null());
+        icon_service::attach(hwnd);
         create_host();
         ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         for m in [CALLBACK, i18n::style::msg()] { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()); }
@@ -192,16 +196,16 @@ pub(super) fn run() {
         if wlan_present() == Some(false) { quick::refresh_radios(); }
         system_theme::sync(); announce();
         residency::after_burst();
-        SetTimer(hwnd, 1, 1000, None);
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
         lang::poll_language(hwnd);
         BAR.store(hwnd as isize, Relaxed);
+        bar_timer::start(hwnd);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();
         popups::start_desktop_watch();
         dim::sync(hwnd);
         bar_anim(hwnd);
-        SetTimer(hwnd, 3, 250, None);
+        fs_update(hwnd);
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0);
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);
         for (a, b) in [(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {

@@ -27,7 +27,33 @@ pub(crate) fn put(src: &Path, dst: &Path) -> Result<(), String> {
     r.map_err(|e| staged(src).err().unwrap_or_else(|| format!("{}: {e}", dst.display())))
 }
 
+#[path = "put/journal.rs"]
+mod journal;
+pub(crate) use journal::{Journal, snapshot};
+pub(crate) use journal::Pair;
+use journal::{NAMES, identity};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Intent { Install, Promote, Update, Remove }
+
+impl Intent {
+    pub(crate) fn accepts(self, installed: bool) -> bool {
+        match self {
+            Self::Install | Self::Promote => !installed,
+            Self::Update => installed,
+            Self::Remove => true, // also removes leftovers after the executable was deleted
+        }
+    }
+}
+
 pub(crate) trait Desktop {
+    fn intent(&self, installed: bool) -> Intent {
+        if installed { Intent::Update } else { Intent::Install }
+    }
+    fn journal_root(&self, dir: &Path) -> PathBuf { dir.to_owned() }
+    fn record(&self) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+    fn apply_settings(&mut self) -> Result<(), String> { Ok(()) }
+    fn undo_settings(&mut self) -> Result<(), String> { Ok(()) }
     fn stop(&mut self) -> Result<(), String>;
     fn register(&mut self) -> Result<(), String>;
     fn start_and_verify(&mut self) -> Result<(), String>;
@@ -37,103 +63,151 @@ pub(crate) trait Desktop {
     fn cleanup_warning(&self, error: String);
 }
 
-struct Replacement {
-    source: PathBuf,
-    live: PathBuf,
-    backup: Option<PathBuf>,
-    installed: bool,
+fn changed(path: &Path) -> String {
+    tf!("Изменён файл {}", "Unexpected file state at {}", zh: "文件状态发生变化 {}", path.display())
 }
 
-impl Replacement {
-    fn prepare(stage: &Path, dir: &Path, name: &str) -> Result<Self, String> {
-        use std::os::windows::fs::MetadataExt;
-        let source = stage.join(name);
-        staged(&source)?;
-        let live = dir.join(name);
-        for path in [&source, &live] {
-            match fs::symlink_metadata(path) {
-                Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => (),
-                Err(e) if path == &live && e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(format!("{}: {e}", path.display())),
-                _ => return Err(format!("{}: {}", path.display(), std::io::ErrorKind::InvalidInput)),
+fn backup(root: &Path, index: usize) -> PathBuf {
+    root.join(["WinRust-topbar.previous", "WinRust-reshell.previous"][index])
+}
+
+impl Journal {
+    pub(crate) fn check_original(&self, dir: &Path) -> Result<(), String> {
+        if snapshot(dir)? != self.original { return Err(changed(dir)); }
+        Ok(())
+    }
+
+    fn needs_restore(&self, dir: &Path, root: &Path, i: usize) -> Result<bool, String> {
+        let live = dir.join(NAMES[i]);
+        let current = identity(&live)?;
+        let saved = identity(&backup(root, i))?;
+        if current == self.original[i] && saved.is_none() { return Ok(false); }
+        if saved != self.original[i] || (current.is_some() && current != self.payload[i]) {
+            return Err(changed(&live));
+        }
+        Ok(true)
+    }
+
+    fn restore_file(&self, dir: &Path, root: &Path, i: usize) -> Result<(), String> {
+        if !self.needs_restore(dir, root, i)? { return Ok(()); }
+        let live = dir.join(NAMES[i]);
+        if self.original[i].is_some() { put(&backup(root, i), &live) }
+        else { fs::remove_file(&live).map_err(|e| e.to_string()) }
+    }
+
+    pub(crate) fn cleanup(&self, dir: &Path, root: &Path) -> Result<(), String> {
+        if !self.committed || snapshot(dir)? != self.payload { return Err(changed(dir)); }
+        let check = |i| -> Result<bool, String> {
+            let path = backup(root, i);
+            let Some(id) = identity(&path)? else { return Ok(false) };
+            if Some(id) != self.original[i] { return Err(changed(&path)); }
+            Ok(true)
+        };
+        // Validate the whole pair before pruning either file.
+        check(1)?;
+        for i in 0..2 {
+            let path = backup(root, i);
+            if check(i)? {
+                fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
-        Ok(Self { source, live, backup: None, installed: false })
+        self.clear(root)
     }
 
-    fn replace(&mut self) -> Result<(), String> {
-        if self.live.try_exists().map_err(|e| e.to_string())? {
-            // Never overwrite an earlier recovery copy. A failed rollback leaves it outside the
-            // temporary payload directory so cleaning the stage cannot remove the last good copy.
-            let mut suffix = 0u64;
-            let backup = loop {
-                let ext = if suffix == 0 { "exe.old".into() } else { format!("exe.old{suffix}") };
-                let path = self.live.with_extension(ext);
-                match fs::symlink_metadata(&path) {
-                    Ok(_) => suffix += 1,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break path,
-                    Err(e) => return Err(format!("{}: {e}", path.display())),
-                }
-            };
-            put(&self.live, &backup)?;
-            self.backup = Some(backup);
-        }
-        put(&self.source, &self.live)?;
-        self.installed = true;
-        Ok(())
+    /// Removal runs forward after publication. A missing file is a completed step,
+    /// but a replacement must survive even if it appeared while stopping the bar.
+    pub(crate) fn finish_removal(
+        &self, dir: &Path, root: &Path,
+        unregister: impl FnOnce() -> Result<(), String>,
+        remove: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.intent != Intent::Remove || self.committed { return Err(changed(root)); }
+        let check = || {
+            for (now, before) in snapshot(dir)?.into_iter().zip(self.original) {
+                if now.is_some() && now != before { return Err(changed(dir)); }
+            }
+            Ok(())
+        };
+        check()?;
+        unregister()?;
+        check()?;
+        remove()?;
+        if snapshot(dir)? != [None; 2] { return Err(changed(dir)); }
+        self.clear(root)
     }
 
-    fn undo(&self) -> Result<(), String> {
-        if let Some(old) = &self.backup {
-            put(old, &self.live).map_err(|e| format!("{e} ({})", old.display()))?;
-        } else if self.installed && self.live.try_exists().map_err(|e| e.to_string())? {
-            put(&self.live, &self.source)?;
-        }
-        Ok(())
-    }
-}
-
-/// The caller serializes writes and captures the original logon entries before reaching here.
-/// Failures during undo must not prevent independent recovery steps from being attempted.
-pub(crate) fn install_pair(stage: &Path, dir: &Path, desktop: &mut impl Desktop) -> Result<(), String> {
-    let mut files = [
-        Replacement::prepare(stage, dir, "topbar.exe")?,
-        Replacement::prepare(stage, dir, "reshell.exe")?,
-    ];
-    let mut launched = false;
-    let result = (|| {
-        desktop.stop()?;
-        for file in &mut files { file.replace()?; }
-        desktop.register()?;
-        launched = true;
-        desktop.start_and_verify()
-    })();
-
-    if let Err(error) = result {
-        let mut failures = vec![];
+    /// Also used after process loss. Every step is retryable including a
+    /// second interruption halfway through moving the two old files back.
+    pub(crate) fn rollback(&self, dir: &Path, desktop: &mut impl Desktop, launched: bool) -> Result<(), String> {
+        let root = desktop.journal_root(dir);
+        if self.committed || self.payload.contains(&None) { return Err(changed(&root)); }
+        // Validate both paths before invoking even the desktop restoration helper.
+        for i in 0..2 { self.needs_restore(dir, &root, i)?; }
+        let mut errors = Vec::new();
         let mut record = |result: Result<(), String>| {
-            if let Err(e) = result { failures.push(e); }
+            if let Err(e) = result { errors.push(e); }
         };
         if launched {
-            record(desktop.stop());
-            record(desktop.restore_desktop());
+            desktop.stop()?;
+            if dir.join(NAMES[0]).is_file() {
+                // Keep a working restore helper until the Windows taskbar is back.
+                desktop.restore_desktop()?;
+            }
         }
         record(desktop.undo_registration());
         let mut restored = true;
-        for file in files.iter().rev() {
-            let undo = file.undo();
+        for i in (0..2).rev() {
+            let undo = self.restore_file(dir, &root, i);
             restored &= undo.is_ok();
             record(undo);
         }
+        record(desktop.undo_settings());
         if restored { record(desktop.resume()); }
-        if failures.is_empty() { return Err(error); }
-        return Err(tf!("{error}. Ошибка отката: {}", "{error}. Rollback failed: {}", zh: "{error}。回滚失败：{}", failures.join(" | ")));
+        if !errors.is_empty() { return Err(errors.join(" | ")); }
+        self.clear(&root)
     }
-    for backup in files.iter().filter_map(|file| file.backup.as_ref()) {
-        if let Err(e) = fs::remove_file(backup) {
-            desktop.cleanup_warning(format!("{}: {e}", backup.display()));
+}
+
+/// Preflight → journal → replace → register → verify → commit. No mutation
+/// before publication, no destruction of originals until the commit rename.
+pub(crate) fn install_pair(stage: &Path, dir: &Path, desktop: &mut impl Desktop) -> Result<(), String> {
+    let root = desktop.journal_root(dir);
+    for (i, name) in NAMES.iter().enumerate() {
+        staged(&stage.join(name))?;
+        if identity(&backup(&root, i))?.is_some() { return Err(changed(&backup(&root, i))); }
+    }
+    let original: Pair = snapshot(dir)?;
+    let intent = desktop.intent(original[0].is_some());
+    if !intent.accepts(original[0].is_some()) { return Err(changed(dir)); }
+    let mut journal = Journal {
+        intent, original, payload: snapshot(stage)?, desktop: desktop.record()?, committed: false,
+    };
+    if journal.payload.contains(&None) { return Err(changed(stage)); }
+    journal.publish(&root)?;
+    let mut launched = false;
+    let result = (|| {
+        desktop.stop()?;
+        desktop.apply_settings()?;
+        journal.check_original(dir)?;
+        for (i, name) in NAMES.iter().enumerate() {
+            let live = dir.join(name);
+            if journal.original[i].is_some() { put(&live, &backup(&root, i))?; }
+            put(&stage.join(name), &live)?;
         }
+        if snapshot(dir)? != journal.payload { return Err(changed(dir)); }
+        desktop.register()?;
+        launched = true;
+        desktop.start_and_verify()?;
+        if snapshot(dir)? != journal.payload { return Err(changed(dir)); }
+        journal.commit(&root)
+    })();
+
+    if let Err(error) = result {
+        journal.rollback(dir, desktop, launched).map_err(|e|
+            tf!("{error}. Ошибка отката: {e}", "{error}. Rollback failed: {e}", zh: "{error}。回滚失败：{e}"))?;
+        return Err(error);
     }
+    if let Err(e) = journal.cleanup(dir, &root) { desktop.cleanup_warning(e); }
     Ok(())
 }
 
@@ -186,12 +260,23 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         fault: &'static str,
+        replace_on_verify: Option<PathBuf>,
         events: Vec<&'static str>,
         registration: u8,
         desktop_available: bool,
+        settings: bool,
     }
 
     impl Desktop for Fake {
+        fn apply_settings(&mut self) -> Result<(), String> {
+            self.settings = true;
+            if self.fault == "settings" { return Err("settings".into()); }
+            Ok(())
+        }
+        fn undo_settings(&mut self) -> Result<(), String> {
+            self.settings = false;
+            Ok(())
+        }
         fn stop(&mut self) -> Result<(), String> {
             self.events.extend(["stop guard", "stop bar"]);
             self.desktop_available = true;
@@ -207,6 +292,8 @@ mod tests {
         fn start_and_verify(&mut self) -> Result<(), String> {
             self.events.push("verify");
             self.desktop_available = false;
+            if let Some(path) = &self.replace_on_verify { fs::write(path, "different program").unwrap(); }
+            if self.fault == "exit-before-commit" { std::process::exit(73); }
             if self.fault == "launch" { return Err("launch".into()); }
             Ok(())
         }
@@ -280,17 +367,153 @@ mod tests {
     #[test]
     fn failed_registration_or_first_launch_restores_original_state() {
         for existing in [true, false] {
-            for fault in ["register", "launch"] {
+            for fault in ["settings", "register", "launch"] {
                 let (live, stage) = pair(fault, existing);
                 let mut desktop = Fake { fault, ..Fake::default() };
                 assert_eq!(install_pair(&stage, &live, &mut desktop).unwrap_err(), fault);
                 assert_eq!(desktop.registration, 0);
+                assert!(!desktop.settings);
+                assert!(Journal::load(&live).unwrap().is_none());
                 assert_eq!(desktop.events.last(), Some(&"resume"));
                 assert_eq!(desktop.events.contains(&"restore"), fault == "launch");
                 verify_pair(&live, existing.then_some("old"));
                 fs::remove_dir_all(live).unwrap();
             }
         }
+    }
+
+    fn interrupted(live: &Path, stage: &Path, moves: usize) -> Journal {
+        let original = snapshot(live).unwrap();
+        let intent = if original[0].is_some() { Intent::Update } else { Intent::Promote };
+        let record = Journal { intent, original, payload: snapshot(stage).unwrap(), desktop: vec![1, 0, 2], committed: false };
+        record.publish(live).unwrap();
+        for (i, name) in NAMES.iter().enumerate() {
+            if moves > 2*i && original[i].is_some() { put(&live.join(name), &backup(live, i)).unwrap(); }
+            if moves > 2*i+1 { put(&stage.join(name), &live.join(name)).unwrap(); }
+        }
+        let loaded = Journal::load(live).unwrap().unwrap();
+        assert_eq!(loaded.desktop, record.desktop);
+        assert_eq!(loaded.intent, record.intent);
+        loaded
+    }
+
+    #[test]
+    fn process_exit_before_commit_keeps_both_originals_recoverable() {
+        const CHILD: &str = "WR_TEST_INTERRUPTED_PAIR";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let live = PathBuf::from(path);
+            assert_eq!(live.parent().unwrap(), std::env::temp_dir());
+            assert!(live.file_name().unwrap().to_string_lossy().starts_with("winrust-put-child-"));
+            let mut desktop = Fake { fault: "exit-before-commit", ..Fake::default() };
+            install_pair(&live.join("payload"), &live, &mut desktop).unwrap();
+            panic!("test child must exit without unwinding");
+        }
+
+        let (live, _) = pair("child", true);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::process_exit_before_commit_keeps_both_originals_recoverable"])
+            .env(CHILD, &live).status().unwrap();
+        assert_eq!(status.code(), Some(73));
+        verify_pair(&live, Some("new"));
+        let journal = Journal::load(&live).unwrap().unwrap();
+        journal.rollback(&live, &mut Fake::default(), true).unwrap();
+        verify_pair(&live, Some("old"));
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
+    fn restart_at_each_rename_and_during_undo() {
+        for existing in [true, false] {
+            for moves in 0..=4 {
+                let (live, stage) = pair("interrupted", existing);
+                let journal = interrupted(&live, &stage, moves);
+                if moves == 4 { journal.restore_file(&live, &live, 1).unwrap(); }
+                let mut desktop = Fake { settings: true, registration: 2, ..Fake::default() };
+                Journal::load(&live).unwrap().unwrap().rollback(&live, &mut desktop, true).unwrap();
+                assert!(!desktop.settings);
+                assert_eq!(desktop.registration, 0);
+                assert!(Journal::load(&live).unwrap().is_none());
+                verify_pair(&live, existing.then_some("old"));
+                fs::remove_dir_all(live).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_cleanup_never_reverts_a_verified_pair() {
+        let (live, stage) = pair("done", true);
+        let mut journal = interrupted(&live, &stage, 4);
+        journal.commit(&live).unwrap();
+        fs::remove_file(backup(&live, 0)).unwrap();
+        let loaded = Journal::load(&live).unwrap().unwrap();
+        assert!(loaded.rollback(&live, &mut Fake::default(), true).is_err());
+        loaded.cleanup(&live, &live).unwrap();
+        assert!(Journal::load(&live).unwrap().is_none());
+        verify_pair(&live, Some("new"));
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
+    fn interrupted_replacement_rejects_foreign_files_and_damaged_record_before_stop() {
+        let (live, stage) = pair("unrelated", true);
+        let record = interrupted(&live, &stage, 4);
+        let mut desktop = Fake::default();
+        fs::write(live.join(NAMES[1]), "external replacement").unwrap();
+        assert!(record.rollback(&live, &mut desktop, true).is_err());
+        assert!(desktop.events.is_empty());
+        assert!(backup(&live, 0).exists());
+        fs::write(live.join(winrust_common::install::PENDING), "WRJ1").unwrap();
+        assert!(Journal::load(&live).is_err());
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
+    fn queued_update_after_uninstall_cannot_become_an_install() {
+        assert!(!Intent::Update.accepts(false));
+        assert!(Intent::Update.accepts(true));
+        for plan in [Intent::Install, Intent::Promote] {
+            assert!(!plan.accepts(true));
+            assert!(plan.accepts(false));
+        }
+    }
+
+    #[test]
+    fn committed_cleanup_preserves_both_backups_when_the_second_changed() {
+        let (live, stage) = pair("changed-backup", true);
+        let mut journal = interrupted(&live, &stage, 4);
+        journal.commit(&live).unwrap();
+        fs::write(backup(&live, 1), "foreign").unwrap();
+        assert!(journal.cleanup(&live, &live).is_err());
+        assert!(backup(&live, 0).exists());
+        assert_eq!(fs::read(backup(&live, 1)).unwrap(), b"foreign");
+        assert!(Journal::load(&live).unwrap().unwrap().committed);
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
+    fn replacement_during_unregister_is_not_removed_or_marked_complete() {
+        let (live, _) = pair("remove-replaced", true);
+        let journal = Journal { intent: Intent::Remove, original: snapshot(&live).unwrap(),
+            payload: [None; 2], desktop: vec![], committed: false };
+        journal.publish(&live).unwrap();
+        let replace = || fs::write(live.join(NAMES[0]), "unrelated").map_err(|e| e.to_string());
+        assert!(journal.finish_removal(&live, &live, replace, || panic!("unrelated file")).is_err());
+        assert!(Journal::load(&live).unwrap().is_some());
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
+    fn verification_cannot_commit_a_replaced_exe_and_discard_the_originals() {
+        let (live, stage) = pair("changed-on-launch", true);
+        let mut desktop = Fake { replace_on_verify: Some(live.join(NAMES[1])), ..Fake::default() };
+        assert!(install_pair(&stage, &live, &mut desktop).is_err());
+        assert_eq!(fs::read_to_string(live.join(NAMES[1])).unwrap(), "different program");
+        let record = Journal::load(&live).unwrap().unwrap();
+        assert!(!record.committed);
+        for (i, name) in NAMES.iter().enumerate() {
+            assert_eq!(fs::read_to_string(backup(&live, i)).unwrap(), format!("old-{name}"));
+        }
+        fs::remove_dir_all(live).unwrap();
     }
 
     #[test]

@@ -60,11 +60,9 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::TodoToggle(id) => crate::todo::toggle_done(id),
         Act::TodoRemind(id) => {
-            let existing = crate::todo::list_for(pick_day(), true)
-                .into_iter()
-                .find(|it| it.id == id)
-                .and_then(|it| it.reminder);
-            cal_todo_input::toggle_edit_rem(id, existing);
+            if let Some(item) = crate::todo::list_for(pick_day(), true).into_iter().find(|it| it.id == id) {
+                cal_todo_input::toggle_edit_rem(&item);
+            }
         }
         Act::TodoLinkPomo(id) => crate::pomodoro::toggle_link_todo(id),
         Act::TodoDelete(id) => crate::todo::delete(id),

@@ -164,6 +164,7 @@ pub struct D2dCanvas {
     clip: RectI,
     batch: Option<VectorEngine>,
     batch_error: bool,
+    faces: Option<(&'static str, &'static str)>,
 }
 
 impl D2dCanvas {
@@ -173,7 +174,12 @@ impl D2dCanvas {
     /// `dc` must remain valid for the lifetime of `D2dCanvas`.
     pub unsafe fn new(dc: HDC, bounds: RectI) -> Self {
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
-        Self { dc, bounds, clip: bounds, batch: None, batch_error: false }
+        Self { dc, bounds, clip: bounds, batch: None, batch_error: false, faces: None }
+    }
+
+    /// Bind a pre-resolved font pair for the entire frame, including fallback drawing.
+    pub fn set_font_faces(&mut self, faces: (&'static str, &'static str)) {
+        self.faces = Some(faces);
     }
 
     pub const fn dc(&self) -> HDC {
@@ -412,7 +418,7 @@ impl D2dCanvas {
         if s.is_empty() || clip.is_empty() {
             return;
         }
-        let face = style::ui_face();
+        let face = self.faces.map_or_else(style::ui_face, |f| f.0);
         let mut flags = DT_NOPREFIX
             | match align {
                 TextAlign::Left => DT_LEFT,
@@ -443,7 +449,7 @@ impl D2dCanvas {
         }
         let mut buf = [0u8; 4];
         let s = ch.encode_utf8(&mut buf);
-        let face = style::icon_face();
+        let face = self.faces.map_or_else(style::icon_face, |f| f.1);
         let flags = DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER;
         if self.batch_label(s, face, px, 400, flags, r, clip, color) { return; }
         let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, 400));
@@ -461,7 +467,7 @@ impl D2dCanvas {
         if s.is_empty() {
             return (0, 0);
         }
-        let face = style::ui_face();
+        let face = self.faces.map_or_else(style::ui_face, |f| f.0);
         let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, weight));
         let flags = DT_NOPREFIX | if wrap { DT_WORDBREAK } else { DT_SINGLELINE };
         unsafe {

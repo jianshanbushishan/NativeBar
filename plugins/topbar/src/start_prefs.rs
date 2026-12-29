@@ -4,7 +4,9 @@
 
 use winrust_common::startmenu::{StartLayout, StartPrefs};
 
-pub(crate) use storage::{current, generation, poll_disk, reload, set_grid};
+pub(crate) use storage::{current, generation, poll_disk, reload};
+#[cfg(test)]
+pub(crate) use storage::set_grid;
 
 pub(crate) fn grid() -> bool { current().layout == StartLayout::Grid }
 
@@ -53,17 +55,6 @@ mod storage {
 
     pub(crate) fn generation() -> u64 { GENERATION.load(Relaxed) }
 
-    /// The old topbar-only grid toggle now writes the shared typed preference. Returns true when it was persisted.
-    pub(crate) fn set_grid(grid: bool) -> bool {
-        let mut prefs = startmenu::load();
-        prefs.layout = if grid { StartLayout::Grid } else { StartLayout::List };
-        if !startmenu::save(prefs) { return false; }
-        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        *state = Some((stamp(), prefs));
-        GENERATION.fetch_add(1, Relaxed);
-        startmenu::broadcast();
-        true
-    }
 }
 
 // Tests must never read a user's preferences, write the shared file or wake a live bar.

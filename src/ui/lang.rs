@@ -103,7 +103,9 @@ unsafe extern "system" fn lang_list_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_LBUTTONUP => {
             let y = (lp >> 16) as i16 as i32;
             if let Some(i) = lang_item_at(y, LANG_SCALE.get()) {
-                let written = i18n::set_lang(LANGS[i]);
+                // lang.txt can be part of a pending trial promotion. Check
+                // again here in case another Setup opened since the popup.
+                let written = crate::install::begin_operation().is_ok_and(|_guard| i18n::set_lang(LANGS[i]));
                 if let Some(parent) = LANG_PARENT.get() {
                     PostMessageW(parent, WM_LANG_DONE, written as usize, 0);
                 }

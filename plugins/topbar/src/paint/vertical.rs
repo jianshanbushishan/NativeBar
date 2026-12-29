@@ -9,12 +9,10 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
     let l = layout(cr.bottom);
     tray::note_notify_span(l.apps.0, l.clock.1, cr.bottom, true);
-    let fg = GetForegroundWindow();
     let (lft, rgt) = (sc(6), cr.right - sc(6));
     let cx = (lft + rgt) / 2;
     let left = i18n::style::side() == i18n::style::Side::Left;
     let hot = HOT.get();
-    let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
     let titles = side_titles();
 
@@ -24,46 +22,8 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         for (i, b) in btns.iter().take(PRIMARY_N.get()).enumerate() {
             let y = l.btn_pos(i as i32);
             let r = cell(y, l.bw);
-            let mid = y + l.bw / 2;
-            let act = b.wins.contains(&fg);
-            let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
-            let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
-            if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
-            }
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
-            }
-            if i == 0 {
-                start_logo(dc, r, th, tp);
-                continue;
-            }
-            let ic = match b.pin {
-                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                None => b.icon,
-            };
-            let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
-            // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
-            // changed size when the app opened")
-            let full = if titles { fit::side_icon(l.bw, icon_px().min(labeled_icon_cap()), sc(2)) } else { icon_px().min(l.bw - sc(6)) };
-            let isz = (full as f32 * (1.0 - 0.10 * tp)) as i32;
-            let (pl, gl) = bar_label_pad();
-            let icx = if titles { lft + pl + full / 2 } else { cx };
-            task_icon(dc, ic, icx - isz / 2, mid - isz / 2, isz, att, &b.wins);
-            if titles && !b.wins.is_empty() {
-                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                SelectObject(dc, f_txt);
-                text(dc, &b.title, RECT { left: lft + pl + full + gl, right: rgt - pl, ..r }, tc, DT_LEFT);
-            }
-            if !b.wins.is_empty() {
-                // the running-app pill stands on the edge facing the screen's border
-                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let pl = sc(6) + (sc(12) as f32 * ta) as i32;
-                let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                let px = if left { sc(1) } else { cr.right - sc(4) };
-                app_mark(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(3), bottom: mid + pl / 2 }, l.bw, &b.wins, col, act || att, true);
-            }
+            paint::apps_damage::remember(BAR.load(Relaxed) as HWND, i, b.wins.len() > 1, r, titles, cr, l.apps.0 - sc(6));
+            button(dc, cr, i, b, r, f_txt, hot);
         }
     });
 
@@ -137,3 +97,48 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     paint_vert_clock(dc, cb, f_bold, f_small);
 }
 
+
+pub(crate) unsafe fn button(dc: HDC, cr: RECT, i: usize, b: &Btn, r: RECT, f_txt: HFONT, hot: i32) {
+    let fg = buttons::model::foreground();
+    let (lft, rgt, y, bh) = (r.left, r.right, r.top, r.bottom - r.top);
+    let cx = (lft + rgt) / 2;
+    let titles = side_titles();
+    let left = i18n::style::side() == i18n::style::Side::Left;
+    let active_bg = mix(pal().active, pal().accent, 0.12);
+    let mid = y + bh / 2;
+    let act = b.wins.contains(&fg);
+    let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
+    let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
+    if th > 0.01 || ta > 0.01 || tp > 0.0 {
+        fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+    }
+    if att {
+        fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+    }
+    if i == 0 {
+        start_logo(dc, r, th, tp);
+        return;
+    }
+    // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
+    // changed size when the app opened")
+    let full = if titles { fit::side_icon(bh, icon_px().min(labeled_icon_cap()), sc(2)) } else { icon_px().min(bh - sc(6)) };
+    let isz = (full as f32 * (1.0 - 0.10 * tp)) as i32;
+    let (pl, gl) = bar_label_pad();
+    let icx = if titles { lft + pl + full / 2 } else { cx };
+    let icon = icon_service::button(b, full);
+    task_icon(dc, icon.handle(), icx - isz / 2, mid - isz / 2, isz, att, &b.wins);
+    if titles && !b.wins.is_empty() {
+        let min = buttons::model::minimized(b);
+        let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+        SelectObject(dc, f_txt);
+        text(dc, &b.title, RECT { left: lft + pl + full + gl, right: rgt - pl, ..r }, tc, DT_LEFT);
+    }
+    if !b.wins.is_empty() {
+        // the running-app pill stands on the edge facing the screen's border
+        let min = buttons::model::minimized(b);
+        let pl = sc(6) + (sc(12) as f32 * ta) as i32;
+        let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
+        let px = if left { sc(1) } else { cr.right - sc(4) };
+        app_mark(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(3), bottom: mid + pl / 2 }, bh, &b.wins, col, act || att, true);
+    }
+}

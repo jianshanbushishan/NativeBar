@@ -64,8 +64,8 @@ pub(super) unsafe fn paint_cards_region(
             frame.opaque(inner, sc(10));
         }
         fill(mem, inner, if on { pal().active } else { pal().hover }, sc(10));
-        let ic = card_icon(host, k);
-        let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
+        let held = card_icon(host, k).unwrap_or_default();
+        let ic = held.handle();
         let t = sc(TITLE);
         DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
         let x = close_rect(c);

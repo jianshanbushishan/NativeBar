@@ -131,7 +131,7 @@ unsafe fn media_for(wins: &[HWND]) -> Vec<bool> {
     }) else {
         return vec![false; wins.len()];
     };
-    let matched: Vec<bool> = wins.iter().map(|&w| matches_media_window(&app_id, &exe_of(w), || win_aumid(w))).collect();
+    let matched: Vec<bool> = wins.iter().map(|&w| matches_media_window(&app_id, &exe_of(w), || win_meta(w))).collect();
     if matched.iter().filter(|&&on| on).count() > 1 && title.trim().len() >= 4 {
         let titles: Vec<String> = wins.iter().map(|&w| win_title(w)).collect();
         narrow_by_title(&matched, &titles, &title)

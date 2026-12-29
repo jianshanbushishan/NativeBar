@@ -4,9 +4,8 @@
 
 use super::*;
 use winrust_common::{
-    ipc::{self, StudioAnchor},
-    profile::{self, TrayRule},
-    style::{self as st, Side},
+    ipc::StudioAnchor,
+    style::Side,
 };
 use winrust_ui::{
     TextAlign,
@@ -15,10 +14,10 @@ use winrust_ui::{
 };
 
 pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: RectI) {
-    let privacy_on = crate::opt(Opt::PrivacyMode) != 0;
-    let is_vert = matches!(st::side(), Side::Left | Side::Right);
+    let privacy_on = state.view().opt(Opt::PrivacyMode) != 0;
+    let is_vert = state.view().vertical();
 
-    let (bar_cnt, ov_cnt, priv_hidden) = stage_tray_counts(privacy_on);
+    let (bar_cnt, ov_cnt, priv_hidden) = state.view().tray.counts;
     let tray_lbl = if privacy_on {
         if is_vert { format!("-{priv_hidden}") } else { format!("{} -{priv_hidden}", t!("Приват.", "Privacy", zh: "隐私")) }
     } else if is_vert {
@@ -29,34 +28,21 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
         format!("{} {bar_cnt}", t!("Трей", "Tray", zh: "托盘"))
     };
 
-    let pomo = crate::pomodoro::snapshot();
-    let show_pomo = crate::opt(Opt::PomoPill) != 0 || pomo.active();
+    let pomo = &state.view().live.pomo;
+    let show_pomo = state.view().opt(Opt::PomoPill) != 0 || pomo.active();
     let pomo_lbl = if is_vert { pomo.mmss() } else { format!("🍅 {}", pomo.mmss()) };
 
-    let show_todo = crate::opt(Opt::TodoPill) != 0 && !is_vert;
-    let now = unsafe { crate::display_now() };
-    let todos = crate::todo::list_for((now.wYear as i32, now.wMonth as i32, now.wDay as i32), false);
-    let todo_done = todos.iter().filter(|t| t.done).count();
-    let todo_lbl = format!("✓ {todo_done}/{}", todos.len());
+    let show_todo = state.view().opt(Opt::TodoPill) != 0 && !is_vert;
+    let (todo_done, total) = state.view().live.todos;
+    let todo_lbl = format!("✓ {todo_done}/{}", total);
 
-    let tel_on = crate::opt(Opt::CpuWidget) != 0
-        || crate::opt(Opt::MemWidget) != 0
-        || crate::opt(Opt::GpuWidget) != 0
-        || crate::opt(Opt::NetWidget) != 0;
+    let tel_on = state.view().opt(Opt::CpuWidget) != 0
+        || state.view().opt(Opt::MemWidget) != 0
+        || state.view().opt(Opt::GpuWidget) != 0
+        || state.view().opt(Opt::NetWidget) != 0;
 
-    let show_clock = crate::opt(Opt::NoClock) == 0;
-    let (time_s, _) = clock_format::render(&now, (format!("{:02}:{:02}", now.wHour, now.wMinute), String::new()), false);
-    let clk_lbl = if crate::opt(Opt::ShowLunar) != 0 && !is_vert {
-        let short = time_s.split("  ").next().unwrap_or(&time_s);
-        let lunar_tag = crate::lunar::from_solar(now.wYear as i32, now.wMonth as i32, now.wDay as i32)
-            .map(|ld| ld.solar_term.or(ld.festival).map(str::to_string).unwrap_or_else(|| format!("{}{}", ld.month_short, ld.day_name)));
-        match lunar_tag {
-            Some(tag) => format!("{short} · {tag}"),
-            None => short.to_string(),
-        }
-    } else {
-        time_s
-    };
+    let show_clock = state.view().opt(Opt::NoClock) == 0;
+    let clk_lbl = state.view().live.stage_time.clone();
 
     let mut zones: Vec<StageZoneSpec<'_>> = Vec::with_capacity(7);
     zones.push(StageZoneSpec {
@@ -121,7 +107,7 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
             id: 24,
             label: &clk_lbl,
             glyph: '\u{E823}',
-            weight: if crate::opt(Opt::ShowLunar) != 0 && !is_vert { 3 } else { 2 },
+            weight: if state.view().opt(Opt::ShowLunar) != 0 && !is_vert { 3 } else { 2 },
             highlighted: matches!(state.anchor_highlight, Some(StudioAnchor::ClockFormat)),
         });
         state.bind(24, StudioAction::JumpAnchor(StudioAnchor::ClockFormat));
@@ -129,13 +115,13 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
 
     state.bind(25, StudioAction::TogglePreviewCollapse);
 
-    let side_idx = match st::side() {
+    let side_idx = match state.view().side {
         Side::Bottom => 0,
         Side::Top => 1,
         Side::Left => 2,
         Side::Right => 3,
     };
-    let p = st::pal();
+    let p = state.view().pal;
     let cfg = LiveStageConfig {
         title: t!("Предпросмотр", "Live Preview", zh: "实时预览", tw: "即時預覽", ja: "プレビュー"),
         privacy_badge: privacy_on.then_some(t!("Приватность скрыта", "Privacy hidden", zh: "隐私已隐藏")),
@@ -147,37 +133,17 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
         },
         collapsed: state.preview_collapsed,
         side_idx,
-        floating: crate::dock(),
-        fit_content: crate::opt(Opt::FitContent) != 0,
-        square_corners: st::corners() == st::Corners::Square,
-        flat: crate::opt(Opt::FlatBar) != 0,
-        dim_idle: crate::opt(Opt::DimIdle) != 0,
-        indicator_style: crate::opt(Opt::IndicatorStyle).min(3) as u8,
+        floating: state.view().dock,
+        fit_content: state.view().opt(Opt::FitContent) != 0,
+        square_corners: state.view().corners == Corners::Square,
+        flat: state.view().opt(Opt::FlatBar) != 0,
+        dim_idle: state.view().opt(Opt::DimIdle) != 0,
+        indicator_style: state.view().opt(Opt::IndicatorStyle).min(3) as u8,
         bar_bg: p.bg,
         bar_fg: p.text,
         bar_accent: p.accent,
     };
     draw_studio_live_stage(ctx, r, &cfg, &zones);
-}
-
-fn stage_tray_counts(privacy_on: bool) -> (usize, usize, usize) {
-    let mut keys = profile::tray_rules();
-    for (k, _) in crate::tray::snapshot_icons() {
-        keys.entry(k).or_insert(TrayRule::Overflow);
-    }
-    let (mut bar, mut ov, mut hidden_priv) = (0usize, 0usize, 0usize);
-    for (k, rule) in keys {
-        if privacy_on && profile::is_tray_key_sensitive(&k) && rule != TrayRule::Hidden {
-            hidden_priv += 1;
-            continue;
-        }
-        match rule {
-            TrayRule::Bar => bar += 1,
-            TrayRule::Overflow => ov += 1,
-            TrayRule::Hidden => {}
-        }
-    }
-    (bar, ov, hidden_priv)
 }
 
 pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: RectI) {
@@ -208,7 +174,7 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
         true,
     );
 
-    let alive = ipc::reshell_is_alive();
+    let alive = state.view().live.alive;
     let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
     let dot_r = row.take_left(m.px(12));
     ctx.cv.circle(
@@ -218,9 +184,9 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
         Some(badge_col),
         None,
     );
-    let mem_mb = winrust_common::proc::current_working_set_mb();
+    let mem_mb = state.view().live.mem_mb;
     let mem_suffix = if mem_mb > 0.1 { format!(" · {mem_mb:.1} MB") } else { String::new() };
-    let status = if let Some(rem) = ipc::sandbox_remaining_secs() {
+    let status = if let Some(rem) = state.view().live.remaining {
         tf!(
             "Песочница: {:02}:{:02}{}",
             "Sandbox trial: {:02}:{:02}{}",
@@ -234,7 +200,7 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
     } else {
         t!("Защита приостановлена", "Recovery paused", zh: "保护已暂停").to_string()
     };
-    if !alive && ipc::sandbox_remaining_secs().is_none() {
+    if !alive && state.view().live.remaining.is_none() {
         let rem_area = row.remaining();
         let en_lbl = t!("Включить", "Enable", zh: "开启保护");
         let (ew, _) = ctx.cv.measure(en_lbl, m.font_caption, 600, 0, false);

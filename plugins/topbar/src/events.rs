@@ -15,7 +15,7 @@ thread_local! {
 struct Changes {
     full: bool,
     focus: Option<HWND>,
-    titles: std::collections::HashSet<HWND>,
+    updates: std::collections::HashSet<HWND>,
 }
 
 impl Changes {
@@ -23,7 +23,7 @@ impl Changes {
         if self.full { return; }
         match ev {
             0x0003 if known => self.focus = Some(w),
-            0x800C if known => { self.titles.insert(w); }
+            0x800C | 0x0016 | 0x0017 | 0x000B if known => { self.updates.insert(w); }
             _ => self.full = true,
         }
     }
@@ -31,17 +31,40 @@ impl Changes {
 
 pub(crate) unsafe fn schedule_full(hwnd: HWND) {
     PENDING.with_borrow_mut(|pending| pending.full = true);
-    if !WIN_DIRTY.replace(true) { SetTimer(hwnd, 8, 30, None); }
+    arm_changes(hwnd);
 }
 
-pub(crate) unsafe fn apply_pending() {
-    let mut changes = PENDING.take();
-    if let Some(w) = changes.focus { changes.titles.insert(w); }
-    if changes.full || changes.titles.is_empty() || !changes.titles.into_iter().all(|w| {
-        buttons::update_known(w, changes.focus == Some(w))
-    }) {
-        refresh_windows();
+/// A move can change a window's monitor without changing its title or focus.
+pub(crate) unsafe fn window_move_ended(w: HWND) {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() && opt(Opt::OwnMonitor) != 0 && buttons::model::target(w).is_some() {
+        PENDING.with_borrow_mut(|p| p.queue(0x000B, w, true));
+        arm_changes(bar);
     }
+}
+
+unsafe fn arm_changes(hwnd: HWND) {
+    if !WIN_DIRTY.get() && SetTimer(hwnd, 8, 30, None) != 0 { WIN_DIRTY.set(true); }
+}
+
+/// True only when timer 8 needs to reconsider the geometry and the full view.
+pub(crate) unsafe fn apply_pending(hwnd: HWND) -> bool {
+    let mut changes = PENDING.take();
+    if !changes.full {
+        if changes.focus.is_some() {
+            // The foreground may already have moved again during the coalescing delay.
+            let w = GetForegroundWindow();
+            let target = if pid_of(w) == std::process::id() { null_mut() } else { w };
+            changes.focus = Some(target);
+            if !target.is_null() { changes.updates.insert(target); }
+        }
+        if let Some(dirty) = buttons::update_known(&changes.updates, changes.focus) {
+            paint::invalidate_apps(hwnd, &dirty);
+            return false;
+        }
+    }
+    refresh_windows();
+    true
 }
 
 /// The app window the user is typing in: the foreground window, or, while our own bar / panel / menu holds the
@@ -64,7 +87,19 @@ pub(crate) fn should_repaint(sig: u64, last: u64) -> bool {
 }
 
 /// Repaints (GDI+, the costly part) only when something shown changed.
-pub(super) unsafe fn repaint_if_changed(hwnd: HWND, _tick: bool) {
+pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
+    // An unavailable WinEvent hook must not leave a stale highlight until the next
+    // reconciliation. Check a single HWND and coalesce any repair with timer 8.
+    if tick && !WIN_DIRTY.get() {
+        let w = GetForegroundWindow();
+        let front = if buttons::model::target(w).is_some() { w } else { null_mut() };
+        if PENDING.with_borrow(|p| p.full || !p.updates.is_empty() || p.focus.is_some()) {
+            arm_changes(hwnd); // retry after a failed SetTimer
+        } else if front != buttons::model::foreground() {
+            PENDING.with_borrow_mut(|p| p.queue(0x0003, front, true));
+            arm_changes(hwnd);
+        }
+    }
     let (last, _) = SIG.get();
     let s = view_sig();
     if should_repaint(s, last) {
@@ -132,8 +167,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     }
     center_open_with_once(ev, w);
     if ev == 0x8001 {
-        META.with_borrow_mut(|m| m.remove(&(w as usize)));
-        second::forget_window(w);
+        icon_service::forget_window(w);
     }
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
@@ -143,7 +177,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     if bar.is_null() {
         return;
     }
-    let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
+    let known = buttons::model::target(w).is_some();
     let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
     let relevant = match ev {
         0x0003 => {
@@ -154,7 +188,14 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 update_remote_fg(w);
                 drop_target::note_window(w, true); // the activation history a drag's bring picks from
             }
-            if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
+            if pid == std::process::id() {
+                // Own menus/dialogs temporarily remove the highlight, but retain APP_FG.
+                if !buttons::model::foreground().is_null() {
+                    PENDING.with_borrow_mut(|p| p.queue(ev, null_mut(), true));
+                    arm_changes(bar);
+                }
+                return;
+            }
             if crate::run::suppressing_stock_start() && crate::run::is_stock_start(w) {
                 let prev = APP_FG.get();
                 let valid_prev = !prev.is_null() && IsWindow(prev) != 0 && IsWindowVisible(prev) != 0 && !crate::run::is_stock_start(prev);
@@ -176,7 +217,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         }
         _ if PENDING.with_borrow(|pending| pending.full) => return,
         _ => {
-            let known = known();
             let top = if known { false } else { top() };
             let visible = if top { IsWindowVisible(w) != 0 } else { false };
             let tool_only = if visible {
@@ -195,35 +235,22 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
             && ours_to_hide().contains(&w) && allow_taskbar_refresh(now_ms())
     }) {
-        let incremental = matches!(ev, 0x0003 | 0x800C) && known();
+        let incremental = matches!(ev, 0x0003 | 0x800C | 0x0016 | 0x0017) && known;
         PENDING.with_borrow_mut(|pending| pending.queue(ev, w, incremental));
-        if !WIN_DIRTY.replace(true) { SetTimer(bar, 8, 30, None); }
+        arm_changes(bar);
     }
 }
 
-/// Stream the same length and ordered pairs as a Vec, without allocating per button.
-fn hash_windows(wins: &[HWND], mut iconic: impl FnMut(HWND) -> i32, h: &mut impl std::hash::Hasher) {
-    use std::hash::Hash;
-    wins.len().hash(h);
-    for &w in wins {
-        (w as usize, iconic(w)).hash(h);
-    }
-}
-
-/// Hash of the window buttons, tray icons and system status.
+/// Status and layout signature. Incremental window changes already dirtied their
+/// physical button cells. Only a changed projection needs a complete bar redraw.
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    BTNS.with_borrow(|buttons| {
-        for b in buttons {
-            (b.pin, b.icon as usize, &b.title).hash(&mut h);
-            hash_windows(&b.wins, |w| IsIconic(w), &mut h);
-        }
-    });
+    buttons::model::revision().hash(&mut h);
     let p = pal();
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
+    (uncombine(), BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), bar_timer::clock_visible().then(|| clock_texts())).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::FlatBar), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
-    PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize).hash(&mut h)));
+    PINS.with_borrow(|pins| pins.iter().for_each(|p| p.revision.hash(&mut h)));
     // Icon pixels are invalidated directly by the tray host, independently of layout.
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.guid, x.hidden).hash(&mut h)));
     h.finish()
@@ -249,7 +276,15 @@ pub(super) unsafe fn keys(vks: &[u16]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn monitor_moves_validate_only_the_moved_window_first() {
+        let mut changes = Changes::default();
+        let w = 12 as HWND;
+        changes.queue(0x000B, w, true);
+        changes.queue(0x000B, w, true);
+        assert!(!changes.full && changes.updates.len() == 1 && changes.updates.contains(&w));
+    }
 
     #[test]
     fn coalesced_focus_and_titles_yield_to_structural_changes() {
@@ -259,7 +294,10 @@ mod tests {
             changes.queue(0x800C, 2usize as HWND, true);
         }
         assert_eq!(changes.focus, Some(100usize as HWND));
-        assert_eq!(changes.titles.len(), 1);
+        assert_eq!(changes.updates.len(), 1);
+        changes.queue(0x0016, 2usize as HWND, true);
+        changes.queue(0x0017, 3usize as HWND, true);
+        assert_eq!(changes.updates.len(), 2);
         assert!(!changes.full);
         changes.queue(0x8001, 2usize as HWND, true);
         changes.queue(0x0003, 1usize as HWND, true);
@@ -267,23 +305,6 @@ mod tests {
         let mut unknown = Changes::default();
         unknown.queue(0x0003, 3usize as HWND, false);
         assert!(unknown.full);
-    }
-
-    #[test]
-    fn streamed_windows_match_collected_signature() {
-        let wins = [10usize as HWND, 20usize as HWND, 30usize as HWND];
-        for n in 0..=wins.len() {
-            let mut actual = DefaultHasher::new();
-            let mut expected = DefaultHasher::new();
-            let mut calls = 0;
-            hash_windows(&wins[..n], |w| {
-                calls += 1;
-                i32::from(w == wins[1])
-            }, &mut actual);
-            [(10usize, 0i32), (20, 1), (30, 0)][..n].hash(&mut expected);
-            assert_eq!(calls, n);
-            assert_eq!(actual.finish(), expected.finish());
-        }
     }
 
     #[test]

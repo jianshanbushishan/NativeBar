@@ -51,7 +51,7 @@ pub mod usage;
 pub mod utf16;
 pub mod window_list;
 
-pub use i18n::{Lang, lang, oem_to_utf8, reload_lang, set_lang};
+pub use i18n::{Lang, lang, with_language, oem_to_utf8, reload_lang, set_lang};
 #[cfg(test)]
 use i18n::file;
 

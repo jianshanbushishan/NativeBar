@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
 
 fn flag() -> Option<PathBuf> {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("notifications.quiet")); }
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\notifications.quiet"))
 }
 

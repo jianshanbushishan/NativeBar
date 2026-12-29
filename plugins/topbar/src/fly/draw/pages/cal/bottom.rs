@@ -73,7 +73,9 @@ pub(super) unsafe fn paint(
     let done_cnt = todos.iter().filter(|it| it.done).count();
 
     // ---- To-Do Header ----
-    let scope_txt = if show_all {
+    let scope_txt = if let Some((_, ((year, month, day), _))) = cal_todo_input::edit_rem() {
+        format!("{year}-{month:02}-{day:02}")
+    } else if show_all && cal_todo_input::draft_rem().is_none() {
         t!("Все", "All dates", zh: "全部日期", tw: "全部日期", ja: "すべて").to_string()
     } else if picked == today {
         tf!("Сегодня · {}/{}", "Today · {}/{}", zh: "今日 · {}月{}日", tw: "今日 · {}月{}日", ja: "今日 · {}/{}", picked.1, picked.2)
@@ -82,7 +84,8 @@ pub(super) unsafe fn paint(
     };
     let head = format!("{} · {scope_txt}", t!("Задачи", "To-Do", zh: "待办事项", tw: "待辦事項", ja: "To-Do"));
     SelectObject(dc, f_semi);
-    text(dc, &head, r(20, by + 5, w - 140, by + 29), p.text, DT_LEFT);
+    let error = crate::todo::error_text();
+    text(dc, error.unwrap_or(&head), r(20, by + 5, w - 140, by + 29), if error.is_some() { POMO_CORAL } else { p.text }, DT_LEFT);
 
     let scope_rc = r(w - 134, by + 6, w - 66, by + 28);
     fill(dc, scope_rc, edge(card_bg), sc(6));
@@ -254,7 +257,9 @@ pub(super) unsafe fn paint(
     draw_ring(dc, r(20, py + 3, 52, py + 35), pomo_snap.progress(), p.line, pomo_col);
     SelectObject(dc, f_semi);
     text(dc, &pomo_snap.mmss(), r(60, py + 1, 160, py + 21), p.text, DT_LEFT);
-    let sub = if pomo_snap.mode == crate::pomodoro::PomoMode::Break {
+    let sub = if pomo_snap.count_error {
+        t!("Ошибка счётчика", "Cannot sync focus count", zh: "无法读写专注次数，将重试", tw: "無法讀寫專注次數，將重試", ja: "集中回数を同期できません").to_string()
+    } else if pomo_snap.mode == crate::pomodoro::PomoMode::Break {
         t!("Короткий перерыв 5 мин", "Break · Rest your eyes", zh: "短休息 5 分钟 · 放松眼睛", tw: "短休息 5 分鐘 · 放鬆眼睛", ja: "休憩 5 分").to_string()
     } else if let Some(tid) = pomo_snap.linked_todo {
         match crate::todo::get_text(tid) {

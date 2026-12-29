@@ -1,6 +1,6 @@
 use super::*;
 
-/// Like `lnk_icon`, but takes an explicit pixel size (safe from background threads) and only resolves `lnk_target`
+/// Start paths have no pre-resolved target. Only resolve `lnk_target`
 /// via COM if `item_icon` returns null.
 pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
     let raw = wstr_of(lnk);
@@ -33,22 +33,18 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
 }
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
-pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
-    lnk_icon_known(lnk, target, || lnk_aumid(lnk))
-}
-
-pub(crate) unsafe fn lnk_icon_known(lnk: &[u16], target: &str, aumid: impl FnOnce() -> String) -> HICON {
-    let ic = msix_exe_icon(target, aumid);
+pub(crate) unsafe fn lnk_icon_known(lnk: &[u16], target: &str, id: &str, px: i32) -> HICON {
+    let ic = msix_exe_icon(target, id, px);
     if !ic.is_null() {
         return ic;
     }
-    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), icon_px());
+    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
     if !ic.is_null() {
         return ic;
     }
     let mut icon: HICON = null_mut();
     if !target.is_empty() {
-        let ic = item_icon(target, icon_px());
+        let ic = item_icon(target, px);
         if !ic.is_null() {
             return ic;
         }
@@ -65,26 +61,25 @@ pub(crate) unsafe fn lnk_icon_known(lnk: &[u16], target: &str, aumid: impl FnOnc
 /// Icon of a Store (MSIX) app's exe, from its app id: the exe itself (WhatsApp.Root.exe) may embed none and the shell then
 /// gives a blank one. `known` gives the AppUserModelID the shortcut or window names, "" if none. Null if `exe` is not
 /// inside a package folder or no app of the package is its own (`pick_app_id`).
-pub(super) unsafe fn msix_exe_icon(exe: &str, known: impl FnOnce() -> String) -> HICON {
+pub(super) unsafe fn msix_exe_icon(exe: &str, known: &str, px: i32) -> HICON {
     let Some((family, _)) = msix_family(exe) else { return null_mut() };
-    let known = known();
     // A valid AUMID already identifies the image. Enumerating every app here would
     // initialize the whole Start catalog's shell stack for one running window.
     let mut direct = None;
-    if let Some(id) = pick_app_id(&family, &known, &[], &[]) {
-        let icon = item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px());
+    if let Some(id) = pick_app_id(&family, known, &[], &[]) {
+        let icon = item_icon(&format!(r"shell:AppsFolder\{id}"), px);
         if !icon.is_null() { return icon; }
         direct = Some(id);
     }
     let names = if direct.is_some() { vec![] } else { exe_names(exe) };
     let list = || fly::apps_folder();
-    let Some(id) = APP_IDS.with(|ids| family_app_id(ids, &family, &known, &names, list)) else { return null_mut() };
+    let Some(id) = APP_IDS.with(|ids| family_app_id(ids, &family, known, &names, list)) else { return null_mut() };
     // Retry only if the folder supplied a different spelling.
     if direct.as_ref() == Some(&id) { return null_mut(); }
-    item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())
+    item_icon(&format!(r"shell:AppsFolder\{id}"), px)
 }
 
-/// The Apps folder listing, (display name, app id), shared by the icon loads of one `reload_icons` pass: None outside
+/// The Apps folder listing, (display name, app id), shared by the icon loads of one worker burst: None outside
 /// a pass, Some(None) until its first Store app asks. Listing the Apps folder enumerates every Start menu app through the shell.
 pub(super) type AppIds = RefCell<Option<Option<Vec<(String, String)>>>>;
 
@@ -237,44 +232,15 @@ pub(crate) unsafe fn reload_icons_if_needed() {
     }
 }
 
-/// Recreate cached app icons after the size changes so they remain crisp.
-pub(crate) unsafe fn reload_icons() {
-    // pins and running windows of Store apps each look up their app id: one Apps folder listing serves them all
-    APP_IDS.with(|ids| with_app_ids(ids, || reload_icons_now()));
+pub(crate) fn icon_batch(f: impl FnOnce()) {
+    APP_IDS.with(|ids| with_app_ids(ids, f));
 }
 
-unsafe fn reload_icons_now() {
+/// Repaint at the new pixel size. A window's identity survives a DPI change.
+pub(crate) unsafe fn reload_icons() {
     note_icons_loaded();
-    // Shell icon resolution can pump COM messages. Keep the old icons alive until all calls have returned.
-    let keys: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.lnk.clone(), p.target.clone())).collect());
-    let loaded: Vec<_> = keys.into_iter().map(|(lnk, target)| {
-        let icon = lnk_icon(&lnk, &target);
-        (lnk, target, icon)
-    }).collect();
     icon_contrast::clear_cache();
-    PINS.with_borrow_mut(|pins| {
-        for (lnk, target, icon) in loaded {
-            if icon.is_null() { continue; }
-            if let Some(pin) = pins.iter_mut().find(|p| p.lnk == lnk && p.target == target) {
-                if !pin.icon.is_null() { DestroyIcon(pin.icon); }
-                pin.icon = icon;
-            } else {
-                DestroyIcon(icon);
-            }
-        }
-    });
-    EXE_ICONS.with_borrow_mut(|icons| {
-        for icon in icons.values() {
-            if !icon.is_null() { DestroyIcon(*icon); }
-        }
-        icons.clear();
-        icons.shrink_to_fit();
-    });
-    paint::clear_exe_icons();
-    thumbs::clear_exe_cards();
-    AUMID_FAILS.with_borrow_mut(|m| m.clear());
-    META.with_borrow_mut(|m| m.clear());
-    fly::clear_icons();
+    icon_service::size_changed();
     second::clear_icons();
     refresh_buttons();
 }

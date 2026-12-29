@@ -8,12 +8,14 @@ pub(super) struct Format {
     pub(super) hour: u8,
     pub(super) date: u8,
     pub(super) seconds: bool,
+    // Old clock files leave this bit unset. An explicit off must win even if Windows displays seconds.
+    pub(super) explicit_seconds: bool,
     pub(super) weekday: bool,
     pub(super) inline: bool,
     pub(super) date_first: bool,
 }
 
-const FILE: &str = "bar-clock.txt";
+pub(super) const FILE: &str = "bar-clock.txt";
 
 thread_local! {
     static CURRENT: Cell<Format> = Cell::new(load());
@@ -26,11 +28,16 @@ fn path() -> Option<PathBuf> {
 
 fn load() -> Format {
     let raw = path().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-    match raw.as_slice() {
+    decode(&raw)
+}
+
+fn decode(raw: &[u8]) -> Format {
+    match raw {
         [1, hour @ (0 | 12 | 24), date @ 0..=4, flags @ 0..=31] => Format {
             hour: *hour,
             date: *date,
             seconds: flags & 1 != 0,
+            explicit_seconds: flags & 16 != 0,
             weekday: flags & 2 != 0,
             inline: flags & 4 != 0,
             date_first: flags & 8 != 0,
@@ -43,33 +50,29 @@ pub(super) fn current() -> Format {
     CURRENT.get()
 }
 
-pub(super) fn save(f: Format) {
-    let flags = f.seconds as u8 | (f.weekday as u8) << 1 | (f.inline as u8) << 2 | (f.date_first as u8) << 3;
-    if let Some(p) = path() {
-        if std::fs::write(p, [1, f.hour, f.date, flags]).is_err() {
-            return;
-        }
+impl Format {
+    pub(super) fn with_seconds(self, seconds: bool) -> Self {
+        Self { seconds, explicit_seconds: self.hour == 0 || self.explicit_seconds, ..self }
     }
-    CURRENT.set(f);
-    unsafe {
-        if crate::fit_mode() {
-            relook(false);
-            second::invalidate();
-        } else {
-            repaint_live_bar();
-        }
+
+    pub(super) fn encode(self) -> Vec<u8> {
+        let flags = self.seconds as u8 | (self.weekday as u8) << 1 | (self.inline as u8) << 2
+            | (self.date_first as u8) << 3 | (self.explicit_seconds as u8) << 4;
+        vec![1, self.hour, self.date, flags]
     }
+
+    pub(super) fn patch(self) -> ConfigPatch {
+        ConfigPatch::default().user_file(FILE, Some(self.encode()))
+    }
+}
+
+pub(crate) fn toggle_seconds() {
+    unsafe { wnd::edit(current().with_seconds(!seconds()).patch()); }
 }
 
 pub(crate) fn reload() -> bool {
     let next = load();
     CURRENT.replace(next) != next
-}
-
-pub(super) fn reset() {
-    if CURRENT.get() != Format::default() {
-        save(Format::default());
-    }
 }
 
 fn localized(t: &SYSTEMTIME, pattern: &str, date: bool) -> String {
@@ -139,25 +142,34 @@ pub(crate) fn one_line() -> bool {
     CURRENT.get().inline
 }
 
-pub(crate) fn custom_time() -> bool {
-    CURRENT.get().hour != 0
-}
-
 pub(crate) fn hour_mode() -> u8 {
     CURRENT.get().hour
 }
 
-pub(crate) fn set_seconds(on: bool) {
-    save(Format { seconds: on, ..CURRENT.get() });
+fn effective_seconds(format: Format, system: bool) -> bool {
+    format.seconds || (format.hour == 0 && !format.explicit_seconds && system)
 }
 
 pub(crate) fn seconds() -> bool {
-    if custom_time() { CURRENT.get().seconds } else { CURRENT.get().seconds || SHOW_SECONDS.get() }
+    effective_seconds(CURRENT.get(), SHOW_SECONDS.get())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_seconds_override_both_system_values_and_survive_a_trial() {
+        let legacy = decode(&[1, 0, 0, 0]);
+        assert!(effective_seconds(legacy, true));
+        assert!(!effective_seconds(legacy, false));
+        for system in [true, false] {
+            for want in [false, true] {
+                let f = legacy.with_seconds(want);
+                assert_eq!(effective_seconds(decode(&f.encode()), system), want);
+            }
+        }
+    }
 
     #[test]
     fn midnight_leap_day_and_era() {

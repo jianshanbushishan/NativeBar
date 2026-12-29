@@ -1,7 +1,7 @@
 //! Unit tests for thumbs layout, hold hysteresis, media matching, and snap-group geometry.
 
 use super::*;
-use super::icons::{CARD_ICONS, CardIcon, EXE_CARDS, card_icon, fit_thumbnail, keep_exe_icon, resolve_icon, shared_card_icon};
+use super::icons::{CARD_ICONS, CardIcon, card_icon, fit_thumbnail};
 use super::preview_state::{
     HoldInput, HoldStep, PreviewHold, app_label, layout_pv_rects,
     narrow_by_title, step_hold,
@@ -33,61 +33,13 @@ fn closing_a_popup_releases_its_icon_copies() {
         let host = 1usize as HWND;
         let icon = CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
         assert!(!icon.is_null());
-        CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, vec![CardIcon { exe: String::new(), own: icon }]); });
+        CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, vec![CardIcon { win: null_mut(), fallback: icon_service::Icon::fixture(icon) }]); });
+        assert_eq!(card_icon(host, 0).unwrap().handle(), icon);
         unregister(host, &mut Vec::new());
+        assert!(card_icon(host, 0).is_none());
         assert!(CARD_ICONS.with_borrow(|all| !all.contains_key(&(host as usize))));
         let mut info: ICONINFO = zeroed();
         assert_eq!(GetIconInfo(icon, &mut info), 0);
-    }
-}
-
-#[test]
-fn a_programs_card_icon_outlives_the_popup_and_wins_over_the_window_icon() {
-    unsafe {
-        use super::*;
-        let host = 2usize as HWND;
-        let copy = || CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
-        let (own, crisp) = (copy(), copy());
-        CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, vec![CardIcon { exe: r"c:\a.exe".into(), own }]); });
-        assert_eq!(card_icon(host, 0), own, "until the worker is done");
-        keep_exe_icon((r"c:\a.exe".into(), sc(48)), crisp);
-        assert_eq!(card_icon(host, 0), crisp);
-        unregister(host, &mut Vec::new());
-        assert!(card_icon(host, 0).is_null());
-        let mut info: ICONINFO = zeroed();
-        assert_eq!(GetIconInfo(own, &mut info), 0);
-        assert_eq!(EXE_CARDS.with_borrow(|m| m.get(&(r"c:\a.exe".to_string(), sc(48))).copied()), Some(crisp));
-    }
-}
-
-#[test]
-fn a_store_or_relaunch_card_icon_is_rendered_once_for_every_popup() {
-    unsafe {
-        use super::*;
-        let key = || (r"shell:AppsFolder\Thumbs.Shared!App".to_string(), sc(48));
-        let loads = Cell::new(0);
-        let load = || {
-            loads.set(loads.get() + 1);
-            CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION))
-        };
-        // five popups showing the same app: the shell renders it for the first one only
-        let cards: Vec<CardIcon> = (0..5).map(|_| shared_card_icon(key(), load).expect("an icon")).collect();
-        assert_eq!(loads.get(), 1);
-        let kept = EXE_CARDS.with_borrow(|m| m.get(&key()).copied()).expect("kept for the next popup");
-        assert!(cards.iter().all(|c| resolve_icon(c) == kept));
-        // each card keeps a copy of its own, so a cache flush while it is open still leaves it an icon
-        EXE_CARDS.with_borrow_mut(|m| { m.remove(&key()); });
-        assert!(cards.iter().all(|c| !c.own.is_null() && c.own != kept && resolve_icon(c) == c.own));
-        DestroyIcon(kept);
-        for c in cards { if !c.own.is_null() { DestroyIcon(c.own); } }
-        // an icon the shell does not have is not kept: the next popup asks again
-        let misses = Cell::new(0);
-        let key = || ("relaunch:test-thumbs-missing.ico,0".to_string(), sc(48));
-        for _ in 0..2 {
-            assert!(shared_card_icon(key(), || { misses.set(misses.get() + 1); null_mut() }).is_none());
-        }
-        assert_eq!(misses.get(), 2);
-        assert!(EXE_CARDS.with_borrow(|m| !m.contains_key(&key())));
     }
 }
 

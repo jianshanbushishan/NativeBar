@@ -75,50 +75,39 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     out
 }
 
-pub(super) unsafe fn revert_key(key: &str) {
+pub(super) fn revert_key(key: &str) -> ConfigPatch {
+    let p = ConfigPatch::default();
     match key {
-        "autoDark" => {
-            let mut cfg = autodark::config();
-            cfg.mode = AutoDarkMode::Fixed;
-            let _ = autodark::save_config(&cfg);
-        }
-        "opacity" => actions::apply_opacity_pct(100),
-        "corners" => { let _ = st::try_set_corners(st::Corners::Style); }
-        "flatBar" => crate::set_opt(Opt::FlatBar, 0),
-        "dimIdle" => crate::set_opt(Opt::DimIdle, 0),
-        "side" => st::reset_side(),
-        "floating" => st::set_floating(false),
-        "fitContent" => crate::set_opt(Opt::FitContent, 0),
-        "autoHide" => st::set_autohide_mode(st::AutoHide::Off),
-        "appIconPx" => { crate::set_opt(Opt::AppIconPx, 0); reload_icons_if_needed(); }
-        "primaryMonitor" => { crate::barmon::set_chosen(""); crate::refresh_windows(); }
-        "secondBars" => second::set_enabled(true),
-        "alignLeft" => st::set_align_left(!i18n::win11()),
-        "pomoPill" => crate::set_opt(Opt::PomoPill, 0),
-        "todoPill" => crate::set_opt(Opt::TodoPill, 0),
-        "cpuMode" => { crate::set_opt(Opt::CpuWidget, 0); crate::widgets::poll(); }
-        "memWidget" => { crate::set_opt(Opt::MemWidget, 0); crate::widgets::poll(); }
-        "gpuWidget" => { crate::set_opt(Opt::GpuWidget, 0); crate::widgets::poll(); }
-        "showLunar" => crate::set_opt(Opt::ShowLunar, 0),
-        "showSeconds" => {
-            if !clock_format::custom_time() && crate::SHOW_SECONDS.get() {
-                crate::set_system_clock_seconds(false);
-            }
-            let f = clock_format::current();
-            clock_format::save(clock_format::Format { seconds: false, ..f });
-        }
-        "clockInline" => { let f = clock_format::current(); clock_format::save(clock_format::Format { inline: false, ..f }); }
-        "neverCombine" => { crate::set_opt(Opt::NeverCombine, 0); refresh_buttons(); }
-        "indicator" => crate::set_opt(Opt::IndicatorStyle, 0),
-        "noGameSilent" => crate::set_opt(Opt::NoGameSilent, 0),
-        "batterySaver" => crate::set_opt(Opt::BatterySaver, 0),
-        "privacyMode" => { crate::set_opt(Opt::PrivacyMode, 0); fly_refresh(); }
-        "blockF1" => preferences::put("BlockF1", 0),
-        "fontPct" => crate::set_opt(Opt::FontPct, 0),
-        _ => {}
+        "autoDark" => p.autodark(autodark::AutoDarkConfig { mode: AutoDarkMode::Fixed, ..autodark::config() }),
+        "opacity" => actions::opacity_patch(100),
+        "corners" => p.corners(st::Corners::Style),
+        "side" => p.reset_side(),
+        "floating" => p.floating(false),
+        "autoHide" => p.autohide(st::AutoHide::Off),
+        "primaryMonitor" => p.user_file("topbar-bar-monitor.txt", None),
+        "secondBars" => p.user_file("topbar-primary-only.txt", None),
+        "alignLeft" => p.align_left(!i18n::win11()),
+        "showSeconds" => clock_format::current().with_seconds(false).patch(),
+        "clockInline" => clock_format::Format { inline: false, ..clock_format::current() }.patch(),
+        "blockF1" => preferences::patch("BlockF1", 0),
+        "flatBar" => p.opt(Opt::FlatBar, 0),
+        "dimIdle" => p.opt(Opt::DimIdle, 0),
+        "fitContent" => p.opt(Opt::FitContent, 0),
+        "appIconPx" => p.opt(Opt::AppIconPx, 0),
+        "pomoPill" => p.opt(Opt::PomoPill, 0),
+        "todoPill" => p.opt(Opt::TodoPill, 0),
+        "cpuMode" => p.opt(Opt::CpuWidget, 0),
+        "memWidget" => p.opt(Opt::MemWidget, 0),
+        "gpuWidget" => p.opt(Opt::GpuWidget, 0),
+        "showLunar" => p.opt(Opt::ShowLunar, 0),
+        "neverCombine" => p.opt(Opt::NeverCombine, 0),
+        "indicator" => p.opt(Opt::IndicatorStyle, 0),
+        "noGameSilent" => p.opt(Opt::NoGameSilent, 0),
+        "batterySaver" => p.opt(Opt::BatterySaver, 0),
+        "privacyMode" => p.opt(Opt::PrivacyMode, 0),
+        "fontPct" => p.opt(Opt::FontPct, 0),
+        _ => p,
     }
-    second::invalidate();
-    relook(true);
 }
 
 pub(super) fn draw_modified_view(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, list: &[ModifiedEntry]) {

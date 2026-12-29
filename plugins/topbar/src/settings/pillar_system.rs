@@ -6,8 +6,7 @@ use crate::startup::privilege;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use winrust_common::{
     Lang,
-    ipc::{self, StudioAnchor},
-    style as st,
+    ipc::StudioAnchor,
 };
 use winrust_ui::{
     TextAlign,
@@ -98,8 +97,8 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
     let tile_h = m.px(44);
-    let hc = st::high_contrast();
-    let rm = !winrust_common::motion::enabled();
+    let hc = ctx.tok.high_contrast;
+    let rm = state.view().reduced_motion;
     let show_notice = hc || rm;
 
     let fonts = [
@@ -108,8 +107,8 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
         ("Microsoft YaHei UI", "YaHei"),
         ("JetBrains Mono", "Mono"),
     ];
-    let cur_font = st::custom_ui_font().unwrap_or_default();
-    let f_idx = fonts.iter().position(|&(k, _)| k.eq_ignore_ascii_case(&cur_font)).unwrap_or(0);
+    let cur_font = state.view().font.as_str();
+    let f_idx = fonts.iter().position(|&(k, _)| k.eq_ignore_ascii_case(cur_font)).unwrap_or(0);
 
     let langs = [
         Lang::En, Lang::Ru, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko,
@@ -141,7 +140,7 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
             }
 
             let pcts = [85u32, 100, 110, 125];
-            let cur_pct = match crate::opt(Opt::FontPct) { 0 => 100, v => v };
+            let cur_pct = match state.view().opt(Opt::FontPct) { 0 => 100, v => v };
             let p_idx = pcts.iter().position(|&v| v == cur_pct).unwrap_or(1);
             for (i, &v) in pcts.iter().enumerate() {
                 state.bind(5010 + i as u32, StudioAction::SetOpt(Opt::FontPct, if v == 100 { 0 } else { v }));
@@ -154,7 +153,7 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
             let f_refs: Vec<&str> = fonts.iter().map(|&(_, l)| l).collect();
             draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体族"), "", &f_refs, f_idx);
 
-            let ic = crate::opt(Opt::NoIconContrast) == 0;
+            let ic = state.view().opt(Opt::NoIconContrast) == 0;
             let ic_t = state.switch_val(5000, ic);
             state.bind(5000, StudioAction::ToggleOpt(Opt::NoIconContrast));
             draw_switch_tile(ctx, 5000, inner.next(tile_h), t!("Коррекция контраста иконок", "Icon Contrast Boost", zh: "单色图标对比度自动增强"), t!("Автоинверсия под фон", "Adapts to bar surface", zh: "随深浅背景自动反色提亮"), ic, ic_t, !state.locked);
@@ -173,8 +172,8 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
 
 fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
-    let alive = ipc::reshell_is_alive();
-    let mem_mb = winrust_common::proc::current_working_set_mb();
+    let alive = state.view().live.alive;
+    let mem_mb = state.view().live.mem_mb;
     let badge_txt = if alive {
         if mem_mb > 0.1 {
             tf!("Работает · {mem_mb:.1} MB", "Active · {mem_mb:.1} MB", zh: "运行中 · {mem_mb:.1} MB")

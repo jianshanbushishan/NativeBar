@@ -17,6 +17,7 @@ thread_local! {
 }
 
 fn current_mode() -> HubMode {
+    if crate::install::recovery_pending() { return HubMode::RecoveryRequired; }
     if INSTALLED[0].load(Relaxed) {
         return HubMode::Installed {
             stale: STALE[0].load(Relaxed),
@@ -24,7 +25,10 @@ fn current_mode() -> HubMode {
         };
     }
     if let Some(rem) = crate::trial_live::active_trial_remaining() {
-        return HubMode::TrialRunning { remaining_secs: rem };
+        return match crate::trial_live::snapshot(rem > 0) {
+            Ok(snapshot) => HubMode::TrialRunning { remaining_secs: rem, snapshot },
+            Err(message) => HubMode::Done { ok: false, message },
+        };
     }
     HubMode::Fresh
 }
@@ -39,16 +43,11 @@ fn initial_state(scale: f32) -> HubState {
     s
 }
 
-unsafe fn sync_timers(h: HWND, any_spring: bool, in_trial: bool) {
+unsafe fn sync_animation(h: HWND, any_spring: bool) {
     if any_spring {
         SetTimer(h, ANIM_TIMER, 16, None);
     } else {
         KillTimer(h, ANIM_TIMER);
-    }
-    if in_trial {
-        SetTimer(h, TRIAL_TIMER, 1000, None);
-    } else {
-        KillTimer(h, TRIAL_TIMER);
     }
 }
 
@@ -69,9 +68,9 @@ unsafe fn paint_hub(h: HWND) {
     if !mem.is_null() && !bmp.is_null() {
         let old = SelectObject(mem, bmp as HGDIOBJ);
         let bounds = RectI::from_xywh(0, 0, cw, ch);
-        let (any_spring, in_trial) = HUB.with_borrow_mut(|slot| {
+        let any_spring = HUB.with_borrow_mut(|slot| {
             let Some(state) = slot.as_mut() else {
-                return (false, false);
+                return false;
             };
             let tok = Tokens::active(state.dpi_scale, 100);
             let mut cv = D2dCanvas::new(mem, bounds);
@@ -88,13 +87,13 @@ unsafe fn paint_hub(h: HWND) {
                 render_hub(state, &mut ctx);
             }
             state.focus = focus;
-            (state.springs.any_active(), matches!(state.mode, HubMode::TrialRunning { remaining_secs: 1.. }))
+            state.springs.any_active()
         });
         BitBlt(wdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as HGDIOBJ);
         DeleteDC(mem);
-        sync_timers(h, any_spring, in_trial);
+        sync_animation(h, any_spring);
     } else {
         if !bmp.is_null() { DeleteObject(bmp as HGDIOBJ); }
         if !mem.is_null() { DeleteDC(mem); }
@@ -126,6 +125,14 @@ fn check_installation(h: HWND) {
     });
 }
 
+fn return_to_hub(result: Result<(), String>) -> HubMode {
+    refresh();
+    match result {
+        Ok(()) => current_mode(),
+        Err(message) => HubMode::Done { ok: false, message },
+    }
+}
+
 fn phase_label() -> Option<&'static str> {
     Some(match install_phase() {
         InstallPhase::Idle => return None,
@@ -144,7 +151,7 @@ fn spawn_mode_job(h: HWND, label: String, job: impl FnOnce() -> HubMode + Send +
     }
     HUB.with_borrow_mut(|slot| {
         if let Some(s) = slot.as_mut() {
-            s.armed_uninstall = false;
+            s.armed = None;
             s.actions.clear();
             s.mode = HubMode::Working { label, close_when_done: false };
         }
@@ -168,6 +175,10 @@ fn spawn_mode_job(h: HWND, label: String, job: impl FnOnce() -> HubMode + Send +
 
 unsafe fn finish_job(h: HWND, mode: HubMode) {
     KillTimer(h, JOB_TIMER);
+    // Arming this on every paint used to postpone expiry during mouse movements.
+    if matches!(mode, HubMode::TrialRunning { remaining_secs: 1.., .. }) {
+        SetTimer(h, TRIAL_TIMER, 1000, None);
+    }
     if HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| s.finish_job(mode))) {
         DestroyWindow(h);
     } else {
@@ -184,19 +195,24 @@ unsafe fn request_close(h: HWND) {
 }
 
 unsafe fn cancel_confirmation(h: HWND) {
-    if HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| std::mem::take(&mut s.armed_uninstall))) {
+    if HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| s.armed.take().is_some())) {
         InvalidateRect(h, null(), 0);
     }
 }
 
 unsafe fn dispatch_hub(h: HWND, act: HubAction) {
-    if act != HubAction::UninstallArmed {
-        HUB.with_borrow_mut(|slot| {
-            if let Some(s) = slot.as_mut() {
-                s.armed_uninstall = false;
-            }
-        });
+    if matches!(act, HubAction::UninstallArmed | HubAction::StopTrial | HubAction::AcceptSaved) {
+        if !HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| s.confirm(act))) {
+            InvalidateRect(h, null(), 0);
+            return;
+        }
+    } else {
+        cancel_confirmation(h);
     }
+    let trial = || HUB.with_borrow(|slot| match slot.as_ref()?.mode {
+        HubMode::TrialRunning { snapshot, .. } => Some(snapshot),
+        _ => None,
+    });
     match act {
         HubAction::SelectPreset(p) => {
             HUB.with_borrow_mut(|slot| {
@@ -208,13 +224,12 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         HubAction::Install | HubAction::KeepAndInstall => {
             let Some(preset) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.selected_preset)) else { return };
             let lbl = t!("Установка WinRust Bar...", "Installing WinRust Bar...", zh: "正在安装 WinRust Bar...").to_string();
-            spawn_job(h, lbl, move || {
-                if act == HubAction::KeepAndInstall {
-                    crate::trial_live::promote_trial(|| install_plugin(0))
-                } else {
-                    crate::trial_live::install_fresh(preset, || install_plugin(0))
-                }
-            });
+            if act == HubAction::KeepAndInstall {
+                let Some(seen) = trial() else { return };
+                spawn_job(h, lbl, move || crate::trial_live::promote_trial(seen));
+            } else {
+                spawn_job(h, lbl, move || crate::trial_live::install_fresh(preset));
+            }
         }
         HubAction::StartTrial => {
             let lbl = t!("Запуск 15-минутной песочницы...", "Starting 15-min sandbox trial...", zh: "正在启动 15 分钟零注册表沙盒...").to_string();
@@ -222,8 +237,23 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
             spawn_job(h, lbl, move || crate::trial_live::start_with_preset(crate::trial::DEFAULT_TRIAL_MINS, preset));
         }
         HubAction::StopTrial => {
+            let Some(seen) = trial() else { return };
             let lbl = t!("Остановка песочницы и возврат панели...", "Stopping sandbox & restoring taskbar...", zh: "正在停止沙盒并恢复原生任务栏...").to_string();
-            spawn_job(h, lbl, crate::trial_live::stop_trial);
+            spawn_job(h, lbl, move || crate::trial_live::discard_trial(Some(seen)));
+        }
+        HubAction::ResumeTrial => {
+            let Some(seen) = trial() else { return };
+            let lbl = t!("Открытие Studio…", "Opening trial in Studio…", zh: "正在用原试用配置打开 Studio…").to_string();
+            spawn_job(h, lbl, move || crate::trial_live::reopen_studio(Some(seen)));
+        }
+        HubAction::AcceptSaved => {
+            let Some(seen) = trial() else { return };
+            let lbl = t!("Проверка настроек…", "Checking saved settings…", zh: "正在检查已保存的设置…").to_string();
+            spawn_mode_job(h, lbl, move || return_to_hub(crate::trial_live::accept_saved(seen)));
+        }
+        HubAction::RecoverInstall => {
+            let lbl = t!("Восстановление…", "Recovering setup…", zh: "正在恢复上次操作…").to_string();
+            spawn_mode_job(h, lbl, || return_to_hub(crate::install::recover_install().map(|_| ())));
         }
         HubAction::OpenStudio => {
             ipc::request_open_studio(StudioAnchor::Overview);
@@ -231,13 +261,7 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         HubAction::HotUpdate => {
             let stale = STALE[0].load(Relaxed);
             let lbl = t!("Горячее обновление WinRust Bar...", "Hot-updating WinRust Bar...", zh: "正在热更新 WinRust Bar...").to_string();
-            spawn_job(h, lbl, move || {
-                refresh();
-                if !INSTALLED[0].load(Relaxed) || STALE[0].load(Relaxed) != stale {
-                    return Err(t!("Установка изменилась. Вернитесь для проверки.", "The installation changed. Go back to check it again.", zh: "安装状态已变化，请返回主界面重新检查。").into());
-                }
-                install_plugin(0)
-            });
+            spawn_job(h, lbl, move || crate::install::update_plugin(0, Some(stale)));
         }
         HubAction::PauseBar => {
             let lbl = t!("Восстановление панели задач Windows...", "Restoring Windows taskbar...", zh: "正在暂停并恢复原生任务栏...").to_string();
@@ -254,17 +278,10 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
             });
         }
         HubAction::UninstallArmed => {
-            let (armed, keep) = HUB.with_borrow_mut(|slot| {
-                let Some(s) = slot.as_mut() else {
-                    return (false, true);
-                };
-                (s.confirm_uninstall(), s.keep_settings)
-            });
-            if armed {
-                let lbl = t!("Удаление WinRust Bar...", "Uninstalling WinRust Bar...", zh: "正在卸载 WinRust Bar...").to_string();
-                let mode = if keep { Settings::Keep } else { Settings::Delete };
-                spawn_job(h, lbl, move || rollback(mode));
-            }
+            let Some(keep) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.keep_settings)) else { return };
+            let lbl = t!("Удаление WinRust Bar...", "Uninstalling WinRust Bar...", zh: "正在卸载 WinRust Bar...").to_string();
+            let mode = if keep { Settings::Keep } else { Settings::Delete };
+            spawn_job(h, lbl, move || rollback(mode));
         }
         HubAction::ToggleAudit => {
             HUB.with_borrow_mut(|slot| {
@@ -306,11 +323,13 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             mm.ptMinTrackSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
         }
         WM_DPICHANGED => {
-            let dpi = GetDpiForWindow(h);
-            let new_scale = if dpi > 0 { dpi as f32 / 96.0 } else { (wp & 0xFFFF) as f32 / 96.0 };
+            let dpi = (wp & 0xFFFF) as u32;
+            let new_scale = if dpi > 0 { dpi } else { GetDpiForWindow(h) } as f32 / 96.0;
             HUB.with_borrow_mut(|slot| {
                 if let Some(s) = slot.as_mut() {
-                    s.dpi_scale = new_scale.clamp(0.75, 4.0);
+                    let scale = new_scale.clamp(0.75, 4.0);
+                    s.scroll.rescale(s.dpi_scale, scale);
+                    s.dpi_scale = scale;
                 }
             });
             if lp != 0 {
@@ -342,25 +361,19 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                     if changed { InvalidateRect(h, null(), 0); }
                 }
             } else if wp == TRIAL_TIMER && HUB.with_borrow(|slot| {
-                matches!(slot.as_ref().map(|s| &s.mode), Some(HubMode::TrialRunning { remaining_secs: 1.. }))
+                matches!(slot.as_ref().map(|s| &s.mode), Some(HubMode::TrialRunning { remaining_secs: 1.., .. }))
             }) {
                 if let Some(rem @ 1..) = crate::trial_live::active_trial_remaining() {
-                    HUB.with_borrow_mut(|slot| {
-                        if let Some(s) = slot {
-                            s.mode = HubMode::TrialRunning { remaining_secs: rem };
-                        }
+                    let changed = HUB.with_borrow_mut(|slot| {
+                        let Some(HubMode::TrialRunning { remaining_secs, snapshot }) = slot.as_mut().map(|s| &mut s.mode) else { return false };
+                        *remaining_secs = rem;
+                        snapshot.failure_changed(&ipc::sandbox_profile_dir())
                     });
+                    if changed { check_installation(h); }
                 } else {
                     KillTimer(h, TRIAL_TIMER);
                     let label = t!("Проверка панели Windows…", "Checking Windows taskbar recovery…", zh: "正在检查 Windows 任务栏恢复状态…").to_string();
-                    spawn_mode_job(h, label, || {
-                        let result = crate::trial_live::verify_trial_end();
-                        refresh();
-                        match result {
-                            Ok(()) => current_mode(),
-                            Err(message) => HubMode::Done { ok: false, message },
-                        }
-                    });
+                    spawn_mode_job(h, label, || return_to_hub(crate::trial_live::verify_trial_end()));
                 }
                 InvalidateRect(h, null(), 0);
             }
@@ -475,6 +488,12 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
             });
             InvalidateRect(h, null(), 0);
+            if wp == 0 {
+                let message = t!("Не удалось сохранить язык. Завершите установку или восстановление и повторите попытку.",
+                    "Could not save the language. Finish any pending setup or recovery and try again.",
+                    zh: "无法保存语言设置。请先完成正在进行的安装或恢复，再重试。");
+                MessageBoxW(h, wide(message).as_ptr(), wide("WinRust").as_ptr(), MB_OK | MB_ICONWARNING);
+            }
         }
         WM_DESTROY => {
             KillTimer(h, ANIM_TIMER);

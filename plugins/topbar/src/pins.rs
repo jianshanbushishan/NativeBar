@@ -81,6 +81,12 @@ pub(super) fn pin_of_a_copy(target: &str, exe: &str, name: impl Fn(&str) -> Stri
     !own.is_empty() && own != stem.trim_end_matches(".exe") && own == name(target)
 }
 
+/// Windows taskbar shortcuts belong to Explorer. Trial/preview sessions can show
+/// existing links but must not create, repair, restore or remove any of them.
+pub(crate) fn can_edit_shortcuts() -> bool {
+    !fly::PREVIEW.load(Relaxed) && winrust_common::ipc::sandbox_config_root().is_none()
+}
+
 pub(super) fn pin_dir() -> PathBuf {
     appdata_file(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
 }
@@ -94,6 +100,7 @@ fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
 }
 
 pub(super) unsafe fn unpin(i: usize) {
+    if !can_edit_shortcuts() { return; }
     let Some(p) = PINS.with_borrow_mut(|p| (i < p.len()).then(|| p.remove(i))) else { return };
     let n = p.lnk.iter().position(|&c| c == 0).unwrap_or(p.lnk.len());
     // remembered, or the next start would bring it back from the Windows taskbar's list
@@ -106,7 +113,7 @@ pub(super) unsafe fn unpin(i: usize) {
     if lnk.parent().is_some_and(real_dir) {
         let _ = std::fs::remove_file(lnk);
     }
-    DestroyIcon(p.icon);
+    icon_service::forget_pin(p.revision);
 }
 
 /// Arguments of a shortcut ("" if none).
@@ -117,8 +124,7 @@ pub(super) unsafe fn lnk_args(lnk: &[u16]) -> String {
 /// The pin of a shortcut just put in the pin folder, with the app id it carries, as `load_pin_files` reads it at the next start.
 unsafe fn new_pin(lnk: Vec<u16>, exe: &str, args: String) -> Pin {
     let aumid = lnk_aumid(&lnk).to_lowercase();
-    let icon = lnk_icon(&lnk, exe);
-    Pin { lnk, target: exe.to_string(), args, aumid, icon }
+    Pin { lnk, target: exe.to_string(), args, aumid, revision: icon_service::next_pin() }
 }
 
 /// A free name: two pins of one exe with different arguments (two browser profiles) must not overwrite each other.
@@ -138,6 +144,7 @@ fn forget_unpinned(key: &(String, String)) {
 /// A dropped .lnk is copied as it is, so its arguments (browser profile) and icon stay. Already pinned (same target and
 /// arguments) = nothing.
 pub(super) unsafe fn pin_exe(path: &str, args: &str) {
+    if !can_edit_shortcuts() { return; }
     let is_lnk = path.to_lowercase().ends_with(".lnk");
     // targets are compared with exe_of(), which is lower-case
     let exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
@@ -235,7 +242,7 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
             dropopen::Plan::Folders => files.iter().filter(|f| std::path::Path::new(f).is_dir()).for_each(|f| activate::open(&wide(f))),
             dropopen::Plan::Nothing => {}
         }
-    } else if h < 1 {
+    } else if h < 1 && can_edit_shortcuts() {
         files.iter().for_each(|f| pin_exe(f, ""));
         refresh_buttons();
     }
@@ -246,6 +253,55 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_discovery_and_menu_actions_leave_shortcuts_untouched() {
+        // The profile and PREVIEW flag are process-wide. Isolate this test from all the
+        // other test threads and use a disposable folder, never the real TaskBar.
+        const CHILD: &str = "WINRUST_READ_ONLY_PINS_TEST";
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
+        if std::env::var_os(CHILD).is_none() {
+            let dir = target.join(format!("readonly-pins-{}", std::process::id()));
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "pins::tests::read_only_discovery_and_menu_actions_leave_shortcuts_untouched", "--nocapture"])
+                .env(CHILD, &dir).env("APPDATA", &dir).output().unwrap();
+            let checked = dir.join("checked").is_file();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(run.status.success() && checked, "{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let dir = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        assert_eq!(dir.parent(), Some(target.as_path()));
+        assert!(pin_dir().starts_with(&dir));
+        fly::PREVIEW.store(true, Relaxed);
+        assert!(!can_edit_shortcuts());
+        std::fs::create_dir_all(pin_dir()).unwrap();
+        let file = pin_dir().join("existing.lnk");
+        assert!(!file.exists());
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+            {
+                let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                sl.SetPath(PCWSTR(wide(&exe).as_ptr())).unwrap();
+                sl.cast::<IPersistFile>().unwrap().Save(PCWSTR(wide(&file.to_string_lossy()).as_ptr()), true).unwrap();
+            }
+            let original = std::fs::read(&file).unwrap();
+            load_pins();
+            assert_eq!(PINS.with_borrow(Vec::len), 1);
+            unpin(0);
+            pin_exe(&exe, "--different");
+            assert_eq!(PINS.with_borrow(Vec::len), 1);
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+            assert_eq!(std::fs::read_dir(pin_dir()).unwrap().count(), 1);
+            assert!(!dir.join("topbar-taskband").exists());
+            PINS.take();
+            windows::Win32::System::Com::CoUninitialize();
+        }
+        std::fs::write(dir.join("checked"), []).unwrap();
+    }
 
     #[test]
     fn a_dropped_shortcut_keeps_its_app_id() {
@@ -267,7 +323,6 @@ mod tests {
                 }
                 sl.cast::<IPersistFile>().unwrap().Save(PCWSTR(lnk.as_ptr()), true).unwrap();
                 let pin = new_pin(lnk, &exe, String::new());
-                DestroyIcon(pin.icon);
                 assert_eq!(pin.aumid, id.to_lowercase(), "{name}");
             }
             windows::Win32::System::Com::CoUninitialize();

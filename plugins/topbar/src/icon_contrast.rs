@@ -99,7 +99,8 @@ pub(crate) unsafe fn destroy_tray_icon(icon: HICON) {
 }
 
 fn forget(handle: usize) {
-    ICONS.with_borrow_mut(|cache| cache.retain(|key, _| key.0 != handle));
+    // The service can outlive this thread-local cache during thread teardown.
+    let _ = ICONS.try_with(|icons| icons.borrow_mut().retain(|key, _| key.0 != handle));
 }
 
 /// Theme and bulk icon changes invalidate all variants.
@@ -107,32 +108,61 @@ pub(super) fn clear_cache() {
     ICONS.with_borrow_mut(|c| c.clear());
 }
 
-unsafe fn draw_impl(dc: HDC, x: i32, y: i32, icon: HICON, size: i32, allow_badge: bool) {
-    if icon.is_null() || size <= 0 { return; }
-    if opt(Opt::NoIconContrast) != 0 {
-        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
-        return;
-    }
+unsafe fn preferred(icon: HICON, size: i32, allow_badge: bool) -> HICON {
+    if opt(Opt::NoIconContrast) != 0 { return icon; }
     let p = pal();
     let alt = ICONS.with_borrow_mut(|cache| {
         let key = (icon as usize, size, p.bg, p.text, allow_badge);
         if cache.len() >= 512 && !cache.contains_key(&key) { cache.clear(); }
         cache.entry(key).or_insert_with(|| variant(icon, size, p.bg, p.text, allow_badge)).0
     });
-    DrawIconEx(dc, x, y, if alt.is_null() { icon } else { alt }, size, size, 0, null_mut(), DI_NORMAL);
+    if alt.is_null() { icon } else { alt }
+}
+
+// DrawIconEx can fail for a single slot even with a ready, shared image.
+// Retry the original once in this frame: there may be no further invalidation.
+fn draw_app(first: HICON, original: HICON, mut paint: impl FnMut(HICON) -> bool) {
+    if !paint(first) && !paint(original) {
+        let fallback = icon_service::Icon::default().handle();
+        if !fallback.is_null() && fallback != original { paint(fallback); }
+    }
 }
 
 pub(super) unsafe fn draw(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
-    draw_impl(dc, x, y, icon, size, false);
+    if icon.is_null() || size <= 0 { return; }
+    draw_app(preferred(icon, size, false), icon, |actual| {
+        DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
+    });
 }
 
 pub(super) unsafe fn draw_tray(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
-    draw_impl(dc, x, y, icon, size, true);
+    if icon.is_null() || size <= 0 { return; }
+    DrawIconEx(dc, x, y, preferred(icon, size, true), size, size, 0, null_mut(), DI_NORMAL);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_draw_retries_the_original_once_then_uses_the_system_icon() {
+        let original = std::ptr::without_provenance_mut(1);
+        let fallback = icon_service::Icon::default().handle();
+        assert!(!fallback.is_null());
+        for first in [original, std::ptr::without_provenance_mut(2)] {
+            for failures in 0..=3 {
+                let mut seen = Vec::new();
+                draw_app(first, original, |icon| {
+                    seen.push(icon);
+                    seen.len() > failures
+                });
+                assert_eq!(seen, [first, original, fallback][..(failures + 1).min(3)]);
+            }
+        }
+        let mut calls = 0;
+        draw_app(fallback, fallback, |_| { calls += 1; false });
+        assert_eq!(calls, 2);
+    }
+
     #[test]
     fn retiring_a_handle_preserves_unrelated_variants() {
         ICONS.with_borrow_mut(|c| {

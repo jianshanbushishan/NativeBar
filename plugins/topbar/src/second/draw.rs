@@ -6,6 +6,7 @@ use super::layout::*;
 
 pub(super) unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
+    let app_damage = paint::apps_damage::check_update(hwnd);
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
@@ -27,22 +28,14 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         return;
     }
     if reused && paint::repaint_tray(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, true) { EndPaint(hwnd, &ps); return; }
+    if app_damage && reused && paint::apps_damage::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, true) { EndPaint(hwnd, &ps); return; }
     paint::reset_tray(hwnd);
+    paint::apps_damage::begin(hwnd, cr, alpha);
     let _pm = winrust_common::dwrite::premultiplied_scope(per_pixel); // as the main bar: `present` reads the alpha
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
-    let p = pal();
-    fill(dc, cr, p.bg, 0);
-    if crate::opt(crate::Opt::FlatBar) == 0 {
-        let line = match current_edge() {
-            workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
-            workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
-            workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
-            workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
-        };
-        fill(dc, line, p.line, 0);
-    }
+    background(dc, cr);
     winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
     let bg = if per_pixel { take_background(bits, cr.right, cr.bottom) } else { Vec::new() };
 
@@ -53,12 +46,14 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
 
     winrust_common::dwrite::finish_text_frame();
-    if per_pixel {
-        present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd));
+    let presented = if per_pixel {
+        let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd));
         BG_SNAP.set(bg);
+        result
     } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd));
-    }
+        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd))
+    };
+    paint::apps_damage::finish(hwnd, presented);
     SelectObject(dc, of);
     EndPaint(hwnd, &ps);
 }
@@ -69,60 +64,17 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let (top, bot) = (bar_btn_inset(), cr.bottom - bar_btn_inset());
     let mid = (top + bot) / 2;
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
-    let fg = GetForegroundWindow();
     let list = shown(hwnd);
     let (side, kept) = right(hwnd);
     let slots = slots(cr.right, &list, side.width());
-    let rad = bar_btn_rad();
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
             let Some(b) = btns.get(i) else { continue };
             let (x, bw) = slots[slot];
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
-            let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
-            let labeled = crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
-            let act = !away && b.wins.contains(&fg);
-            let att = !act && flash_phase() && flashing_in(&b.wins);
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
-            } else if act {
-                fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
-            } else {
-                let rest = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
-                if rest != pal().bg {
-                    fill(dc, r, rest, rad);
-                }
-                glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
-            }
-            if i == 0 {
-                crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
-                continue;
-            }
-            let ic = match b.pin {
-                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                None => b.icon,
-            };
-            let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
-            let ic = crisp_icon(b, ic);
-            if labeled {
-                let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
-                let (pl, gl) = bar_label_pad();
-                let ix = x + pl;
-                task_icon(dc, ic, ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
-                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
-                let pw = if act { sc(24) } else { sc(8) };
-                let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
-            } else {
-                let isz = bar_compact_icon().min(bw - sc(6));
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2), isz, att, &b.wins);
-                if !away && !b.wins.is_empty() {
-                    let pw = if act { sc(18) } else { sc(6) };
-                    app_pill(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att);
-                }
-            }
+            let labeled = crate::uncombine() && i > 0 && !(opt(Opt::OwnMonitor) != 0 && b.mon == 0) && !b.wins.is_empty() && bw > sc(60);
+            paint::apps_damage::remember(hwnd, i, b.wins.len() > 1, r, labeled, cr, cr.right - side.width());
+            button(dc, i, b, r, labeled, hot);
         }
     });
     if side.tray {
@@ -162,3 +114,63 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     }
 }
 
+
+pub(crate) unsafe fn background(dc: HDC, cr: RECT) {
+    let p = pal();
+    fill(dc, cr, p.bg, 0);
+    if crate::opt(crate::Opt::FlatBar) == 0 {
+        let line = match current_edge() {
+            workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
+            workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
+            workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
+            workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
+        };
+        fill(dc, line, p.line, 0);
+    }
+}
+
+pub(crate) unsafe fn button(dc: HDC, i: usize, b: &Btn, r: RECT, labeled: bool, hot: i32) {
+    let fg = buttons::model::foreground();
+    let (x, top, bw, bot) = (r.left, r.top, r.right - r.left, r.bottom);
+    let mid = (top + bot) / 2;
+    let rad = bar_btn_rad();
+    let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
+    let act = !away && b.wins.contains(&fg);
+    let att = !act && flash_phase() && flashing_in(&b.wins);
+    if att {
+        fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
+    } else if act {
+        fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
+    } else {
+        let rest = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+        if rest != pal().bg {
+            fill(dc, r, rest, rad);
+        }
+        glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
+    }
+    if i == 0 {
+        crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
+        return;
+    }
+    if labeled {
+        let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
+        let (pl, gl) = bar_label_pad();
+        let ix = x + pl;
+        let icon = icon_service::button(b, isz);
+        task_icon(dc, icon.handle(), ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
+        let min = buttons::model::minimized(b);
+        let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+        text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
+        let pw = if act { sc(24) } else { sc(8) };
+        let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
+        app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
+    } else {
+        let isz = bar_compact_icon().min(bw - sc(6));
+        let icon = icon_service::button(b, isz);
+        task_icon(dc, icon.handle(), x + (bw - isz) / 2, mid - isz / 2 - sc(2), isz, att, &b.wins);
+        if !away && !b.wins.is_empty() {
+            let pw = if act { sc(18) } else { sc(6) };
+            app_pill(dc, RECT { left: x + (bw - pw) / 2, top: bot - bar_mark_gap(), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att);
+        }
+    }
+}

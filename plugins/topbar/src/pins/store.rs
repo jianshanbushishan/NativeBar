@@ -34,6 +34,7 @@ unsafe fn write_link(id: &str, item: &IShellItem, file: &std::path::Path) -> win
 
 /// Pins the Store app `id` under its own name. Already pinned = nothing.
 pub(crate) unsafe fn pin_store_app(id: &str) {
+    if !can_edit_shortcuts() { return; }
     if PINS.with_borrow(|p| p.iter().any(|p| p.aumid.eq_ignore_ascii_case(id))) {
         return;
     }
@@ -78,11 +79,12 @@ mod tests {
             assert_eq!(pin_key(&lnk), (format!("aumid:{id}"), String::new()));
             let pins = load_pin_files(vec![file.clone()]);
             assert_eq!((pins.len(), pins[0].aumid.as_str(), pins[0].target.as_str()), (1, id, ""));
-            assert!(!pins[0].icon.is_null());
-            DestroyIcon(pins[0].icon);
             let now = new_pin(lnk, "", String::new()); // the pin made at once is the one a restart reads
-            assert_eq!((now.aumid.as_str(), now.icon.is_null()), (id, false));
-            DestroyIcon(now.icon);
+            assert_eq!(now.aumid, id);
+            assert_ne!(now.revision, pins[0].revision);
+            let icon = lnk_icon_known(&now.lnk, &now.target, &now.aumid, 24);
+            assert!(!icon.is_null());
+            DestroyIcon(icon);
         }
         std::fs::remove_file(file).unwrap();
     }

@@ -131,7 +131,7 @@ fn can_infer_active_window(fg: HWND, desktop: bool, uncombined: bool, buttons: &
 }
 
 unsafe fn same_app_window(fg: HWND, w: HWND) -> bool {
-    !is_desktop_window(fg) && grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
+    !is_desktop_window(fg) && grouping::same_app(&exe_of(fg), &win_meta(fg), &exe_of(w), &win_meta(w))
 }
 
 unsafe fn is_desktop_window(h: HWND) -> bool {
@@ -173,7 +173,7 @@ mod window_click_tests {
     use super::*;
 
     fn button(w: HWND, mon: isize) -> Btn {
-        Btn { pin: None, wins: vec![w], icon: null_mut(), mon, title: String::new() }
+        Btn { pin: None, wins: vec![w], mon, title: String::new() }
     }
 
     #[test]

@@ -111,12 +111,16 @@ fn run_cli(args: &[String]) -> i32 {
             words.push(a.as_str());
         }
     }
-    if let Some(code) = &lang_arg {
+    if let Some(code) = &lang_arg && words.as_slice() != ["recover"] {
+        let _operation = match begin_operation() {
+            Ok(guard) => guard,
+            Err(e) => { say(&e); return 1; }
+        };
         let l = i18n::Lang::parse(code);
         i18n::set_lang(l);
         say(&tf!("Язык: {}", "Language: {}", ar: "اللغة: {}", ja: "言語: {}", pt: "Idioma: {}", zh: "语言：{}", es: "Idioma: {}", de: "Sprache: {}", fr: "Langue\u{00a0}: {}", tr: "Dil: {}", tw: "語言：{}", ko: "언어: {}", uk: "Мова: {}", pl: "Język: {}", l.name()));
     }
-    let usage = t!("использование: plugin-launcher list | try [минуты|--stop] | install <плагин>...|all --yes | update <плагин>|all | uninstall <плагин> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", "usage: plugin-launcher list | try [minutes|--stop] | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", ar: "الاستخدام: plugin-launcher list | try [minutes|--stop] | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", ja: "使い方: plugin-launcher list | try [minutes|--stop] | install <プラグイン>...|all --yes | update <プラグイン>|all | uninstall <プラグイン> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", pt: "uso: plugin-launcher list | try [minutes|--stop] | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", zh: "用法：plugin-launcher list | try [分钟|--stop] | install <插件>...|all --yes | update <插件>|all | uninstall <插件> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", es: "uso: plugin-launcher list | try [minutes|--stop] | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", de: "Verwendung: plugin-launcher list | try [minutes|--stop] | install <Plugin>...|all --yes | update <Plugin>|all | uninstall <Plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", tw: "用法：plugin-launcher list | try [分鐘|--stop] | install <外掛程式>...|all --yes | update <外掛程式>|all | uninstall <外掛程式> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", uk: "використання: plugin-launcher list | try [minutes|--stop] | install <плагін>...|all --yes | update <плагін>|all | uninstall <плагін> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", pl: "użycie: plugin-launcher list | try [minutes|--stop] | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]");
+    let usage = t!("использование: plugin-launcher list | try [минуты|--stop|--resume] | recover | install <плагин>...|all --yes | update <плагин>|all | uninstall <плагин> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", "usage: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", ar: "الاستخدام: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", ja: "使い方: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <プラグイン>...|all --yes | update <プラグイン>|all | uninstall <プラグイン> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", pt: "uso: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", zh: "用法：plugin-launcher list | try [分钟|--stop|--resume] | recover | install <插件>...|all --yes | update <插件>|all | uninstall <插件> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", es: "uso: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", de: "Verwendung: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <Plugin>...|all --yes | update <Plugin>|all | uninstall <Plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", tw: "用法：plugin-launcher list | try [分鐘|--stop|--resume] | recover | install <外掛程式>...|all --yes | update <外掛程式>|all | uninstall <外掛程式> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", uk: "використання: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <плагін>...|all --yes | update <плагін>|all | uninstall <плагін> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]", pl: "użycie: plugin-launcher list | try [minutes|--stop|--resume] | recover | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--settings] [--lang en|ru|ja|pt|zh|cs|es|de|fr|tr|zh-TW|ko|uk|ar|pl]");
     if let Some(parsed) = crate::trial::parse_try_args(words.as_slice()) {
         return match parsed {
             Ok(crate::trial::TrialCmd::Start(mins)) => match crate::trial_live::start_trial(mins) {
@@ -127,10 +131,20 @@ fn run_cli(args: &[String]) -> i32 {
                 Ok(m) => { say(&m); 0 }
                 Err(e) => { say(&tf!("ошибка: {e}", "error: {e}", zh: "错误：{e}")); 1 }
             },
+            Ok(crate::trial::TrialCmd::Resume) => match crate::trial_live::resume_trial() {
+                Ok(m) => { say(&m); 0 }
+                Err(e) => { say(&tf!("ошибка: {e}", "error: {e}", zh: "错误：{e}")); 1 }
+            },
             Err(u) => { say(u); 2 }
         };
     }
+    if matches!(words.first(), Some(&("install" | "update" | "uninstall" | "rollback")))
+        && let Err(e) = require_clean() {
+        say(&e);
+        return 1;
+    }
     let result = match words.as_slice() {
+        ["recover"] => recover_install(),
         ["list"] => {
             let rows: Vec<(&str, &str)> = PLUGINS.iter().map(|p| {
                 let status = if p.actions.is_none() {
@@ -177,7 +191,7 @@ fn run_cli(args: &[String]) -> i32 {
         ["update", "all"] => {
             let mut failed = false;
             for i in updatable_all((0..PLUGINS.len()).map(|i| (i, PLUGINS[i].actions.is_some(), (PLUGINS[i].installed)()))) {
-                match install_plugin(i) {
+                match update_plugin(i, None) {
                     Ok(m) => say(&m),
                     Err(e) => {
                         failed = true;
@@ -190,7 +204,7 @@ fn run_cli(args: &[String]) -> i32 {
         ["update", n] => match plugin_index(n) {
             None => return { say(&unknown_plugin(n)); 2 },
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен (используйте install)", "{n} is not installed (use install)", ar: "{n} غير مثبّت (استخدم install)", ja: "{n} はインストールされていません (install を使用してください)", pt: "{n} não está instalado (use install)", zh: "{n} 未安装（请使用 install）", es: "{n} no está instalado (usa install)", de: "{n} ist nicht installiert (install verwenden)", fr: "{n} n’est pas installé (utilisez install)", tr: "{n} inik değil (indirmeyi kullansana :( )", tw: "{n} 尚未安裝（請使用 install）", uk: "{n} не встановлено (використовуйте install)", pl: "{n} nie jest zainstalowany (użyj install)")); 2 },
-            Some(i) => install_plugin(i),
+            Some(i) => update_plugin(i, None),
         },
         ["uninstall", n] => match plugin_index(n) {
             None => return { say(&unknown_plugin(n)); 2 },

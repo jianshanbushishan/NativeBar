@@ -13,9 +13,6 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFEC
 thread_local! {
     pub(super) static FRAMES: RefCell<HashMap<HWND, Cell<FrameBuf>>> = RefCell::new(HashMap::new());
     pub(super) static BARS: RefCell<Vec<(HWND, [i32; 4])>> = const { RefCell::new(Vec::new()) }; // window and its monitor (l, t, r, b)
-    // the scale the rest of the bar (and the shared icon caches) run at, noted while a bar is drawn at its own monitor's scale
-    static BASE: Cell<f32> = const { Cell::new(1.0) };
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
     pub(super) static HOT: Cell<(HWND, i32)> = const { Cell::new((null_mut(), NONE)) };
 }
 
@@ -29,11 +26,12 @@ pub(crate) unsafe fn on_bar_monitor(t: HWND) -> bool {
 
 /// The monitor of `id` (`mon_id`) has a bar of its own. False for one without a taskbar: its windows go on the main bar.
 pub(crate) fn has_bar(id: isize) -> bool {
-    let key = |m: [i32; 4]| {
-        let raw = ((m[0] as i64) << 32 | (m[1] as i64 & 0xffff_ffff)) as isize;
-        if raw == 0 { isize::MIN + 1 } else { raw } // as mon_id: 0 is the main bar's mark
-    };
-    bars().iter().any(|(_, m)| key(*m) == id)
+    BARS.with_borrow(|bars| bars.iter().any(|(_, m)| monitor_key(*m) == id))
+}
+
+pub(crate) fn monitor_key(m: [i32; 4]) -> isize {
+    let raw = ((m[0] as i64) << 32 | (m[1] as i64 & 0xffff_ffff)) as isize;
+    if raw == 0 { isize::MIN + 1 } else { raw } // as mon_id: 0 is the main bar's mark
 }
 
 fn off_marker() -> PathBuf {
@@ -44,15 +42,6 @@ pub(crate) fn enabled() -> bool {
     !off_marker().exists()
 }
 
-pub(crate) fn set_enabled(on: bool) {
-    let _ = if on { std::fs::remove_file(off_marker()) } else { std::fs::write(off_marker(), "1") };
-    if !on {
-        for &t in unsafe { tray() }.iter().skip(1).filter(|&&t| !unsafe { on_bar_monitor(t) }) {
-            unsafe { give_back(t, OLD_STATE.get()) }; // our bars go: explorer's own come back on those monitors (not under the main bar)
-        }
-    }
-}
-
 /// Tracks the secondary-monitor switch (`topbar-primary-only.txt`), which lives outside `OPTS`. True when
 /// WinRust Settings changed it; explorer's taskbars come back where our bars go.
 pub(crate) fn follow_settings() -> bool {
@@ -61,10 +50,14 @@ pub(crate) fn follow_settings() -> bool {
     let now = u32::from(on);
     let old = LAST.swap(now, Relaxed);
     if !on && old & 1 != 0 {
-        set_enabled(false);
+        for &t in unsafe { tray() }.iter().skip(1).filter(|&&t| !unsafe { on_bar_monitor(t) }) {
+            unsafe { give_back(t, OLD_STATE.get()) }; // our bars go: explorer's own come back on those monitors (not under the main bar)
+        }
     }
     old != now
 }
+
+pub(crate) fn any_bar() -> bool { BARS.with_borrow(|bars| !bars.is_empty()) }
 
 pub(crate) fn bars() -> Vec<(HWND, [i32; 4])> {
     BARS.with_borrow(|b| b.clone())
@@ -88,33 +81,13 @@ pub(super) unsafe fn at_monitor<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
     let ctx = SetThreadDpiAwarenessContext(PER_MONITOR_V2 as _);
     let dpi = GetDpiForWindow(hwnd);
     let scale = SCALE.replace(if dpi == 0 { SCALE.get() } else { dpi as f32 / 96.0 });
-    if DEPTH.replace(DEPTH.get() + 1) == 0 {
-        BASE.set(scale);
-    }
     let out = f();
-    DEPTH.set(DEPTH.get() - 1);
     SCALE.set(scale);
     SetThreadDpiAwarenessContext(ctx);
     out
 }
 
-/// The icon of a button at this monitor's own pixel size (`fallback`, the one the shared caches hold, when the scale is the
-/// main bar's anyway or the shell has none): pins by their shortcut, running apps the way the main bar finds theirs.
-pub(super) unsafe fn crisp_icon(b: &Btn, fallback: HICON) -> HICON {
-    let scale = SCALE.get();
-    if (scale - BASE.get()).abs() < 0.01 {
-        return fallback;
-    }
-    icons::lookup(b, fallback, scale)
-}
-
-pub(crate) fn clear_icons() {
-    clock_width::forget();
-    icons::reset();
-}
-
-mod icons;
-pub(crate) use icons::{READY, finish as icons_ready, forget_window, prune as prune_icons};
+pub(crate) fn clear_icons() { clock_width::forget(); }
 
 /// The screen edge the bars currently stand on.
 pub(crate) fn current_edge() -> workarea::Edge {
@@ -127,6 +100,8 @@ pub(crate) fn current_edge() -> workarea::Edge {
 }
 
 mod draw;
+pub(crate) use draw::{button as draw_button, background as draw_background};
+pub(crate) use vertical::button as draw_vertical_button;
 mod layout;
 mod monitors;
 mod vertical;

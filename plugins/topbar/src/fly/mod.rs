@@ -59,7 +59,7 @@ pub use state::{MItem, sleep_now};
 pub(crate) use state::active_hwnd;
 pub(crate) use sync::{brightness_changed, bt_changed, radios_changed, wifi_changed};
 use reads::ReadSlot;
-pub(crate) use appicons::*;
+use appicons::*;
 pub(crate) use start::*;
 use radio::*;
 use bt::*;
@@ -71,9 +71,9 @@ pub(crate) use menus::*;
 use menus::app_menu; // ours, not the bar's of the same name
 use draw::paint; // ours, not the bar's of the same name
 use super::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{
-    Condvar, Mutex, OnceLock,
+    Mutex, OnceLock,
     atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
 };
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,7 +187,6 @@ static BT_NOTE: Mutex<Option<String>> = Mutex::new(None);
 static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 #[cfg(test)]
 const ROWS: usize = 10;
-const WM_APP_ICON: u32 = WM_APP + 20;
 const ICON_TIMER: usize = 7; // icons that finished loading are shown together, not with a repaint each
 const RECLAIM_TIMER: usize = 8; // reclaims focus from stock Start when it briefly steals activation
 const WM_APP_APPS: u32 = WM_APP + 21;
@@ -243,7 +242,6 @@ pub(crate) unsafe fn open_on(m: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> 
 
 pub(crate) fn current_hwnd() -> Option<HWND> { let h = FH.get(); (!h.is_null() && FLY.get().is_some()).then_some(h) }
 
-#[cfg(test)]
 pub(crate) fn start_hwnd() -> HWND { START_HW.load(Acquire) as HWND }
 
 pub(super) unsafe fn invalidate() {

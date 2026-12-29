@@ -34,14 +34,16 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Jump(usize),
         Caption,
     }
-    let (wins, pin, bicon) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin, b.icon)).unwrap_or((vec![], None, null_mut())));
+    let Some((wins, pin, header)) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| {
+        (b.wins.clone(), b.pin, icon_service::button(b, icon_px()))
+    })) else { return };
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
     let store = wins.first().filter(|_| is_app_frame(&exe)).and_then(|&w| store_window_id(w));
     // Snapshot the pin before calling the shell. A pin can move or disappear while the menu is open.
-    let (lnk, picon, pin_target, program, package, terminal) = pin.and_then(|p| PINS.with_borrow(|pins| {
+    let (lnk, pin_target, program, package, terminal) = pin.and_then(|p| PINS.with_borrow(|pins| {
         let x = pins.get(p)?;
         let package = x.aumid.contains('!').then(|| x.aumid.clone());
-        Some((wstr_of(&x.lnk), x.icon, x.target.clone(), winrust_common::launch::is_program(&x.target), package, fly::Launcher::terminal_pin(x)))
+        Some((wstr_of(&x.lnk), x.target.clone(), winrust_common::launch::is_program(&x.target), package, fly::Launcher::terminal_pin(x)))
     })).unwrap_or_default();
     let has_target = !pin_target.is_empty();
     let relaunch = wins.first().filter(|_| pin.is_none()).and_then(|&w| relaunch_of(w));
@@ -58,7 +60,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         (n, true) => tf!("Закреплено · {}", "Pinned · {}", ar: "مثبّت · {}", ja: "固定済み · {}", pt: "Fixado · {}", zh: "已固定 · {}", es: "Anclado · {}", de: "Angeheftet · {}", fr: "Épinglé · {}", tr: "Sabitlenmiş · {}", tw: "已釘選 · {}", uk: "Закріплено · {}", pl: "Przypięte · {}", windows_ru(n)),
         (n, false) => tf!("Запущено · {}", "Running · {}", ar: "قيد التشغيل · {}", ja: "実行中 · {}", pt: "Em execução · {}", zh: "运行中 · {}", es: "En ejecución · {}", de: "Aktiv · {}", fr: "En cours · {}", tr: "Çalışıyor · {}", tw: "執行中 · {}", uk: "Запущено · {}", pl: "Uruchomione · {}", windows_ru(n)),
     };
-    let icon = if picon.is_null() { bicon } else { picon };
+    let mut held_icons = vec![header];
     let admin = if !lnk.is_empty() {
         terminal.or_else(|| fly::Launcher::for_pin(&launch, program, package.as_deref().unwrap_or_default()))
     } else { None };
@@ -75,7 +77,9 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     let mut items: Vec<(fly::MItem, A)> = Vec::with_capacity(8 + wins.len().min(6));
     if wins.len() > 1 {
         for &w in wins.iter().take(6) {
-            items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(win_title(w)).closable() }, A::Win(w)));
+            let icon = icon_service::window(w, sc(16));
+            items.push((fly::MItem { icon: icon.handle(), ..fly::MItem::new(win_title(w)).closable() }, A::Win(w)));
+            held_icons.push(icon);
         }
     }
     // the app's own jump list, as on the Windows taskbar: its categories ("Recently closed"), then its tasks ("New
@@ -109,10 +113,12 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     if has_target || (lnk.is_empty() && !launch.is_empty()) {
         items.push((fly::MItem::new(t!("Копировать путь", "Copy path", ar: "نسخ المسار", ja: "パスをコピー", pt: "Copiar caminho", zh: "复制路径", es: "Copiar ruta", de: "Pfad kopieren", fr: "Copier le chemin", tr: "Yolu kopyala", tw: "複製路徑", ko: "경로 복사", uk: "Копіювати шлях", pl: "Kopiuj ścieżkę")), A::CopyPath));
     }
-    if pin.is_some() {
-        items.push((fly::MItem::new(t!("Открепить от панели", "Unpin from the bar", ar: "إلغاء التثبيت من الشريط", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定", es: "Desanclar de la barra", de: "Von Leiste lösen", fr: "Désépingler de la barre", tr: "Çubuktan kaldır", tw: "從工作列取消釘選", uk: "Відкріпити від панелі", pl: "Odepnij od paska")), A::Pin));
-    } else if !exe.is_empty() && (store.is_some() || !is_app_frame(&exe)) {
-        items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ar: "تثبيت على الشريط", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列", uk: "Закріпити на панелі", pl: "Przypnij do paska")), A::Pin));
+    if crate::pins::can_edit_shortcuts() {
+        if pin.is_some() {
+            items.push((fly::MItem::new(t!("Открепить от панели", "Unpin from the bar", ar: "إلغاء التثبيت من الشريط", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定", es: "Desanclar de la barra", de: "Von Leiste lösen", fr: "Désépingler de la barre", tr: "Çubuktan kaldır", tw: "從工作列取消釘選", uk: "Відкріпити від панелі", pl: "Odepnij od paska")), A::Pin));
+        } else if !exe.is_empty() && (store.is_some() || !is_app_frame(&exe)) {
+            items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ar: "تثبيت على الشريط", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列", uk: "Закріпити на панелі", pl: "Przypnij do paska")), A::Pin));
+        }
     }
     if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
         let n = PINS.with_borrow(|p| p.len());
@@ -155,7 +161,8 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Some((cx, ..)) => cx,
         None => tip_cx(&bar_layout(hwnd), h),
     };
-    fly::menu(cx, Some((icon, "", name, sub)), items, move |i| {
+    fly::menu(cx, Some((held_icons[0].handle(), "", name, sub)), items, move |i| {
+        let _keep_icons = &held_icons;
         match acts.get(i).copied() {
             Some(A::Win(w)) => {
                 here::bring_here(w);

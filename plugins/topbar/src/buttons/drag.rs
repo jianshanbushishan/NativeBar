@@ -189,7 +189,6 @@ mod group_tests {
         let app = |w: usize| ["a", "a", "b", "c"][w - 1];
         for w in 1..=4 {
             EXE_CACHE.with_borrow_mut(|c| c.insert(w, (0, format!(r"c:\{}.exe", app(w)))));
-            META.with_borrow_mut(|m| m.insert(w, (0, unsafe { now_ms() }, app(w).into(), null_mut())));
         }
         let bar = |wins: &[usize]| {
             let btns = super::super::build::build_buttons(wins.iter().map(|&w| w as HWND).collect());

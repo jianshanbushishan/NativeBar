@@ -157,8 +157,10 @@ pub(crate) unsafe fn min_rect(info: usize, bar: HWND) -> bool {
         return false;
     }
     let (w, l) = (got.hwnd, bar_layout(bar));
-    let exe = exe_of(w);
-    let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)).or_else(|| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe))));
+    let i = buttons::model::target(w).map(|target| target.index).or_else(|| {
+        let exe = exe_of(w);
+        BTNS.with_borrow(|b| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe)))
+    });
     let (x, bw) = match i {
         Some(i) => (l.btn_pos(i as i32), l.btn_width(i as i32)),
         None => ((l.x0 + l.apps.0) / 2, l.bw), // no button (yet): the middle of the bar

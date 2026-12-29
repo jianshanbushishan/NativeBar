@@ -8,7 +8,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
@@ -88,31 +88,53 @@ pub fn list_custom_presets() -> Vec<CustomPreset> {
         .unwrap_or_default()
 }
 
+/// A display list can skip malformed rows. Never use that lossy view as
+/// the source of a rewrite, even when a read fails or just one seal is bad.
+fn edit_presets<T>(path: &Path, edit: impl FnOnce(&mut Vec<CustomPreset>) -> T) -> io::Result<T> {
+    let text = style::read_or_missing(path)?;
+    let mut list = decode_custom_presets(&text);
+    let rows = text.lines().filter(|line| {
+        let s = line.trim_start_matches('\u{FEFF}').trim();
+        !s.is_empty() && !s.starts_with('#')
+    }).count();
+    if rows != list.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "custom-presets.txt"));
+    }
+    let before = list.clone();
+    let result = edit(&mut list);
+    if list != before {
+        style::write_atomic_bytes(path, encode_custom_presets(&list).as_bytes())?;
+    }
+    Ok(result)
+}
+
 pub fn save_custom_preset(name: &str, subtitle: &str, snapshot: ProfileSnapshot) -> io::Result<CustomPreset> {
-    let mut list = list_custom_presets();
-    let seq = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let item = CustomPreset {
-        id: format!("custom-{seq}"),
-        name: sanitize_field(name),
-        subtitle: sanitize_field(subtitle),
-        snapshot,
-    };
-    list.push(item.clone());
-    style::write_atomic_bytes(&custom_presets_path(), encode_custom_presets(&list).as_bytes())?;
-    Ok(item)
+    let name = sanitize_field(name);
+    if name.is_empty() { return Err(io::ErrorKind::InvalidInput.into()); }
+    let _guard = crate::shortcuts::lock_save().map_err(io::Error::other)?;
+    edit_presets(&custom_presets_path(), |list| {
+        let mut seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        while list.iter().any(|p| p.id == format!("custom-{seq}")) { seq += 1; }
+        let item = CustomPreset {
+            id: format!("custom-{seq}"),
+            name,
+            subtitle: sanitize_field(subtitle),
+            snapshot,
+        };
+        list.push(item.clone());
+        item
+    })
 }
 
 pub fn delete_custom_preset(id: &str) -> io::Result<bool> {
-    let mut list = list_custom_presets();
-    let before = list.len();
-    list.retain(|p| p.id != id);
-    if list.len() == before {
-        return Ok(false);
-    }
-    style::write_atomic_bytes(&custom_presets_path(), encode_custom_presets(&list).as_bytes())?;
-    Ok(true)
+    let _guard = crate::shortcuts::lock_save().map_err(io::Error::other)?;
+    edit_presets(&custom_presets_path(), |list| {
+        let before = list.len();
+        list.retain(|p| p.id != id);
+        list.len() != before
+    })
 }
 
 /// Built-in privacy-sensitive tray icon heuristics (messaging, VPN/proxy, password managers).
@@ -125,7 +147,7 @@ pub fn is_default_sensitive_tray_key(key: &str) -> bool {
     SENSITIVE.iter().any(|needle| k.contains(needle))
 }
 
-fn parse_tray_privacy(text: &str) -> HashMap<String, bool> {
+pub(crate) fn parse_tray_privacy(text: &str) -> HashMap<String, bool> {
     let mut map = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
@@ -146,7 +168,7 @@ fn parse_tray_privacy(text: &str) -> HashMap<String, bool> {
     map
 }
 
-fn format_tray_privacy(map: &HashMap<String, bool>) -> String {
+pub(crate) fn format_tray_privacy(map: &HashMap<String, bool>) -> String {
     let mut pairs: Vec<(&String, &bool)> = map.iter().collect();
     pairs.sort_by(|a, b| a.0.cmp(b.0));
     let mut out = String::new();
@@ -184,17 +206,8 @@ pub fn toggle_tray_key_sensitive(key: &str) -> io::Result<bool> {
     if nk.is_empty() {
         return Ok(false);
     }
-    let mut g = PRIVACY_CACHE.lock().unwrap();
-    let map = g.get_or_insert_with(load_privacy_from_disk);
-    let cur = map.get(&nk).copied().unwrap_or_else(|| is_default_sensitive_tray_key(&nk));
-    let next = !cur;
-    if next == is_default_sensitive_tray_key(&nk) {
-        map.remove(&nk);
-    } else {
-        map.insert(nk, next);
-    }
-    style::write_atomic_bytes(&tray_privacy_path(), format_tray_privacy(map).as_bytes())?;
-    Ok(next)
+    crate::profile::ConfigPatch::default().toggle_sensitive(&nk).commit()?;
+    Ok(is_tray_key_sensitive(&nk))
 }
 
 #[cfg(test)]
@@ -217,6 +230,20 @@ mod tests {
         assert_eq!(decoded[0].name, "My Setup");
         assert_eq!(decoded[0].subtitle, "Bottom · 88%");
         assert_eq!(decoded[0].snapshot, ProfileSnapshot::for_preset(WorkspacePreset::FloatingDock));
+    }
+
+    #[test]
+    fn editing_invalid_or_unreadable_presets_never_replaces_the_library() {
+        let dir = std::env::temp_dir().join(format!("wr-presets-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom-presets.txt");
+        for data in [&[0xff][..], b"custom-1\tBad\tTest\ttruncated"] {
+            std::fs::write(&path, data).unwrap();
+            assert!(edit_presets(&path, |_| panic!("invalid library")).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), data);
+        }
+        assert!(edit_presets(&dir, |_| panic!("unreadable library")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

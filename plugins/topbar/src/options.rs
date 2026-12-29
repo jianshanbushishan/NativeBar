@@ -31,7 +31,6 @@ pub(crate) fn set_locked(on: bool) {
 }
 
 pub(crate) fn reset_locked() {
-    let _ = std::fs::remove_file(appdata_file("topbar-lock.txt"));
     LOCK.store(0xFF, Relaxed);
 }
 
@@ -122,27 +121,8 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
-pub(crate) fn set_opt(o: Opt, v: u32) {
-    if matches!(o, Opt::StartGrid) {
-        crate::start_prefs::set_grid(v != 0);
-        return;
-    }
-    set_opt_memory(o, v);
-    // Layout tests exercise the numeric slots in memory, never the desktop user's files.
-    #[cfg(not(test))]
-    let _ = persist_opt(o, v);
-}
-
-pub(crate) fn persist_opt(o: Opt, v: u32) -> std::io::Result<()> {
-    let file = appdata_file(OPTS[o as usize].1);
-    if v != 0 {
-        return winrust_common::style::write_atomic_bytes(&file, v.to_string().as_bytes());
-    }
-    match std::fs::remove_file(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
+#[cfg(test)]
+pub(crate) fn set_opt(o: Opt, v: u32) { set_opt_memory(o, v); }
 
 pub(crate) fn set_opt_memory(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);

@@ -3,8 +3,8 @@
 
 use crate::{
     autodark::{self, AutoDarkConfig, AutoDarkMode, ScheduleKind},
-    shortcuts::{self, Shortcut},
-    style::{self, AutoHide, Side, Style},
+    shortcuts,
+    style::{self, AutoHide, Corners, Side, Style},
     t,
 };
 use std::{
@@ -16,7 +16,7 @@ use std::{
 
 pub mod bar_options;
 mod workspace;
-pub use workspace::{install_with_profile, prepare_trial, trial_option_path};
+pub use workspace::{Applied, ConfigPatch, InstallProfile, prepare_trial, trial_option_path};
 
 pub use crate::custom_presets::{
     CustomPreset, delete_custom_preset, is_default_sensitive_tray_key, is_tray_key_sensitive,
@@ -231,18 +231,13 @@ fn load_tray_rules_from_disk() -> HashMap<String, TrayRule> {
         return parse_tray_rules(&text);
     }
     // One-time transparent migration from legacy `%APPDATA%\topbar-hide-tray-icons.txt`
-    let mut migrated = HashMap::new();
-    if let Some(legacy) = legacy_hide_tray_path() {
-        if let Ok(text) = std::fs::read_to_string(legacy) {
-            for line in text.lines() {
-                let item = normalize_tray_key(line.split('#').next().unwrap_or(""));
-                if !item.is_empty() {
-                    migrated.insert(item, TrayRule::Hidden);
-                }
-            }
-        }
-    }
-    migrated
+    legacy_hide_tray_path().and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| legacy_tray_rules(&s)).unwrap_or_default()
+}
+
+fn legacy_tray_rules(text: &str) -> HashMap<String, TrayRule> {
+    text.lines().map(|line| normalize_tray_key(line.split('#').next().unwrap_or("")))
+        .filter(|key| !key.is_empty()).map(|key| (key, TrayRule::Hidden)).collect()
 }
 
 pub fn tray_rules() -> HashMap<String, TrayRule> {
@@ -297,24 +292,27 @@ fn apply_tray_rules_batch<'a>(
 pub fn set_tray_rules_batch<'a>(
     entries: impl IntoIterator<Item = (&'a str, Option<TrayRule>)>,
 ) -> io::Result<()> {
-    let mut map = tray_rules();
-    if !apply_tray_rules_batch(&mut map, entries) {
-        return Ok(());
-    }
-    let encoded = format_tray_rules(&map);
-    style::write_atomic_bytes(&tray_rules_path(), encoded.as_bytes())?;
-    *TRAY_CACHE.lock().unwrap() = Some(map);
-    Ok(())
+    let patch = entries.into_iter().fold(ConfigPatch::default(), |p, (k, r)| p.tray_rule(k, r));
+    patch.commit_tray()
 }
 
 pub fn set_tray_rule(key: &str, rule: Option<TrayRule>) -> io::Result<()> {
     set_tray_rules_batch([(key, rule)])
 }
 
+/// Missing numeric options mean default only within the exporting version's coverage.
+/// A legacy WR1 backup knows just five bar fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotScope { Wr1, LegacyWrp2, Full }
+
 /// Complete, integrity-sealed `.wrprofile` document (`WRP2`), superseding the legacy 5-byte `.wrbar`
 /// while retaining backward-compatible `WR1` import.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileSnapshot {
+    pub scope: SnapshotScope,
+    /// None means the exporter did not include this field. All MAX means clear.
+    pub colors: Option<[u32; 8]>,
+    pub corners: Option<Corners>,
     pub style: Style,
     pub opacity: u8,
     pub side: Side,
@@ -338,6 +336,9 @@ const PROFILE_SHARE_PREFIX: &str = "WINRUST-PROFILE-1:";
 impl Default for ProfileSnapshot {
     fn default() -> Self {
         Self {
+            scope: SnapshotScope::Full,
+            colors: Some([u32::MAX; 8]),
+            corners: Some(Corners::Style),
             style: Style::Win11Dark,
             opacity: 88,
             side: Side::Bottom,
@@ -375,6 +376,9 @@ impl ProfileSnapshot {
         opts.sort_by(|a, b| a.0.cmp(&b.0));
 
         Self {
+            scope: SnapshotScope::Full,
+            colors: Some(style::custom_colors().unwrap_or([u32::MAX; 8])),
+            corners: Some(style::corners()),
             style: style::bar_style(),
             opacity: style::bar_opacity(),
             side: style::side(),
@@ -466,6 +470,17 @@ impl ProfileSnapshot {
 
     fn encode_body(&self) -> String {
         let mut s = String::from("WRP2\n");
+        match self.scope {
+            SnapshotScope::Full => s.push_str("coverage=full\n"),
+            SnapshotScope::Wr1 => s.push_str("coverage=wr1\n"),
+            SnapshotScope::LegacyWrp2 => {}
+        }
+        if let Some(colors) = self.colors {
+            s.push_str(&format!("colors={}\n", style::colors_text(&colors, ";")));
+        }
+        if let Some(corners) = self.corners {
+            s.push_str(&format!("corners={}\n", corners.name()));
+        }
         s.push_str(&format!("style={}\n", self.style.name()));
         s.push_str(&format!("opacity={}\n", self.opacity.min(100)));
         s.push_str(&format!("side={}\n", self.side.name()));
@@ -481,6 +496,7 @@ impl ProfileSnapshot {
         s.push_str(&format!("autodark.schedule={}\n", self.autodark.schedule_kind.name()));
         s.push_str(&format!("autodark.light_mins={}\n", self.autodark.light_mins.min(1439)));
         s.push_str(&format!("autodark.dark_mins={}\n", self.autodark.dark_mins.min(1439)));
+        s.push_str(&format!("autodark.sun_lat_x10={}\n", self.autodark.sun_lat_x10.clamp(-600, 600)));
         s.push_str(&format!("autodark.day_style={}\n", self.autodark.day_style.name()));
         s.push_str(&format!("autodark.night_style={}\n", self.autodark.night_style.name()));
         s.push_str(&format!("autodark.day_opacity={}\n", self.autodark.day_opacity.min(100)));
@@ -527,11 +543,23 @@ impl ProfileSnapshot {
         if lines.next() != Some("WRP2") {
             return Err(bad());
         }
-        let mut snap = Self::default();
+        let mut snap = Self {
+            scope: SnapshotScope::LegacyWrp2,
+            colors: None,
+            corners: None,
+            ..Self::default()
+        };
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
             match k {
+                "coverage" => snap.scope = match v {
+                    "full" => SnapshotScope::Full,
+                    "wr1" => SnapshotScope::Wr1,
+                    _ => return Err(bad()),
+                },
+                "colors" => snap.colors = Some(style::parse_colors(v)),
+                "corners" => snap.corners = Some(style::CORNERS.into_iter().find(|c| c.name() == v).ok_or_else(bad)?),
                 "style" => snap.style = Style::parse(v),
                 "opacity" => snap.opacity = v.parse::<u8>().map_err(|_| bad())?.min(100),
                 "side" => snap.side = Side::parse(v),
@@ -551,6 +579,7 @@ impl ProfileSnapshot {
                 "autodark.schedule" => snap.autodark.schedule_kind = ScheduleKind::parse(v),
                 "autodark.light_mins" => snap.autodark.light_mins = v.parse::<u16>().unwrap_or(420).min(1439),
                 "autodark.dark_mins" => snap.autodark.dark_mins = v.parse::<u16>().unwrap_or(1140).min(1439),
+                "autodark.sun_lat_x10" => snap.autodark.sun_lat_x10 = v.parse::<i16>().map_err(|_| bad())?.clamp(-600, 600),
                 "autodark.day_style" => snap.autodark.day_style = Style::parse(v),
                 "autodark.night_style" => snap.autodark.night_style = Style::parse(v),
                 "autodark.day_opacity" => snap.autodark.day_opacity = v.parse::<u8>().unwrap_or(90).min(100),
@@ -592,49 +621,18 @@ impl ProfileSnapshot {
         Self::decode(text)
     }
 
-    /// Applies shared `winrust-common` settings (`style`, `autodark`, `tray_rules`, `shortcuts`).
-    /// Caller in `topbar` applies `self.bar_opts` to its local `Opt` table.
+    /// Compatibility entry points for callers that only own the shared settings.
+    /// Studio uses ConfigPatch directly so the numeric options join the same commit.
     pub fn apply_shared(&self) -> io::Result<()> {
-        self.apply_values(true, false)
+        ConfigPatch::shared(self, false).commit().map(|_| ())
     }
 
-    /// Undo uses a complete snapshot. Missing shortcuts were at their defaults.
     pub fn restore_shared(&self) -> io::Result<()> {
-        self.apply_values(true, true)
+        self.apply_shared()
     }
 
-    /// A curated preset is a partial configuration, not a request to clear the tray.
     pub fn apply_preset_style(&self) -> io::Result<()> {
-        self.apply_values(false, false)
-    }
-
-    fn apply_values(&self, include_personal: bool, restoring: bool) -> io::Result<()> {
-        if include_personal {
-            let mut edits = Vec::new();
-            if restoring { edits.extend(shortcuts::ALL.map(|a| (a, a.default()))); }
-            edits.extend(self.shortcuts.iter().filter_map(|(id, key)| {
-                let act = shortcuts::ALL.into_iter().find(|a| a.id() == id)?;
-                Shortcut::parse(key, act.global()).map(|sc| (act, sc))
-            }));
-            if !edits.is_empty() { shortcuts::set_batch(&edits).map_err(io::Error::other)?; }
-            let map: HashMap<String, TrayRule> = self.tray_rules.iter().cloned().collect();
-            style::write_atomic_bytes(&tray_rules_path(), format_tray_rules(&map).as_bytes())?;
-            *TRAY_CACHE.lock().unwrap() = Some(map);
-        }
-        style::try_set_bar_size(self.bar_size)?;
-        style::try_set_icon_size(self.icon_size)?;
-        style::try_set_bar_opacity(self.opacity)?;
-        style::try_set_side(self.side)?;
-        style::try_set_autohide_mode(self.autohide)?;
-        style::try_set_floating(self.floating)?;
-        style::try_set_align_left(self.align_left)?;
-        style::try_set_start_left(self.start_left)?;
-        style::try_set_tray_all(self.tray_all)?;
-        style::try_set_alttab_per_monitor(self.alttab_per_monitor)?;
-        style::try_set_style_quiet(self.style)?;
-        autodark::save_config_quiet(&self.autodark)?;
-        style::broadcast();
-        Ok(())
+        ConfigPatch::shared(self, true).commit().map(|_| ())
     }
 
     pub fn write_to_path(&self, path: &Path) -> io::Result<()> {
@@ -673,6 +671,9 @@ fn decode_legacy_wr1(trimmed: &str) -> io::Result<ProfileSnapshot> {
         return Err(bad());
     }
     Ok(ProfileSnapshot {
+        scope: SnapshotScope::Wr1,
+        colors: None,
+        corners: None,
         bar_size: size,
         icon_size: icon,
         opacity,
@@ -742,6 +743,12 @@ mod tests {
     fn wrp2_snapshot_and_share_code_round_trip_and_reject_tampering() {
         let mut snap = ProfileSnapshot::for_preset(WorkspacePreset::DevTopbar);
         snap.autodark.mode = AutoDarkMode::Schedule;
+        snap.autodark.sun_lat_x10 = -244;
+        snap.corners = Some(Corners::Square);
+        let mut colors = [u32::MAX; 8];
+        colors[0] = style::rgb(11, 22, 33);
+        colors[7] = style::rgb(255, 255, 255);
+        snap.colors = Some(colors);
         snap.autodark.sync_global_apps = true;
         snap.tray_rules = vec![
             ("clash-verge.exe".into(), TrayRule::Bar),

@@ -21,6 +21,7 @@ pub(crate) use catalog::{pf, program_file};
 pub use catalog::{
     ALL, Action, TOOLS, Table, Tool, conflict_for, defaults, format_table, parse_table,
 };
+pub(crate) use store::{SaveLock, lock_save, publish};
 pub use store::{
     allow_broadcast, cached, cached_table, current_mods, file, get, msg, reload, reset_all,
     reset_tool, set, set_batch, snapshot,

@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod operation;
+pub use operation::{Operation, recovery_pending, PENDING, DONE};
 mod stale;
 mod updates;
 

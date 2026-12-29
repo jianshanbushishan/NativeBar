@@ -64,34 +64,10 @@ pub(crate) unsafe fn repaint_tray(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32,
     if secondary {
         fill(dc, d, pal().bg, 0);
     } else if BitBlt(dc, x, y, size, size, bg_layer(wdc, cr), x, y, SRCCOPY) == 0 { return false; }
-    let dim = crate::dim::amount(hwnd);
-    let rows = || {
-        GdiFlush();
-        std::slice::from_raw_parts_mut(bits, cr.right as usize * cr.bottom as usize)
-            .chunks_exact_mut(cr.right as usize).skip(y as usize).take(size as usize)
-            .map(|row| &mut row[x as usize..d.right as usize])
-    };
-    let mut bg = Vec::new();
-    if alpha < 255 {
-        if bits.is_null() { return false; }
-        bg.extend(rows().flatten().map(|p| { *p &= 0x00ff_ffff; *p }));
-    }
-    if !icon.is_null() { icon_contrast::draw_tray(dc, x, y, icon, size); }
-    if alpha < 255 {
-        rows().flatten().zip(bg).for_each(|(p, b)| *p = composite_pixel(b, *p, alpha));
-    }
-    if dim != 0 && !bits.is_null() {
-        for row in rows() { crate::dim::darken_pixels(row, dim); }
-    }
-    if alpha == 255 { return BitBlt(wdc, x, y, size, size, dc, x, y, SRCCOPY) != 0; }
-    let size = SIZE { cx: cr.right, cy: cr.bottom };
-    let from = POINT { x: 0, y: 0 };
-    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, BlendFlags: 0 };
-    let info = UPDATELAYEREDWINDOWINFO {
-        cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32, psize: &size, hdcSrc: dc, pptSrc: &from,
-        pblend: &blend, dwFlags: ULW_ALPHA, prcDirty: &d, ..zeroed()
-    };
-    UpdateLayeredWindowIndirect(hwnd, &info) != 0
+    super::surface::paint_damage(hwnd, wdc, dc, bits, cr, d, alpha, || {
+        if !icon.is_null() { icon_contrast::draw_tray(dc, x, y, icon, size); }
+        true
+    })
 }
 
 #[cfg(test)]
@@ -108,7 +84,7 @@ fn only_exact_visible_frames_reuse_the_back_buffer() {
     assert_eq!(damaged_icon(&slots, r, cr), None);
 }
 
-fn frame_key(cr: RECT, alpha: u8) -> u64 {
+pub(super) fn frame_key(cr: RECT, alpha: u8) -> u64 {
     let p = pal();
     let s = style();
     super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), s.name(), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha))

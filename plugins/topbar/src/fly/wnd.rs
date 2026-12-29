@@ -184,9 +184,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
-        WM_APP_ICON => {
-            if !ICON_WAIT.replace(true) {
-                SetTimer(hw, ICON_TIMER, 60, None);
+        icon_service::READY => {
+            if !ICON_WAIT.replace(true) && SetTimer(hw, ICON_TIMER, 60, None) == 0 {
+                ICON_WAIT.set(false);
+                if drain_ready_icons() { InvalidateRect(hw, null(), 0); }
             }
         }
         WM_TIMER if wp == START_PREVIEW_TIMER => {

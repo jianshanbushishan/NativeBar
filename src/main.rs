@@ -51,7 +51,7 @@ struct Plugin {
     desc: Tr,
     warn: Tr,
     installed: fn() -> bool,
-    actions: Option<(fn() -> Result<(), String>, fn() -> Result<(), String>)>,
+    actions: Option<(fn(InstallPlan, InstalledPair) -> Result<(), String>, fn() -> Result<(), String>)>,
     bulk: bool,
 }
 
