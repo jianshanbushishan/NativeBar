@@ -49,11 +49,10 @@ pub(super) fn draw_nav(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
             state.bind(3001, StudioAction::SetAlignLeft(true));
             draw_segmented_row(ctx, 3000, inner.next(row_h), t!("Выравнивание", "Alignment", zh: "应用图标对齐"), "", &[t!("По центру", "Centered", zh: "居中"), t!("Слева", "Left", zh: "靠左")], usize::from(align_l));
 
-            let logo_idx = crate::paint::StartLogoStyle::from_opt(crate::opt(Opt::StartLogo)) as usize;
-            for i in 0..3u32 {
-                state.bind(3020 + i, StudioAction::SetOpt(Opt::StartLogo, i));
-            }
-            draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标风格"), "", &[t!("Тема", "Theme", zh: "随主题"), "Win10", "Win11"], logo_idx.min(2));
+            let logo_idx = usize::from(crate::paint::resolve_start_logo(crate::opt(Opt::StartLogo)) == crate::paint::ResolvedStartLogo::Win10);
+            state.bind(3020, StudioAction::SetOpt(Opt::StartLogo, 0));
+            state.bind(3021, StudioAction::SetOpt(Opt::StartLogo, 1));
+            draw_segmented_row(ctx, 3020, inner.next(row_h), t!("Логотип Пуска", "Start Logo", zh: "开始徽标风格"), "", &["Win11", "Win10"], logo_idx);
 
             let sl = st::start_left();
             let tv = crate::opt(Opt::NoTaskView) == 0;
@@ -224,9 +223,15 @@ pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut
     let cf = clock_format::current();
     let now = unsafe { crate::display_now() };
     let show_lunar = crate::opt(Opt::ShowLunar) != 0;
+    let show_sec = clock_format::seconds();
+    let base_time = if show_sec {
+        format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+    } else {
+        format!("{:02}:{:02}", now.wHour, now.wMinute)
+    };
     let (live_t, live_d) = clock_format::render_with_lunar(
         &now,
-        (format!("{:02}:{:02}", now.wHour, now.wMinute), format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)),
+        (base_time, format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)),
         show_lunar,
     );
     let preview_badge = if live_d.is_empty() { live_t } else { format!("{live_t} {live_d}") };
@@ -254,25 +259,20 @@ pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut
             draw_segmented_row(ctx, 3420, inner.next(row_h), t!("Дата", "Date", zh: "日期格式"), "", &[t!("Сист.", "Sys", zh: "系统"), "Y-M-D", "D/M/Y", "ROC", "M/D/Y"], cf.date.min(4) as usize);
 
             let show_clk = crate::opt(Opt::NoClock) == 0;
-            let cal_clk = crate::opt(Opt::CalClock) != 0;
             let cal_no_notif = crate::opt(Opt::CalNoNotifs) != 0;
 
-            let pairs: [[(u32, &str, &str, bool, StudioAction); 2]; 4] = [
+            let pairs: [[(u32, &str, &str, bool, StudioAction); 2]; 3] = [
                 [
                     (3400, t!("Показывать часы", "Show Clock", zh: "在任务栏显示时钟"), "", show_clk, StudioAction::ToggleOpt(Opt::NoClock)),
                     (3437, t!("Лунный календарь", "Lunar & Solar Terms", zh: "显示农历与 24 节气"), t!("Оффлайн", "Offline", zh: "离线推算"), show_lunar, StudioAction::ToggleOpt(Opt::ShowLunar)),
                 ],
                 [
-                    (3430, t!("Секунды", "Seconds", zh: "显示秒数"), "", cf.seconds, StudioAction::ToggleClockSeconds),
+                    (3430, t!("Секунды", "Seconds", zh: "显示秒数"), "", show_sec, StudioAction::ToggleClockSeconds),
                     (3431, t!("День недели", "Weekday", zh: "显示星期"), "", cf.weekday, StudioAction::ToggleClockWeekday),
                 ],
                 [
                     (3432, t!("Сначала дата", "Date First", zh: "日期排在时间之前"), "", cf.date_first, StudioAction::ToggleClockDateFirst),
                     (3433, t!("В одну строку", "Single Line", zh: "日期与时间单行显示"), "", cf.inline, StudioAction::ToggleClockInline),
-                ],
-                [
-                    (3434, t!("Часы в календаре", "Big Clock in Calendar", zh: "日历显示大时钟"), "", cal_clk, StudioAction::ToggleOpt(Opt::CalClock)),
-                    (3435, t!("Скрыть уведомления", "Hide Notifications", zh: "隐藏日历通知"), "", cal_no_notif, StudioAction::ToggleOpt(Opt::CalNoNotifs)),
                 ],
             ];
             for pair in pairs {
@@ -283,6 +283,9 @@ pub(super) fn draw_clock(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut
                     draw_switch_tile(ctx, id, cells[j], lbl, sub, on, tv, !state.locked);
                 }
             }
+            let cn_t = state.switch_val(3435, cal_no_notif);
+            state.bind(3435, StudioAction::ToggleOpt(Opt::CalNoNotifs));
+            draw_switch_tile(ctx, 3435, inner.next(tile_h), t!("Скрыть уведомления", "Hide Notifications", zh: "隐藏日历通知"), "", cal_no_notif, cn_t, !state.locked);
         },
     );
     state.note_anchor(StudioAnchor::ClockFormat, card.top);

@@ -73,7 +73,7 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
     if op == 0 && h.is_null() {
         return (false, false); // NIM_ADD without a callback window: a click would post to topbar's own message queue
     }
-    let (mut changed, mut said) = (false, None);
+    let (mut changed, mut tip_changed, mut said) = (false, None, None);
     let ok = TAPPS.with_borrow_mut(|t| {
         // A GUID icon is identified by its GUID alone: H.NotifyIcon (Wave Link) sends modify, set version and delete
         // with hWnd = 0 and uID = 0. Without a GUID, window and id identify the icon.
@@ -87,7 +87,7 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
         }
         match (op, pos) {
             (2, Some(i)) => {
-                DestroyIcon(t.remove(i).icon);
+                icon_contrast::destroy_tray_icon(t.remove(i).icon);
                 changed = true;
                 true
             }
@@ -147,13 +147,13 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     let ic = if raw.is_null() { null_mut() } else { CopyIcon(raw) };
                     match tray_icon::icon_frame(!x.icon.is_null(), raw.is_null(), !ic.is_null()) {
                         tray_icon::IconFrame::Clear => {
-                            DestroyIcon(x.icon);
+                            icon_contrast::destroy_tray_icon(x.icon);
                             x.icon = null_mut();
                             changed = true;
                         }
                         tray_icon::IconFrame::Show => {
                             if !x.icon.is_null() {
-                                DestroyIcon(x.icon);
+                                icon_contrast::destroy_tray_icon(x.icon);
                             }
                             x.icon = ic;
                             changed = true;
@@ -162,12 +162,13 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     }
                 }
                 if op == 0 || flags & (4 | 0x80) != 0 {
+                    if x.standard_tip != (flags & 0x80 != 0) { tip_changed = Some(i); }
                     x.standard_tip = flags & 0x80 != 0; // NIF_SHOWTIP survives icon-only updates
                 }
                 if let Some(tip) = tip {
                     if x.tip != tip {
                         x.tip = tip;
-                        changed = true;
+                        tip_changed = Some(i);
                     }
                 }
                 if flags & 0x10 != 0 {
@@ -193,6 +194,6 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
             }
         });
     }
-    if changed || op == 4 { hover::refresh(); }
+    if changed || tip_changed.is_some() || op == 4 { hover::refresh(tip_changed); }
     (ok, changed)
 }

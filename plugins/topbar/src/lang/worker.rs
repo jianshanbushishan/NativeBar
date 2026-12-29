@@ -105,10 +105,13 @@ pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
 }
 
 /// Adjusts `LANG_TIMER` between fast (80 ms) and idle (500 ms) cadences without re-arming when unchanged.
-pub(crate) unsafe fn sync_poll_rate(bar: HWND) {
-    let target = lang_target();
-    let layout = GetKeyboardLayout(input_thread(target));
-    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
+pub(crate) unsafe fn poll_language(bar: HWND) {
+    let chinese = opt(Opt::NoLang) == 0 && request_label();
+    sync_poll_rate(bar, chinese);
+}
+
+unsafe fn sync_poll_rate(bar: HWND, chinese: bool) {
+    let ms = poll_ms(chinese, drop_target::drag_active());
     if LANG_POLL.replace(ms) != ms {
         SetTimer(bar, LANG_TIMER, ms, None);
     }
@@ -154,19 +157,26 @@ pub(crate) unsafe fn stop() {
 }
 
 pub(crate) unsafe fn refresh_lang() {
+    request_label();
+}
+
+/// The timer can choose its cadence from this same foreground/layout sample.
+unsafe fn request_label() -> bool {
     follow_in_picker(); // before the skip below: Win+Space in the open menu leaves the app's own layout as it was
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
     // Non-IME layouts cannot change their indicator without target or HKL changing; skip idle worker wakeups.
-    if layout as usize & 0x3ff != LANG_CHINESE as usize && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
-        return;
+    let chinese = is_chinese(layout);
+    if !chinese && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
+        return false;
     }
     if LANG_BUSY.swap(true, Relaxed) {
-        return;
+        return chinese;
     }
     if LANG_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|tx| tx.send(target as isize).is_err()) {
         LANG_BUSY.store(false, Relaxed);
     }
+    chinese
 }
 
 pub(crate) unsafe fn lang_ready(bar: HWND) {
@@ -177,10 +187,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
     };
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
-    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
-    if LANG_POLL.replace(ms) != ms {
-        SetTimer(bar, LANG_TIMER, ms, None);
-    }
+    sync_poll_rate(bar, opt(Opt::NoLang) == 0 && is_chinese(layout));
     let source = (result.0, result.1);
     if source != (target as isize, layout as isize) {
         refresh_lang();

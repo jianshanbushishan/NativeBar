@@ -249,32 +249,60 @@ pub fn reload_tray_rules() {
 }
 
 pub fn tray_rule_for(key: &str) -> Option<TrayRule> {
-    let nk = normalize_tray_key(key);
-    if nk.is_empty() {
-        return None;
-    }
+    let key = key.trim();
+    if key.is_empty() { return None; }
     let mut g = TRAY_CACHE.lock().unwrap();
-    g.get_or_insert_with(load_tray_rules_from_disk).get(&nk).copied()
+    let rules = g.get_or_insert_with(load_tray_rules_from_disk);
+    if rules.is_empty() { return None; }
+    // Most lookups are already normalized exe names or lowercase GUID hex.
+    if key.is_ascii() && !key.bytes().any(|b| b.is_ascii_uppercase()) {
+        rules.get(key).copied()
+    } else {
+        rules.get(&key.to_lowercase()).copied()
+    }
 }
 
-pub fn set_tray_rule(key: &str, rule: Option<TrayRule>) -> io::Result<()> {
-    let nk = normalize_tray_key(key);
-    if nk.is_empty() {
-        return Ok(());
+fn apply_tray_rules_batch<'a>(
+    map: &mut HashMap<String, TrayRule>,
+    entries: impl IntoIterator<Item = (&'a str, Option<TrayRule>)>,
+) -> bool {
+    let mut changed = false;
+    for (key, rule) in entries {
+        let nk = normalize_tray_key(key);
+        if nk.is_empty() {
+            continue;
+        }
+        match rule {
+            Some(r) => {
+                if map.insert(nk, r) != Some(r) {
+                    changed = true;
+                }
+            }
+            None => {
+                if map.remove(&nk).is_some() {
+                    changed = true;
+                }
+            }
+        }
     }
+    changed
+}
+
+pub fn set_tray_rules_batch<'a>(
+    entries: impl IntoIterator<Item = (&'a str, Option<TrayRule>)>,
+) -> io::Result<()> {
     let mut map = tray_rules();
-    match rule {
-        Some(r) => {
-            map.insert(nk, r);
-        }
-        None => {
-            map.remove(&nk);
-        }
+    if !apply_tray_rules_batch(&mut map, entries) {
+        return Ok(());
     }
     let encoded = format_tray_rules(&map);
     style::write_atomic_bytes(&tray_rules_path(), encoded.as_bytes())?;
     *TRAY_CACHE.lock().unwrap() = Some(map);
     Ok(())
+}
+
+pub fn set_tray_rule(key: &str, rule: Option<TrayRule>) -> io::Result<()> {
+    set_tray_rules_batch([(key, rule)])
 }
 
 /// Complete, integrity-sealed `.wrprofile` document (`WRP2`), superseding the legacy 5-byte `.wrbar`
@@ -571,8 +599,8 @@ impl ProfileSnapshot {
         style::set_start_left(self.start_left);
         style::set_tray_all(self.tray_all);
         style::set_alttab_per_monitor(self.alttab_per_monitor);
-        let _ = style::try_set_style(self.style);
-        let _ = autodark::save_config(&self.autodark);
+        let _ = style::try_set_style_quiet(self.style);
+        let _ = autodark::save_config_quiet(&self.autodark);
 
         let map: HashMap<String, TrayRule> = self.tray_rules.iter().cloned().collect();
         let _ = style::write_atomic_bytes(&tray_rules_path(), format_tray_rules(&map).as_bytes());
@@ -738,5 +766,24 @@ mod tests {
         assert_eq!(parsed.get("chat.exe"), Some(&TrayRule::Hidden));
         let formatted = format_tray_rules(&parsed);
         assert_eq!(parse_tray_rules(&formatted), parsed);
+    }
+
+    #[test]
+    fn tray_rules_batch_updates_and_skips_noops() {
+        let mut map = HashMap::new();
+        assert!(apply_tray_rules_batch(&mut map, [
+            ("Steam.exe", Some(TrayRule::Bar)),
+            ("   ", Some(TrayRule::Hidden)),
+            ("clash.exe", Some(TrayRule::Overflow)),
+        ]));
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("steam.exe"), Some(&TrayRule::Bar));
+        assert!(!apply_tray_rules_batch(&mut map, [("steam.exe", Some(TrayRule::Bar))]));
+        assert!(apply_tray_rules_batch(&mut map, [
+            ("steam.exe", Some(TrayRule::Overflow)),
+            ("clash.exe", None),
+        ]));
+        assert_eq!(map.get("steam.exe"), Some(&TrayRule::Overflow));
+        assert!(!map.contains_key("clash.exe"));
     }
 }

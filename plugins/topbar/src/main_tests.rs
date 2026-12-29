@@ -11,7 +11,7 @@ mod floating_bar_tests {
         assert!(super::floats(Style::Dock, Side::Bottom, false, false, false));
         assert!(!super::floats(Style::Win11Dark, Side::Bottom, false, false, false));
         assert!(!super::floats(Style::Dock, Side::Top, true, true, false));
-        assert!(!super::floats(Style::Normal, Side::Bottom, false, true, false));
+        assert!(super::floats(Style::Normal, Side::Bottom, false, true, false));
         assert!(!super::floats(Style::Normal, Side::Bottom, true, false, false));
         assert!(super::floats(Style::Normal, Side::Bottom, true, true, false));
         assert!(super::floats(Style::Win11Light, Side::Bottom, true, true, false));

@@ -342,7 +342,7 @@ fn secondary_clock_fits_both_lines_at_each_scale() {
 
 #[test]
 fn the_clock_is_measured_again_only_when_its_key_changes() {
-    use super::clock_width::{Cache, Key};
+    use crate::clock_width::{Cache, Key};
     let face = |s: &str| {
         let mut f = [0u16; 32];
         s.encode_utf16().zip(f.iter_mut()).for_each(|(c, d)| *d = c);
@@ -367,6 +367,7 @@ fn the_clock_is_measured_again_only_when_its_key_changes() {
     assert_eq!(width(&mut cache, key(1.75, 23, "Segoe UI", "9:05")), 63);
     assert_eq!(width(&mut cache, key(1.75, 23, "Segoe UI", "10:00")), 73);
     assert_eq!(width(&mut cache, key(1.75, 23, "Segoe UI", "10:00")), 73);
+    assert_eq!(width(&mut cache, key(1.5, 20, "Segoe UI Variable", "9:05")), 60);
     assert_eq!(measured.get(), 5);
 }
 

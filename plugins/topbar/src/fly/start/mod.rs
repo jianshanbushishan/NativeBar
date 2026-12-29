@@ -21,6 +21,7 @@ pub(super) struct AppEntry {
 /// Pinyin search keys of a name with Han characters: (full pinyin, initials) per reading of every polyphonic character.
 /// Empty when the name has no Han characters at all, so other names keep matching by their own letters only.
 fn pinyin_keys(name: &str) -> Vec<(String, String)> {
+    if name.is_ascii() { return Vec::new(); }
     use pinyin::ToPinyinMulti;
     const MAX: usize = 32; // readings multiply: a sane ceiling for names with many polyphonic characters
     let mut han = false;

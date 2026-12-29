@@ -346,17 +346,51 @@ pub fn reload() {
     g.loaded = true;
 }
 
-pub fn save_config(cfg: &AutoDarkConfig) -> io::Result<()> {
+pub fn save_config_quiet(cfg: &AutoDarkConfig) -> io::Result<()> {
     style::write_file("autodark.txt", &cfg.encode())?;
     refresh_system_theme();
-    {
-        let mut g = STATE.lock().unwrap();
-        g.cfg = cfg.clone();
-        g.loaded = true;
-        g.manual = ManualOverride::None;
-    }
+    let mut g = STATE.lock().unwrap();
+    g.cfg = cfg.clone();
+    g.loaded = true;
+    g.manual = ManualOverride::None;
+    Ok(())
+}
+
+pub fn save_config(cfg: &AutoDarkConfig) -> io::Result<()> {
+    save_config_quiet(cfg)?;
     style::broadcast();
     Ok(())
+}
+
+impl RuntimeState {
+    fn apply_preview_opacity(&mut self, pct: u8, natural: bool) {
+        let clamped = pct.min(100);
+        let (is_day, next_manual) = self.manual.resolve(natural);
+        self.manual = next_manual;
+        if is_day {
+            self.cfg.day_opacity = clamped;
+        } else {
+            self.cfg.night_opacity = clamped;
+        }
+    }
+}
+
+/// Updates only the active day/night slot opacity in memory for smooth slider dragging (no disk I/O or broadcast).
+pub fn preview_active_opacity(pct: u8) {
+    let mut g = STATE.lock().unwrap();
+    if !g.loaded {
+        g.cfg = load_from_disk();
+        g.loaded = true;
+    }
+    let natural = match g.cfg.mode {
+        AutoDarkMode::Fixed => return,
+        AutoDarkMode::FollowSystem => windows_apps_use_light(),
+        AutoDarkMode::Schedule => {
+            let (mins, doy) = local_clock_now();
+            g.cfg.is_scheduled_daytime(mins, doy)
+        }
+    };
+    g.apply_preview_opacity(pct, natural);
 }
 
 pub fn manual_override_active() -> bool {
@@ -505,5 +539,26 @@ mod tests {
         assert!(summer_rise < winter_rise, "summer sunrise {summer_rise} vs winter {winter_rise}");
         assert!(summer_set > winter_set, "summer sunset {summer_set} vs winter {winter_set}");
         assert_eq!(parse_hhmm(&format_hhmm(summer_rise)), Some(summer_rise));
+    }
+
+    #[test]
+    fn preview_active_opacity_updates_only_active_slot_in_memory() {
+        let mut rt = RuntimeState {
+            cfg: AutoDarkConfig {
+                mode: AutoDarkMode::Schedule,
+                day_opacity: 90,
+                night_opacity: 80,
+                ..AutoDarkConfig::default()
+            },
+            loaded: true,
+            manual: ManualOverride::Force { want_light: false, natural_at_set: false },
+        };
+        rt.apply_preview_opacity(65, false);
+        assert_eq!(rt.cfg.night_opacity, 65);
+        assert_eq!(rt.cfg.day_opacity, 90);
+        rt.manual = ManualOverride::Force { want_light: true, natural_at_set: false };
+        rt.apply_preview_opacity(120, false);
+        assert_eq!(rt.cfg.day_opacity, 100);
+        assert_eq!(rt.cfg.night_opacity, 65);
     }
 }

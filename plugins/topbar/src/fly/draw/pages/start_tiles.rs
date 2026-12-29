@@ -2,22 +2,6 @@
 
 use super::*;
 
-pub(in crate::fly::draw) unsafe fn cached_icon(wpath: &[u16], px: i32) -> HICON {
-    let load_px = px.max(sc(48));
-    ICONS.with_borrow_mut(|m| {
-        if let Some(&ic) = m.get(wpath) {
-            if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(wpath.to_vec())) {
-                enqueue_icon(wpath.to_vec(), load_px);
-            }
-            ic
-        } else {
-            m.insert(wpath.to_vec(), null_mut());
-            enqueue_icon(wpath.to_vec(), load_px);
-            null_mut()
-        }
-    })
-}
-
 pub(super) fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
     let lerp = |u: i32, v: i32| u + ((v - u) as f32 * t).round() as i32;
     RECT { left: lerp(a.left, b.left), top: lerp(a.top, b.top), right: lerp(a.right, b.right), bottom: lerp(a.bottom, b.bottom) }

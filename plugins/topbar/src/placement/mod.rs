@@ -37,25 +37,25 @@ pub(super) unsafe fn place(hwnd: HWND) {
         let left = i18n::style::side() == i18n::style::Side::Left;
         ab.uEdge = if left { ABE_LEFT } else { ABE_RIGHT };
         ab.rc = if left { RECT { left: mx, top: my, right: mx + strip, bottom: my + cy } } else { RECT { left: mx + cx - strip, top: my, right: mx + cx, bottom: my + cy } };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+        tray::appbar::send_explorer_appbar(ABM_QUERYPOS, &mut ab);
         if left { ab.rc.left = mx + sane_edge(ab.rc.left - mx, cx) } else { ab.rc.right = mx + cx - sane_edge(mx + cx - ab.rc.right, cx) }
         if left { ab.rc.right = ab.rc.left + strip } else { ab.rc.left = ab.rc.right - strip }
     } else if at_top() {
         ab.uEdge = ABE_TOP;
         ab.rc = RECT { left: mx, top: my, right: mx + cx, bottom: my + strip };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+        tray::appbar::send_explorer_appbar(ABM_QUERYPOS, &mut ab);
         ab.rc.top = my + sane_edge(ab.rc.top - my, cy);
         ab.rc.bottom = ab.rc.top + strip;
     } else {
         ab.uEdge = ABE_BOTTOM;
         ab.rc = RECT { left: mx, top: my + cy - strip, right: mx + cx, bottom: my + cy };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+        tray::appbar::send_explorer_appbar(ABM_QUERYPOS, &mut ab);
         ab.rc.bottom = my + cy - sane_edge(my + cy - ab.rc.bottom, cy);
         ab.rc.top = ab.rc.bottom - strip;
     }
     let ab_key = (ab.uEdge, ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom);
-    if LAST_APPBAR.replace(ab_key) != ab_key {
-        SHAppBarMessage(ABM_SETPOS, &mut ab);
+    if LAST_APPBAR.get() != ab_key && tray::appbar::send_explorer_appbar(ABM_SETPOS, &mut ab) != 0 {
+        LAST_APPBAR.set(ab_key);
     }
     // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
     // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
@@ -132,6 +132,7 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
     desk_icons::apply(want);
     let refit_all = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 2500;
     if changed || refit_all {
+        fit::reset_fit_attempt();
         let wf = WorkFit { mon, screen: mi.rcMonitor, old: cur, want, refit_all };
         EnumWindows(Some(fit_maximized), &wf as *const WorkFit as isize);
     }
@@ -141,11 +142,15 @@ fn cached_work((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<RECT>
     (left < right && top < bottom).then_some(RECT { left, top, right, bottom })
 }
 
-/// Restores the main bar's work area after Explorer overwrites it. If the bar's monitor changed, re-places the bar;
-/// otherwise only re-asserts SPI_SETWORKAREA without re-sending ABM_SETPOS to Explorer (which can make Explorer
-/// carve out its hidden taskbar edge again).
+fn should_re_place_on_drift(bar_screen: [i32; 4], current_mon: [i32; 4], last_appbar_edge: u32, explorer_up: bool) -> bool {
+    bar_screen != current_mon || (explorer_up && last_appbar_edge == u32::MAX)
+}
+
+/// Restores the main bar's work area after Explorer overwrites it. If the bar's monitor changed (or Explorer is up
+/// and our initial `ABM_SETPOS` never succeeded), re-places the bar; otherwise only re-asserts `SPI_SETWORKAREA`
+/// without re-sending `ABM_SETPOS` to Explorer (which can make Explorer carve out its hidden taskbar edge again).
 pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
-    if BAR_SCREEN.get() != barmon::rect() {
+    if should_re_place_on_drift(BAR_SCREEN.get(), barmon::rect(), LAST_APPBAR.get().0, EXPLORER_UP.load(Relaxed)) {
         place(hwnd);
         return;
     }
@@ -253,4 +258,15 @@ fn drift_gate_recovers_after_burst_and_backs_off_on_sustained_fight() {
     assert!(step(&mut g, 43_700));
     assert!(!step(&mut g, 103_699));
     assert!(step(&mut g, 103_700));
+}
+
+#[cfg(test)]
+#[test]
+fn drift_re_places_when_monitor_changed_or_appbar_not_registered() {
+    let m1 = [0, 0, 3840, 2160];
+    let m2 = [3840, 0, 5760, 1080];
+    assert!(!should_re_place_on_drift(m1, m1, ABE_BOTTOM, true));
+    assert!(!should_re_place_on_drift(m1, m1, u32::MAX, false));
+    assert!(should_re_place_on_drift(m1, m2, ABE_BOTTOM, true));
+    assert!(should_re_place_on_drift(m1, m1, u32::MAX, true));
 }

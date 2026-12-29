@@ -3,74 +3,20 @@
 //!
 //! A pill keeps the room it was given so changing digits ("CPU 9%" vs "CPU 100%") never shifts icons sideways (#466).
 use super::*;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 
 mod net;
+mod sampling;
+use sampling::gpu_load;
 use net::{NetUnit, Rates, format_rate, net_octets, rates};
 
-static OWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OWN: LazyLock<Mutex<Arc<[String]>>> = LazyLock::new(|| Mutex::new(Arc::default()));
 static TIMES: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
 /// Percent busy between two (idle, total) readings.
 fn busy(was: (u64, u64), now: (u64, u64)) -> u64 {
     let (idle, total) = (now.0.saturating_sub(was.0), now.1.saturating_sub(was.1));
     if total == 0 { 0 } else { (total.saturating_sub(idle) * 100 + total / 2) / total }
-}
-
-/// Busy percent of the graphics card as Task Manager counts it: processes of one engine add up, busiest engine wins.
-fn gpu_sample() -> u32 {
-    use windows_sys::Win32::System::Performance::*;
-    static QUERY: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
-    let &Some((query, counter)) = QUERY.get_or_init(|| unsafe {
-        let (mut q, mut c) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let path = wide(r"\GPU Engine(*)\Utilization Percentage");
-        (PdhOpenQueryW(null(), 0, &mut q) == 0 && PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) == 0).then_some((q as usize, c as usize))
-    }) else { return 0 };
-    unsafe {
-        if PdhCollectQueryData(query as _) != 0 {
-            return 0;
-        }
-        let (mut size, mut count) = (0u32, 0u32);
-        if PdhGetFormattedCounterArrayW(counter as _, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) != PDH_MORE_DATA || size == 0 {
-            return 0;
-        }
-        let mut buf = vec![0u64; size as usize / 8 + 8];
-        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-        if PdhGetFormattedCounterArrayW(counter as _, PDH_FMT_DOUBLE, &mut size, &mut count, items) != 0 {
-            return 0;
-        }
-        busiest_engine((0..count as usize).filter_map(|i| {
-            let it = &*items.add(i);
-            if it.szName.is_null() || it.FmtValue.CStatus != 0 {
-                return None;
-            }
-            let n = (0..).take_while(|&n| *it.szName.add(n) != 0).count();
-            Some((String::from_utf16_lossy(std::slice::from_raw_parts(it.szName, n)), it.FmtValue.Anonymous.doubleValue))
-        }))
-    }
-}
-
-fn gpu_load() -> u32 {
-    static LAST: Mutex<Option<u32>> = Mutex::new(None);
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    cached_sample(&LAST, &BUSY, gpu_sample)
-}
-
-fn cached_sample(last: &'static Mutex<Option<u32>>, busy: &'static std::sync::atomic::AtomicBool, sample: impl Fn() -> u32 + Send + 'static) -> u32 {
-    crate::shared::spawn_one(busy, move || {
-        let v = sample();
-        *last.lock().unwrap() = Some(v);
-    });
-    last.lock().unwrap().unwrap_or(0)
-}
-
-fn busiest_engine(items: impl Iterator<Item = (String, f64)>) -> u32 {
-    let mut sum = std::collections::HashMap::new();
-    for (name, v) in items {
-        let engine = name.find("luid_").map_or(name.as_str(), |i| &name[i..]).to_string();
-        *sum.entry(engine).or_insert(0.0) += v;
-    }
-    sum.into_values().fold(0.0, f64::max).clamp(0.0, 100.0).round() as u32
 }
 
 fn net_text(mode: u32) -> String {
@@ -130,6 +76,10 @@ fn mem_load() -> u32 {
     m.dwMemoryLoad
 }
 
+pub(crate) fn enabled() -> bool {
+    [Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget].into_iter().any(|o| opt(o) != 0)
+}
+
 fn own() -> (Vec<String>, bool) {
     let mut changed = false;
     let mut v = Vec::new();
@@ -161,7 +111,7 @@ fn own() -> (Vec<String>, bool) {
     let net_mode = crate::opt(Opt::NetWidget);
     static LAST_NET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if LAST_NET.swap(net_mode, std::sync::atomic::Ordering::Relaxed) != net_mode {
-        SLOTS.lock().unwrap().clear();
+        SLOTS.lock().unwrap().0.clear();
     }
     if net_mode != 0 {
         v.push(net_text(net_mode));
@@ -169,15 +119,17 @@ fn own() -> (Vec<String>, bool) {
     (v, changed)
 }
 
-fn texts() -> Vec<String> {
+fn texts() -> Arc<[String]> {
     OWN.lock().unwrap().clone()
 }
 
 /// Once a second: true when a widget's text changed.
 pub(crate) fn poll() -> bool {
     let (new, meter_changed) = own();
-    let changed = std::mem::replace(&mut *OWN.lock().unwrap(), new.clone()) != new;
-    changed | meter_changed
+    let mut current = OWN.lock().unwrap();
+    if **current == new { return meter_changed; }
+    *current = new.into();
+    true
 }
 
 /// The widest a built-in pill can get so percentage changes never wobble the bar.
@@ -207,32 +159,59 @@ fn sample(s: &str) -> &str {
 const PAD: i32 = 10;
 const GAP: i32 = 4;
 
-type Latched = std::collections::BTreeMap<i32, Vec<i32>>;
-static SLOTS: Mutex<Latched> = Mutex::new(Latched::new());
+/// At most four active font/scale combinations, matching the bar's font cache.
+/// Readings change every second but their widest samples normally stay identical.
+#[derive(Default)]
+struct SlotCache(Vec<SlotMetrics>);
 
-fn latched(all: &mut Latched, cell: i32, n: usize) -> &mut Vec<i32> {
-    let widths = all.entry(cell).or_default();
-    if widths.len() != n {
-        *widths = vec![0; n];
-    }
-    widths
+struct SlotMetrics {
+    scale: u32,
+    font: clock_width::FontId,
+    samples: Vec<String>,
+    widths: Arc<[i32]>,
 }
 
-fn slots(dc: HDC, f: HFONT, t: &[String]) -> Vec<i32> {
-    let cell = unsafe { text_size(dc, f, "0").0.max(1) };
-    let mut all = SLOTS.lock().unwrap();
-    let widths = latched(&mut all, cell, t.len());
-    for (i, s) in t.iter().enumerate() {
-        let sam = sample(s);
-        let want = if sam.contains('\n') {
-            sam.lines().map(|l| unsafe { text_size(dc, f, l).0 }).max().unwrap_or(0) + 2 * sc(PAD)
-        } else {
-            (unsafe { text_size(dc, f, sam).0 }) + 2 * sc(PAD)
-        };
-        let want = (want + cell - 1) / cell * cell;
-        widths[i] = widths[i].max(want);
+static SLOTS: Mutex<SlotCache> = Mutex::new(SlotCache(Vec::new()));
+
+impl SlotCache {
+    fn get(&self, scale: u32, font: clock_width::FontId, t: &[String]) -> Option<Arc<[i32]>> {
+        self.0.iter().find(|m| m.scale == scale && m.font == font
+            && m.samples.iter().map(String::as_str).eq(t.iter().map(|s| sample(s)))).map(|m| m.widths.clone())
     }
-    widths.clone()
+
+    fn insert(&mut self, scale: u32, font: clock_width::FontId, t: &[String], mut widths: Vec<i32>) -> Arc<[i32]> {
+        if let Some(i) = self.0.iter().position(|m| m.scale == scale && m.font == font) {
+            let last = self.0.swap_remove(i);
+            if last.widths.len() == widths.len() {
+                for (w, &old) in widths.iter_mut().zip(last.widths.iter()) { *w = (*w).max(old); }
+            }
+        }
+        if self.0.len() == 4 { self.0.remove(0); }
+        let widths: Arc<[i32]> = widths.into();
+        self.0.push(SlotMetrics { scale, font, samples: t.iter().map(|s| sample(s).to_owned()).collect(), widths: widths.clone() });
+        widths
+    }
+}
+
+unsafe fn slots(dc: HDC, f: HFONT, t: &[String]) -> Arc<[i32]> {
+    let scale = display_scale().to_bits();
+    let font = clock_width::font_id(f);
+    if let Some(id) = font && let Some(hit) = SLOTS.lock().unwrap().get(scale, id, t) { return hit; }
+
+    // Keep GDI/DirectWrite work outside the cache lock. Layout needs a DC only on a miss.
+    let own_dc = dc.is_null();
+    let dc = if own_dc { CreateCompatibleDC(null_mut()) } else { dc };
+    if dc.is_null() { return Arc::default(); }
+    let cell = text_size(dc, f, "0").0.max(1);
+    let widths: Vec<_> = t.iter().map(|s| {
+        let want = sample(s).lines().map(|l| text_size(dc, f, l).0).max().unwrap_or(0) + 2 * sc(PAD);
+        (want + cell - 1) / cell * cell
+    }).collect();
+    if own_dc { DeleteDC(dc); }
+    match font {
+        Some(id) => SLOTS.lock().unwrap().insert(scale, id, t, widths),
+        None => widths.into(),
+    }
 }
 
 /// The width the widgets take on the bar (0 without any, or on a side bar).
@@ -243,9 +222,7 @@ pub(crate) fn width() -> i32 {
     }
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
-        let dc = CreateCompatibleDC(null_mut());
-        let w: i32 = slots(dc, f_small, &t).iter().map(|w| w + sc(GAP)).sum::<i32>() + sc(GAP);
-        DeleteDC(dc);
+        let w = slots(null_mut(), f_small, &t).iter().map(|w| w + sc(GAP)).sum::<i32>() + sc(GAP);
         w + meter_width()
     }
 }
@@ -284,26 +261,39 @@ pub(crate) unsafe fn paint_for(dc: HDC, x0: i32, top: i32, bot: i32, alpha: u8) 
 
 #[cfg(test)]
 mod tests {
+    /// Offscreen layout work only. Run separately so global widget readings are isolated.
+    /// cargo test --release -p topbar bench_bar_layout -- --ignored --nocapture
     #[test]
-    fn processes_of_one_engine_add_up() {
-        let v = [("pid_1_luid_A_eng_0_engtype_3D", 20.0), ("pid_2_luid_A_eng_0_engtype_3D", 30.0), ("pid_1_luid_A_eng_1_engtype_Copy", 40.0)];
-        assert_eq!(super::busiest_engine(v.iter().map(|&(n, x)| (n.to_string(), x))), 50);
-    }
-
-    #[test]
-    fn a_slow_read_is_handed_back_from_the_cache_while_a_worker_fills_it() {
-        static LAST: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
-        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        *LAST.lock().unwrap() = Some(7);
-        let start = std::time::Instant::now();
-        let v = super::cached_sample(&LAST, &BUSY, || { std::thread::sleep(std::time::Duration::from_millis(60)); 9 });
-        assert_eq!(v, 7);
-        assert!(start.elapsed() < std::time::Duration::from_millis(60));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while *LAST.lock().unwrap() != Some(9) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    #[ignore]
+    fn bench_bar_layout() {
+        use super::*;
+        let scale = SCALE.replace(1.25);
+        let apps = TAPPS.replace((1..=24).map(|uid| {
+            let guid = [uid as u8; 16];
+            TIcon { hwnd: null_mut(), uid, guid, pid: 0, icon: null_mut(), cb: 0, ver: 0, hidden: false,
+                standard_tip: false, tip: String::new(), key: format!("bench{uid}.exe"), overflow_key: format!("{:032x}", u128::from_be_bytes(guid)) }
+        }).collect());
+        let all = tray::TEST_SHOW_ALL.replace(Some(true));
+        let old = std::mem::replace(&mut *OWN.lock().unwrap(), ["CPU 12%", "RAM 56%", "GPU 4%", "↓12K ↑3M"].map(String::from).into());
+        fn run<T>(label: &str, f: impl Fn() -> T) {
+            std::hint::black_box(f());
+            let mut times = [0u128; 5];
+            for time in &mut times {
+                let start = std::time::Instant::now();
+                for _ in 0..2000 { std::hint::black_box(f()); }
+                *time = start.elapsed().as_nanos() / 2000;
+            }
+            times.sort_unstable();
+            eprintln!("{label} median {} ns/call {times:?}", times[2]);
         }
-        assert_eq!(*LAST.lock().unwrap(), Some(9));
+        run("clock", clock_width_for);
+        run("widgets", width);
+        run("tray", tray_count);
+        run("layout", || layout(2560));
+        *OWN.lock().unwrap() = old;
+        tray::TEST_SHOW_ALL.set(all);
+        TAPPS.set(apps);
+        SCALE.set(scale);
     }
 
     #[test]
@@ -348,12 +338,22 @@ mod tests {
 
     #[test]
     fn bars_of_different_scales_keep_their_own_widths() {
-        let mut all = super::Latched::new();
-        super::latched(&mut all, 7, 2)[0] = 70;
-        super::latched(&mut all, 10, 2)[0] = 100;
-        assert_eq!(*super::latched(&mut all, 7, 2), [70, 0]);
-        assert_eq!(*super::latched(&mut all, 7, 3), [0, 0, 0]);
-        assert_eq!(*super::latched(&mut all, 10, 2), [100, 0]);
+        let mut cache = super::SlotCache::default();
+        let font = (-12, 400, 0, [0; 32]);
+        let t = ["CPU 5%".to_owned(), "RAM 25%".to_owned()];
+        cache.insert(1, font, &t, vec![70, 75]);
+        cache.insert(2, font, &t, vec![100, 110]);
+        let next = ["CPU 100%".to_owned(), "RAM 3%".to_owned()];
+        assert_eq!(&*cache.get(1, font, &next).unwrap(), &[70, 75]);
+        assert_eq!(&*cache.get(2, font, &next).unwrap(), &[100, 110]);
+        assert!(cache.get(1, (-14, 400, 0, [0; 32]), &next).is_none());
+        assert!(cache.get(1, font, &next[..1]).is_none());
+        let gpu = ["GPU 1%".to_owned(), "RAM 80%".to_owned()];
+        assert!(cache.get(1, font, &gpu).is_none());
+        assert_eq!(&*cache.insert(1, font, &gpu, vec![65, 80]), &[70, 80]);
+        assert_eq!(&*cache.insert(1, font, &gpu[..1], vec![65]), &[65]);
+        for scale in 3..50 { cache.insert(scale, font, &t, vec![70, 75]); }
+        assert_eq!(cache.0.len(), 4);
     }
 
     #[test]

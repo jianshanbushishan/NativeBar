@@ -18,18 +18,22 @@ pub(super) unsafe fn clock_texts() -> (String, String) {
 pub(super) unsafe fn clock_texts_on(side: bool) -> (String, String) {
     let (off, h24) = clock_prefs();
     let t = display_now();
-    let original = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), SHOW_SECONDS.get());
+    let original = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), settings::clock_format::seconds());
     settings::clock_format::render(&t, original, side)
 }
 
+pub(crate) fn set_system_clock_seconds(show: bool) {
+    let _ = winrust_common::reg::set_dword(ADVANCED, SECONDS, u32::from(show));
+    SHOW_SECONDS.set(show);
+    clear_clock_prefs();
+}
+
 pub(super) fn toggle_seconds() {
-    if settings::clock_format::custom_time() { return settings::clock_format::toggle_seconds(); }
-    let show = !SHOW_SECONDS.get();
-    if winrust_common::reg::set_dword(ADVANCED, SECONDS, u32::from(show)) {
-        SHOW_SECONDS.set(show);
-        clear_clock_prefs();
-        unsafe { repaint_if_changed(BAR.load(Relaxed) as HWND, true) };
+    let want = !settings::clock_format::seconds();
+    if !settings::clock_format::custom_time() {
+        set_system_clock_seconds(want);
     }
+    settings::clock_format::set_seconds(want);
 }
 
 /// The time and the date as `locale` (an LCID) formats them.

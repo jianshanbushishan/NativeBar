@@ -205,6 +205,22 @@ unsafe fn item_icon_at(f: &windows::Win32::UI::Shell::IShellItemImageFactory, px
     ic
 }
 
+thread_local! {
+    static LAST_ICON_PX: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Records the pixel size currently held in pin/exe icon caches.
+pub(crate) fn note_icons_loaded() {
+    LAST_ICON_PX.set(icon_px());
+}
+
+/// Reloads app icons only when the effective pixel size changed since the last load.
+pub(crate) unsafe fn reload_icons_if_needed() {
+    if LAST_ICON_PX.get() != icon_px() {
+        reload_icons();
+    }
+}
+
 /// Recreate cached app icons after the size changes so they remain crisp.
 pub(crate) unsafe fn reload_icons() {
     // pins and running windows of Store apps each look up their app id: one Apps folder listing serves them all
@@ -212,6 +228,7 @@ pub(crate) unsafe fn reload_icons() {
 }
 
 unsafe fn reload_icons_now() {
+    note_icons_loaded();
     // Shell icon resolution can pump COM messages. Keep the old icons alive until all calls have returned.
     let keys: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.lnk.clone(), p.target.clone())).collect());
     let loaded: Vec<_> = keys.into_iter().map(|(lnk, target)| {

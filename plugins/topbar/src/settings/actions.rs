@@ -54,9 +54,16 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
     )
 }
 
-/// Updates bar opacity, keeping the active AutoDark day/night slot synchronized when AutoDark is
-/// not in `Fixed` mode so slider drags and steppers visibly move the live bar.
-pub(super) fn apply_opacity_pct(pct: u8) {
+/// Applies an in-memory opacity preview during slider drag (no disk write or broadcast).
+pub(super) unsafe fn preview_opacity_pct(pct: u8) {
+    let clamped = pct.min(100);
+    autodark::preview_active_opacity(clamped);
+    st::preview_bar_opacity(clamped);
+    repaint_bar_opacity();
+}
+
+/// Persists bar opacity without broadcasting a style reload, keeping the active AutoDark day/night slot synced.
+pub(super) unsafe fn apply_opacity_pct(pct: u8) {
     let clamped = pct.min(100);
     let mut cfg = autodark::config();
     if cfg.mode != AutoDarkMode::Fixed {
@@ -68,9 +75,22 @@ pub(super) fn apply_opacity_pct(pct: u8) {
         } else {
             cfg.night_opacity = clamped;
         }
-        let _ = autodark::save_config(&cfg);
+        let _ = autodark::save_config_quiet(&cfg);
     }
     st::set_bar_opacity(clamped);
+    repaint_bar_opacity();
+}
+
+fn opt_needs_relayout(o: Opt) -> bool {
+    if matches!(o, Opt::FitContent | Opt::SideTitles | Opt::FloatDock | Opt::DockSpace | Opt::HideDelay) {
+        return true;
+    }
+    crate::fit_mode() && matches!(
+        o,
+        Opt::Spacing | Opt::NoTaskView | Opt::RecycleBin | Opt::NoClock | Opt::PomoPill | Opt::TodoPill
+            | Opt::CpuWidget | Opt::MemWidget | Opt::GpuWidget | Opt::NetWidget | Opt::CompactStats
+            | Opt::AppIconPx | Opt::NeverCombine
+    )
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {
@@ -290,19 +310,19 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 crate::autodark_rt::sync_windows_global_theme(is_day);
             }
             apply_window_frame(h);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::SetScheduleKind(kind) => {
             let mut cfg = autodark::config();
             cfg.schedule_kind = kind;
             let _ = autodark::save_config(&cfg);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::SetSunLat(lat_x10) => {
             let mut cfg = autodark::config();
             cfg.sun_lat_x10 = lat_x10.clamp(-600, 600);
             let _ = autodark::save_config(&cfg);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::CycleDayStyle => {
             let mut cfg = autodark::config();
@@ -310,7 +330,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             cfg.day_style = st::ALL[(pos + 1) % st::ALL.len()];
             let _ = autodark::save_config(&cfg);
             apply_window_frame(h);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::CycleNightStyle => {
             let mut cfg = autodark::config();
@@ -318,25 +338,25 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             cfg.night_style = st::ALL[(pos + 1) % st::ALL.len()];
             let _ = autodark::save_config(&cfg);
             apply_window_frame(h);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::StepLightMins(delta) => {
             let mut cfg = autodark::config();
             cfg.light_mins = ((cfg.light_mins as i32 + delta as i32).rem_euclid(1440)) as u16;
             let _ = autodark::save_config(&cfg);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::StepDarkMins(delta) => {
             let mut cfg = autodark::config();
             cfg.dark_mins = ((cfg.dark_mins as i32 + delta as i32).rem_euclid(1440)) as u16;
             let _ = autodark::save_config(&cfg);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::ToggleAutoDarkOverride => {
             let is_day = autodark::toggle_quick_tile();
             crate::autodark_rt::sync_windows_global_theme(is_day);
             apply_window_frame(h);
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::ToggleSyncGlobalApps => {
             let mut cfg = autodark::config();
@@ -347,24 +367,24 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
         }
         StudioAction::SetStyle(style) => {
+            let was_dock = crate::dock();
             let mut cfg = autodark::config();
             if cfg.mode != AutoDarkMode::Fixed {
                 cfg.mode = AutoDarkMode::Fixed;
-                let _ = autodark::save_config(&cfg);
+                let _ = autodark::save_config_quiet(&cfg);
             }
             st::set_style(style);
             apply_window_frame(h);
-            relook(false);
+            if crate::dock() != was_dock { relook(true); } else { repaint_live_bar(); }
         }
         StudioAction::StepOpacity(delta) if delta != 0 => {
             let next = (st::bar_opacity() as i32 + delta as i32).clamp(0, 100) as u8;
             apply_opacity_pct(next);
-            relook(false);
         }
         StudioAction::StepOpacity(_) => {}
         StudioAction::SetCorners(c) => {
             let _ = st::try_set_corners(c);
-            relook(false);
+            if crate::dock() { relook(false); } else { repaint_live_bar(); }
         }
         StudioAction::ToggleOpt(o) => {
             flip(o);
@@ -374,20 +394,37 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             if matches!(o, Opt::NeverCombine | Opt::SideTitles) {
                 refresh_buttons();
             }
+            if matches!(o, Opt::NoIconContrast) {
+                crate::icon_contrast::clear_cache();
+            }
+            if matches!(o, Opt::AppIconPx) {
+                reload_icons_if_needed();
+            }
             if matches!(o, Opt::PrivacyMode) {
                 fly_refresh();
                 apply_window_frame(h);
             }
-            second::invalidate();
-            relook(true);
+            if opt_needs_relayout(o) {
+                second::invalidate();
+                relook(true);
+            } else {
+                repaint_live_bar();
+            }
         }
         StudioAction::SetOpt(o, v) => {
             crate::set_opt(o, v);
             if matches!(o, Opt::CpuWidget | Opt::NetWidget) {
                 crate::widgets::poll();
             }
-            second::invalidate();
-            relook(true);
+            if matches!(o, Opt::AppIconPx) {
+                reload_icons_if_needed();
+            }
+            if opt_needs_relayout(o) {
+                second::invalidate();
+                relook(true);
+            } else {
+                repaint_live_bar();
+            }
         }
         StudioAction::SetDimStrength(v) => {
             crate::set_opt(Opt::DimStrength, if v == crate::dim::DEFAULT_STRENGTH { 0 } else { v });
@@ -398,20 +435,20 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let cur = if idx == 0 { p.bg } else { p.accent };
             if let Some(c) = ask_color(h, cur) {
                 st::set_custom_color(idx, Some(c));
-                relook(false);
+                repaint_live_bar();
             }
         }
         StudioAction::ResetColors => {
             studio.borrow_mut().push_undo();
             st::reset_custom();
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::FixColorContrast => {
             studio.borrow_mut().push_undo();
             let p = st::pal();
             let fixed = winrust_ui::ensure_contrast(p.accent, p.bg, 4.6);
             st::set_custom_color(4, Some(fixed));
-            relook(false);
+            repaint_live_bar();
             studio.borrow_mut().set_status(t!("Контраст акцента исправлен (AA)", "Accent contrast adjusted to AA", zh: "已自动修正强调色至 AA 达标"), true);
         }
         StudioAction::SetSide(side) => {
@@ -435,13 +472,8 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::SetHideSlide(v) => crate::set_opt(Opt::HideSlide, v),
         StudioAction::SetBarSize(n) => {
             st::set_bar_size(n);
+            reload_icons_if_needed();
             relook(true);
-        }
-        StudioAction::SetIconSize(n) => {
-            st::set_icon_size(n);
-            reload_icons();
-            second::invalidate();
-            relook(false);
         }
         StudioAction::SetMonitor(dev) => {
             crate::barmon::set_chosen(&dev);
@@ -455,37 +487,33 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::ToggleAltTabMon => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
         StudioAction::SetAlignLeft(left) => {
             st::set_align_left(left);
-            relook(true);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
         }
         StudioAction::ToggleStartLeft => {
             st::set_start_left(!st::start_left());
-            relook(true);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
         }
         StudioAction::ToggleTrayAll => {
             st::set_tray_all(!st::tray_all());
             fly_refresh();
-            second::invalidate();
-            relook(true);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
         }
         StudioAction::SetTrayFilter(f) => studio.borrow_mut().tray_filter = f,
         StudioAction::CollapseAllTrayToOverflow => {
             studio.borrow_mut().push_undo();
             let keys: Vec<String> = crate::tray::snapshot_icons().into_iter().map(|(k, _)| k).collect();
             let saved_keys: Vec<String> = profile::tray_rules().into_iter().filter(|(_, r)| *r == profile::TrayRule::Bar).map(|(k, _)| k).collect();
-            for k in keys.into_iter().chain(saved_keys) {
-                let _ = profile::set_tray_rule(&k, Some(profile::TrayRule::Overflow));
-            }
+            let all_keys: Vec<String> = keys.into_iter().chain(saved_keys).collect();
+            let _ = profile::set_tray_rules_batch(all_keys.iter().map(|k| (k.as_str(), Some(profile::TrayRule::Overflow))));
             fly_refresh();
-            second::invalidate();
-            relook(true);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
             studio.borrow_mut().set_status(t!("Все значки перенесены в меню", "Moved all tray icons to drawer", zh: "已将全部托盘图标移入抽屉"), true);
         }
         StudioAction::ToggleTraySensitive(key) => {
             let _ = profile::toggle_tray_key_sensitive(&key);
             if crate::opt(Opt::PrivacyMode) != 0 {
                 fly_refresh();
-                second::invalidate();
-                relook(true);
+                if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
             }
         }
         StudioAction::TogglePomodoro => {
@@ -506,13 +534,12 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let next = crate::toggle_power_bit(crate::opt(Opt::HideStartPower), pid);
             crate::set_opt(Opt::HideStartPower, next);
             fly::preview_start_settings();
-            relook(false);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
         }
         StudioAction::SetTrayRule(key, rule) => {
             let _ = profile::set_tray_rule(&key, Some(rule));
             fly_refresh();
-            second::invalidate();
-            relook(true);
+            if crate::fit_mode() { relook(false); second::invalidate(); } else { repaint_live_bar(); }
         }
         StudioAction::SetClockHour(hour) => {
             let f = clock_format::current();
@@ -524,7 +551,11 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::ToggleClockSeconds => {
             let f = clock_format::current();
-            clock_format::save(clock_format::Format { seconds: !f.seconds, ..f });
+            let want = !clock_format::seconds();
+            if !clock_format::custom_time() && crate::SHOW_SECONDS.get() != want {
+                crate::set_system_clock_seconds(want);
+            }
+            clock_format::save(clock_format::Format { seconds: want, ..f });
         }
         StudioAction::ToggleClockWeekday => {
             let f = clock_format::current();
@@ -595,8 +626,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::ResetBarMenu => crate::barmenu::save(&crate::barmenu::default_order()),
         StudioAction::SetCustomFont(face) => {
             let _ = st::set_custom_ui_font(&face);
-            st::broadcast();
-            relook(false);
+            repaint_live_bar();
         }
         StudioAction::SetLang(l) => {
             i18n::set_lang(l);

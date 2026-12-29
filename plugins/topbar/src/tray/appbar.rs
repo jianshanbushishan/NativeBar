@@ -3,6 +3,8 @@
 use super::*;
 use std::sync::OnceLock;
 
+type ShAllocShared = unsafe extern "system" fn(*const core::ffi::c_void, u32, u32) -> HANDLE;
+type ShFreeShared = unsafe extern "system" fn(HANDLE, u32) -> i32;
 type ShLockShared = unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void;
 type ShUnlockShared = unsafe extern "system" fn(*mut core::ffi::c_void) -> i32;
 
@@ -166,20 +168,28 @@ impl AppBarRegistry {
     pub(super) fn clear(&mut self) { self.bars.clear(); self.autohide.clear(); }
 }
 
-fn shlwapi_shared() -> Option<(ShLockShared, ShUnlockShared)> {
-    static FNS: OnceLock<Option<(ShLockShared, ShUnlockShared)>> = OnceLock::new();
+fn shlwapi_shared() -> Option<(ShAllocShared, ShFreeShared, ShLockShared, ShUnlockShared)> {
+    static FNS: OnceLock<Option<(ShAllocShared, ShFreeShared, ShLockShared, ShUnlockShared)>> = OnceLock::new();
     *FNS.get_or_init(|| unsafe {
         let lib = LoadLibraryExW(wide("shlwapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if lib.is_null() { return None; }
-        let (lock, unlock) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast())?, GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())?);
-        Some((std::mem::transmute::<_, ShLockShared>(lock), std::mem::transmute::<_, ShUnlockShared>(unlock)))
+        let alloc = GetProcAddress(lib, c"SHAllocShared".as_ptr().cast())?;
+        let free = GetProcAddress(lib, c"SHFreeShared".as_ptr().cast())?;
+        let lock = GetProcAddress(lib, c"SHLockShared".as_ptr().cast())?;
+        let unlock = GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())?;
+        Some((
+            std::mem::transmute::<_, ShAllocShared>(alloc),
+            std::mem::transmute::<_, ShFreeShared>(free),
+            std::mem::transmute::<_, ShLockShared>(lock),
+            std::mem::transmute::<_, ShUnlockShared>(unlock),
+        ))
     })
 }
 
 /// Writes `rc` (and optionally `edge`) into shell32's shared `APPBARDATAV2` copy.
 pub(super) unsafe fn write_shared(shared: usize, pid: u32, edge: Option<u32>, rc: [i32; 4]) -> bool {
     if shared == 0 || pid == 0 { return false; }
-    let Some((lock, unlock)) = shlwapi_shared() else { return false };
+    let Some((_, _, lock, unlock)) = shlwapi_shared() else { return false };
     let p = lock(shared as HANDLE, pid);
     if p.is_null() { return false; }
     let base = p as *mut u8;
@@ -187,6 +197,120 @@ pub(super) unsafe fn write_shared(shared: usize, pid: u32, edge: Option<u32>, rc
     for (i, v) in rc.into_iter().enumerate() { base.add(0x10 + i * 4).cast::<i32>().write_unaligned(v); }
     unlock(p);
     true
+}
+
+/// Reads `(uEdge, rc)` back from shell32's shared `APPBARDATAV2` copy.
+pub(super) unsafe fn read_shared(shared: usize, pid: u32) -> Option<(u32, [i32; 4])> {
+    if shared == 0 || pid == 0 { return None; }
+    let (_, _, lock, unlock) = shlwapi_shared()?;
+    let p = lock(shared as HANDLE, pid);
+    if p.is_null() { return None; }
+    let base = p as *const u8;
+    let edge = base.add(0x0C).cast::<u32>().read_unaligned();
+    let rc = std::array::from_fn(|i| base.add(0x10 + i * 4).cast::<i32>().read_unaligned());
+    unlock(p);
+    Some((edge, rc))
+}
+
+/// Encodes the 40-byte `APPBARDATAV2` prefix shared with Explorer via `SHAllocShared`.
+pub(super) fn pack_abd_v2(hwnd: isize, callback: u32, edge: u32, rc: [i32; 4], lparam: i64) -> [u8; 0x28] {
+    let mut b = [0u8; 0x28];
+    b[0x00..0x04].copy_from_slice(&0x28u32.to_le_bytes());
+    b[0x04..0x08].copy_from_slice(&(hwnd as u32).to_le_bytes());
+    b[0x08..0x0C].copy_from_slice(&callback.to_le_bytes());
+    b[0x0C..0x10].copy_from_slice(&edge.to_le_bytes());
+    for (i, v) in rc.into_iter().enumerate() {
+        b[0x10 + i * 4..0x14 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[0x20..0x28].copy_from_slice(&lparam.to_le_bytes());
+    b
+}
+
+/// Encodes `APPBARMSGDATAV2` matching `parse_appbar_msg` for the current pointer width.
+pub(super) fn pack_appbar_msg(ab: &APPBARDATA, msg: u32, shared: usize, pid: u32) -> Vec<u8> {
+    let rc = [ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom];
+    let prefix = pack_abd_v2(ab.hWnd as isize, ab.uCallbackMessage, ab.uEdge, rc, ab.lParam as i64);
+    #[cfg(target_pointer_width = "64")]
+    {
+        let mut d = vec![0u8; 0x40];
+        d[0x00..0x28].copy_from_slice(&prefix);
+        d[0x28..0x2C].copy_from_slice(&msg.to_le_bytes());
+        d[0x30..0x38].copy_from_slice(&(shared as u64).to_le_bytes());
+        d[0x38..0x3C].copy_from_slice(&pid.to_le_bytes());
+        d
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        let mut d = vec![0u8; 0x38];
+        d[0x00..0x28].copy_from_slice(&prefix);
+        d[0x28..0x2C].copy_from_slice(&msg.to_le_bytes());
+        d[0x2C..0x30].copy_from_slice(&(shared as u32).to_le_bytes());
+        d[0x30..0x34].copy_from_slice(&pid.to_le_bytes());
+        d
+    }
+}
+
+/// Sends an AppBar message directly to Explorer's `Shell_TrayWnd` with shared memory allocated for
+/// Explorer's PID so an elevated `topbar` can register cleanly with an unelevated Explorer.
+pub(crate) unsafe fn send_explorer_appbar(msg: u32, ab: &mut APPBARDATA) -> usize {
+    let other = find_other("Shell_TrayWnd");
+    if other.is_null() { return 0; }
+    let exp_pid = window_pid(other);
+    if exp_pid == 0 { return 0; }
+    let needs_shared = matches!(msg, ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS);
+    if needs_shared {
+        let Some((alloc, free, _, _)) = shlwapi_shared() else {
+            return SHAppBarMessage(msg, ab);
+        };
+        let rc = [ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom];
+        let abd_v2 = pack_abd_v2(ab.hWnd as isize, ab.uCallbackMessage, ab.uEdge, rc, ab.lParam as i64);
+        let h_shared = alloc(abd_v2.as_ptr().cast(), 0x28, exp_pid);
+        if h_shared.is_null() {
+            return SHAppBarMessage(msg, ab);
+        }
+        let payload = pack_appbar_msg(ab, msg, h_shared as usize, exp_pid);
+        let cds = Cds { dw: 0, cb: payload.len() as u32, p: payload.as_ptr() };
+        let mut res = 0usize;
+        let sent = SendMessageTimeoutW(other, WM_COPYDATA, ab.hWnd as WPARAM, &cds as *const _ as LPARAM, SMTO_ABORTIFHUNG, 300, &mut res);
+        if sent != 0 && res != 0 {
+            if let Some((edge, out_rc)) = read_shared(h_shared as usize, exp_pid) {
+                ab.uEdge = edge;
+                ab.rc = RECT { left: out_rc[0], top: out_rc[1], right: out_rc[2], bottom: out_rc[3] };
+            }
+        }
+        free(h_shared, exp_pid);
+        if sent != 0 { res } else { 0 }
+    } else {
+        let payload = pack_appbar_msg(ab, msg, 0, 0);
+        let cds = Cds { dw: 0, cb: payload.len() as u32, p: payload.as_ptr() };
+        let mut res = 0usize;
+        let sent = SendMessageTimeoutW(other, WM_COPYDATA, ab.hWnd as WPARAM, &cds as *const _ as LPARAM, SMTO_ABORTIFHUNG, 300, &mut res);
+        if sent != 0 { res } else { 0 }
+    }
+}
+
+/// Masks a hidden Explorer taskbar returned by `ABM_GETAUTOHIDEBAR(EX)` unless `topbar` itself is
+/// auto-hidden on that edge; third-party auto-hide AppBars pass through untouched.
+pub(super) fn filter_autohide_bar(explorer_hwnd: isize, is_hidden_explorer_bar: bool, bar_autohide: bool, req_edge: u32, bar_edge: u32) -> LRESULT {
+    if explorer_hwnd != 0 && is_hidden_explorer_bar {
+        if bar_autohide && req_edge == bar_edge { explorer_hwnd } else { 0 }
+    } else {
+        explorer_hwnd
+    }
+}
+
+/// Answers AppBar state/position queries from `topbar`'s own geometry instead of leaking
+/// Explorer's hidden auto-hide taskbar state.
+pub(super) unsafe fn answer_local_query(d: &[u8]) -> Option<LRESULT> {
+    let m = parse_appbar_msg(d)?;
+    match m.message {
+        ABM_GETSTATE => Some(if i18n::style::autohide() { ABS_AUTOHIDE as LRESULT } else { 0 }),
+        ABM_GETTASKBARPOS => {
+            let (edge, rc) = taskbar_strip();
+            write_shared(m.shared, m.pid, Some(edge), [rc.left, rc.top, rc.right, rc.bottom]).then_some(1)
+        }
+        _ => None,
+    }
 }
 
 /// The taskbar strip the bar itself occupies on its monitor, for `ABM_GETTASKBARPOS`.

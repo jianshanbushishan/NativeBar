@@ -1,8 +1,8 @@
 //! Saved look templates (themes.txt), shareable look codes, and bar settings reset.
 use super::{
     AutoHide, Corners, Style, bar_opacity, broadcast, clear_tray_all, colors_text, parse_colors, read_colors, read_file,
-    save_colors, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, style, windows_looks,
-    set_bar_size, set_floating, set_icon_size, reset_side, set_start_left, set_style, try_set_corners, write_file,
+    save_colors, save_colors_quiet, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, style, windows_looks,
+    set_bar_size, set_floating, set_icon_size, reset_side, set_start_left, set_style, try_set_corners, try_set_style_quiet, write_file,
 };
 
 /// A saved look (a "template"): the style, the user's colours and the bar's opacity. One per line of
@@ -125,8 +125,8 @@ pub fn themes_from_text(text: &str) -> Vec<Theme> {
     text.trim_start_matches('\u{FEFF}').lines().filter_map(Theme::parse).collect()
 }
 
-/// Everything the bar settings window sets, back to how a fresh install looks (the saved templates stay).
-pub fn reset_all() {
+/// Resets every shared bar setting without broadcasting a repaint yet.
+pub fn reset_all_quiet() {
     reset_side();
     set_bar_size(1);
     set_icon_size(60);
@@ -137,6 +137,14 @@ pub fn reset_all() {
     set_start_left(false);
     set_alttab_per_monitor(false);
     let _ = try_set_corners(Corners::Style);
-    Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 8], opacity: 100 }.apply();
+    set_bar_opacity(100);
+    let _ = save_colors_quiet([u32::MAX; 8]);
+    let _ = try_set_style_quiet(Style::Normal);
+}
+
+/// Everything the bar settings window sets, back to how a fresh install looks (the saved templates stay).
+pub fn reset_all() {
+    reset_all_quiet();
+    broadcast();
 }
 

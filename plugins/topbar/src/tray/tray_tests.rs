@@ -202,6 +202,10 @@ mod tray_cases {
             };
             TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
                 hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), overflow_key: "7:fixture".into() }]);
+            let mut tip = message(1, 4, 0);
+            tip[32] = b'X';
+            assert_eq!(tray_msg(&tip), (true, false), "text-only changes refresh hover, not the bar");
+            assert_eq!(TAPPS.with_borrow(|t| t[0].tip.clone()), "X");
             assert_eq!(tray_msg(&message(1, 1, 0)), (true, false), "a callback-only modify changes nothing drawn");
             let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
             assert_eq!(tray_msg(&message(1, 2, icon)), (true, true), "a new icon must reach the bar at once");

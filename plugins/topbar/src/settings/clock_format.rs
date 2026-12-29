@@ -51,8 +51,12 @@ pub(super) fn save(f: Format) {
     }
     CURRENT.set(f);
     unsafe {
-        relook(false);
-        second::invalidate();
+        if crate::fit_mode() {
+            relook(false);
+            second::invalidate();
+        } else {
+            repaint_live_bar();
+        }
     }
 }
 
@@ -142,13 +146,12 @@ pub(crate) fn hour_mode() -> u8 {
     CURRENT.get().hour
 }
 
-pub(crate) fn toggle_seconds() {
-    let f = CURRENT.get();
-    save(Format { seconds: !f.seconds, ..f });
+pub(crate) fn set_seconds(on: bool) {
+    save(Format { seconds: on, ..CURRENT.get() });
 }
 
 pub(crate) fn seconds() -> bool {
-    if custom_time() { CURRENT.get().seconds } else { SHOW_SECONDS.get() }
+    if custom_time() { CURRENT.get().seconds } else { CURRENT.get().seconds || SHOW_SECONDS.get() }
 }
 
 #[cfg(test)]
@@ -201,5 +204,21 @@ mod tests {
         assert!(d_lunar.starts_with("12/22/2026 · "), "got {d_lunar}");
         assert!(d_lunar.contains("冬至"), "got {d_lunar}");
         CURRENT.set(Format::default());
+    }
+
+    #[test]
+    fn system_time_seconds_toggle_takes_effect_without_custom_hour_mode() {
+        let prev = CURRENT.get();
+        let prev_sys = SHOW_SECONDS.get();
+        SHOW_SECONDS.set(false);
+        CURRENT.set(Format { hour: 0, seconds: true, ..Format::default() });
+        assert!(seconds());
+        let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        (t.wYear, t.wMonth, t.wDay) = (2026, 1, 2);
+        (t.wHour, t.wMinute, t.wSecond) = (9, 8, 7);
+        let (tm, _) = unsafe { crate::clock_texts_for(&t, 0x0409, true, seconds()) };
+        assert_eq!(tm, "09:08:07");
+        SHOW_SECONDS.set(prev_sys);
+        CURRENT.set(prev);
     }
 }

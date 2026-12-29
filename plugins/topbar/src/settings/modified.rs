@@ -39,8 +39,8 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     let ad = autodark::config();
     push("autoDark", t!("Режим AutoDark", "AutoDark Mode", zh: "切换方式"), 0, 1, StudioAnchor::AutoDark, AutoDarkMode::Fixed.name().into(), ad.mode.name().into());
     push("opacity", t!("Непрозрачность", "Bar Opacity", zh: "任务栏不透明度"), 0, 1, StudioAnchor::AutoDark, "100%".into(), format!("{}%", st::bar_opacity()));
-    let c_cur = match st::corners() { st::Corners::Style => "style", st::Corners::Round => "round", st::Corners::Square => "square" };
-    push("corners", t!("Углы", "Corners", zh: "圆角风格"), 0, 1, StudioAnchor::AutoDark, "style".into(), c_cur.into());
+    let c_cur = if st::corners() == st::Corners::Square { "square" } else { "round" };
+    push("corners", t!("Углы", "Corners", zh: "圆角风格"), 0, 1, StudioAnchor::AutoDark, "round".into(), c_cur.into());
     push("flatBar", t!("Плоская панель", "Flat Bar", zh: "扁平无边框"), 0, 1, StudioAnchor::AutoDark, on_off(false), on_off(crate::opt(Opt::FlatBar) != 0));
     push("dimIdle", t!("OLED затемнение", "OLED Dimming", zh: "OLED 空闲暗化"), 0, 1, StudioAnchor::AutoDark, on_off(false), on_off(crate::opt(Opt::DimIdle) != 0));
 
@@ -49,6 +49,8 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     push("fitContent", t!("Ширина по значкам", "Fit Content", zh: "自适应内容宽度"), 1, 0, StudioAnchor::Layout, on_off(false), on_off(crate::opt(Opt::FitContent) != 0));
     let ah = match st::autohide_mode() { st::AutoHide::Off => "off", st::AutoHide::Smart => "smart", st::AutoHide::Always => "always" };
     push("autoHide", t!("Автоскрытие", "Auto-Hide", zh: "智能自动隐藏"), 1, 0, StudioAnchor::Layout, "off".into(), ah.into());
+    let app_ic = crate::opt(Opt::AppIconPx);
+    push("appIconPx", t!("Значки", "Icon Size", zh: "应用图标尺寸"), 1, 0, StudioAnchor::Layout, "auto".into(), if app_ic == 0 { "auto".into() } else { format!("{app_ic}px") });
     push("primaryMonitor", t!("Главный монитор", "Primary Monitor", zh: "主任务栏显示器"), 1, 1, StudioAnchor::MultiMonitor, "primary".into(), crate::barmon::chosen().unwrap_or_else(|| "primary".into()));
     push("secondBars", t!("Панель на всех экранах", "Secondary Bars", zh: "副屏独立任务栏"), 1, 1, StudioAnchor::MultiMonitor, on_off(true), on_off(second::enabled()));
 
@@ -60,7 +62,7 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     push("gpuWidget", "GPU", 3, 0, StudioAnchor::Telemetry, on_off(false), on_off(crate::opt(Opt::GpuWidget) != 0));
     push("showLunar", t!("Лунный календарь", "Lunar Calendar", zh: "农历与 24 节气"), 4, 0, StudioAnchor::ClockFormat, on_off(false), on_off(crate::opt(Opt::ShowLunar) != 0));
     let cf = clock_format::current();
-    push("showSeconds", t!("Секунды в часах", "Clock Seconds", zh: "时钟显示秒数"), 4, 0, StudioAnchor::ClockFormat, on_off(false), on_off(cf.seconds));
+    push("showSeconds", t!("Секунды в часах", "Clock Seconds", zh: "时钟显示秒数"), 4, 0, StudioAnchor::ClockFormat, on_off(false), on_off(clock_format::seconds()));
     push("clockInline", t!("Часы в одну строку", "Single-Line Clock", zh: "日期时间单行显示"), 4, 0, StudioAnchor::ClockFormat, on_off(false), on_off(cf.inline));
 
     push("neverCombine", t!("Не группировать окна", "Never Combine", zh: "从不合并窗口"), 6, 0, StudioAnchor::Interaction, on_off(false), on_off(crate::opt(Opt::NeverCombine) != 0));
@@ -92,6 +94,7 @@ pub(super) unsafe fn revert_key(key: &str) {
         "floating" => st::set_floating(false),
         "fitContent" => crate::set_opt(Opt::FitContent, 0),
         "autoHide" => st::set_autohide_mode(st::AutoHide::Off),
+        "appIconPx" => { crate::set_opt(Opt::AppIconPx, 0); reload_icons_if_needed(); }
         "primaryMonitor" => { crate::barmon::set_chosen(""); crate::refresh_windows(); }
         "secondBars" => second::set_enabled(true),
         "alignLeft" => st::set_align_left(!i18n::win11()),
@@ -101,7 +104,13 @@ pub(super) unsafe fn revert_key(key: &str) {
         "memWidget" => { crate::set_opt(Opt::MemWidget, 0); crate::widgets::poll(); }
         "gpuWidget" => { crate::set_opt(Opt::GpuWidget, 0); crate::widgets::poll(); }
         "showLunar" => crate::set_opt(Opt::ShowLunar, 0),
-        "showSeconds" => { let f = clock_format::current(); clock_format::save(clock_format::Format { seconds: false, ..f }); }
+        "showSeconds" => {
+            if !clock_format::custom_time() && crate::SHOW_SECONDS.get() {
+                crate::set_system_clock_seconds(false);
+            }
+            let f = clock_format::current();
+            clock_format::save(clock_format::Format { seconds: false, ..f });
+        }
         "clockInline" => { let f = clock_format::current(); clock_format::save(clock_format::Format { inline: false, ..f }); }
         "neverCombine" => { crate::set_opt(Opt::NeverCombine, 0); refresh_buttons(); }
         "indicator" => crate::set_opt(Opt::IndicatorStyle, 0),

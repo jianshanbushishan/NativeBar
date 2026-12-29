@@ -145,7 +145,7 @@ pub(crate) fn refresh_status() {
             t.retain(|x| {
                 let alive = IsWindow(x.hwnd) != 0;
                 if !alive {
-                    DestroyIcon(x.icon);
+                    icon_contrast::destroy_tray_icon(x.icon);
                 }
                 alive
             });
@@ -164,7 +164,7 @@ pub(crate) fn refresh_status() {
 /// Present devices Windows shows a Safely Remove Hardware icon for, by hotplug.dll's own rule: removable, not
 /// surprise-removal-ok, not a dock device; started unless eject-supported. None when the list cannot be read, so
 /// callers leave the icon alone.
-fn hotplug_device_count() -> Option<usize> {
+fn has_hotplug_device() -> Option<bool> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_DRP_CAPABILITIES, CM_Get_DevNode_Registry_PropertyW, CM_Get_DevNode_Status, DIGCF_ALLCLASSES, DIGCF_PRESENT,
         DN_STARTED, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
@@ -174,7 +174,7 @@ fn hotplug_device_count() -> Option<usize> {
         if set == 0 || set == -1 {
             return None;
         }
-        let mut count = 0usize;
+        let mut found = false;
         let mut idx = 0u32;
         loop {
             let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
@@ -192,11 +192,12 @@ fn hotplug_device_count() -> Option<usize> {
             let (mut status, mut problem): (u32, u32) = (0, 0);
             let started = CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) == 0 && status & DN_STARTED != 0;
             if is_hotplug_device(caps, started) {
-                count += 1;
+                found = true;
+                break;
             }
         }
         SetupDiDestroyDeviceInfoList(set);
-        Some(count)
+        Some(found)
     }
 }
 
@@ -228,7 +229,7 @@ pub(crate) fn prune_eject_icons() {
     if !TAPPS.with_borrow(|t| t.iter().any(|x| is_hotplug_window(x.hwnd))) {
         return;
     }
-    if hotplug_device_count() != Some(0) {
+    if has_hotplug_device() != Some(false) {
         return;
     }
     unsafe {
@@ -236,7 +237,7 @@ pub(crate) fn prune_eject_icons() {
             let n = t.len();
             t.retain(|x| {
                 if is_hotplug_window(x.hwnd) {
-                    DestroyIcon(x.icon);
+                    icon_contrast::destroy_tray_icon(x.icon);
                     false
                 } else {
                     true

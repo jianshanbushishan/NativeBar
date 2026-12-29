@@ -84,6 +84,7 @@ mod paint;
 mod progress; // an app's progress on its button
 mod events;
 mod clock;
+mod clock_width;
 mod appmenu;
 mod launch;
 mod snap;

@@ -1,5 +1,5 @@
 //! topbar: widgets: the network speed, read away from the bar's thread.
-use std::sync::Mutex;
+use super::sampling::Sampler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NetUnit {
@@ -46,13 +46,11 @@ pub(super) type Rates = Option<(Octets, Option<(u64, u64)>)>; // a reader's last
 
 /// The last octets. Windows takes 20 to 35 ms to list the adapters: a worker does it, and this asks it for the next ones.
 pub(super) fn net_octets() -> Option<Octets> {
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static LAST: Mutex<Option<Octets>> = Mutex::new(None);
-    crate::shared::spawn_one(&BUSY, || {
+    static NET: Sampler<Octets> = Sampler::new();
+    NET.read(|| || {
         let (rx, tx) = read_octets();
-        *LAST.lock().unwrap() = Some((std::time::Instant::now(), rx, tx));
-    });
-    *LAST.lock().unwrap()
+        (std::time::Instant::now(), rx, tx)
+    })
 }
 
 /// Bytes a second since the reader's last look; None until there were two. No newer octets yet: the same rates again.

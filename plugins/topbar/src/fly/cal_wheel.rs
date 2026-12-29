@@ -7,7 +7,7 @@ pub(super) mod glide;
 
 /// The wheel over the month card turns its pages: up is the month before.
 pub(super) unsafe fn month_wheel(hw: HWND, mut pt: POINT, wp: WPARAM) -> bool {
-    let cm = cal_metrics();
+    let cm = active_cal_metrics();
     if ScreenToClient(hw, &mut pt) == 0 || !(sc(cm.cal_y)..sc(cm.cal_y + cm.cal_h)).contains(&pt.y) {
         return false;
     }

@@ -80,6 +80,30 @@ pub(crate) unsafe fn relook(moved: bool) {
     crate::system_theme::sync();
     apply_opacity(bar);
     InvalidateRect(bar, null(), 0);
+    bar_timer::sync_geom_snapshot();
+}
+
+/// Lightweight repaint for visual/theme/behavior changes that do not alter bar geometry or work area.
+pub(crate) unsafe fn repaint_live_bar() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    crate::system_theme::sync();
+    apply_opacity(bar);
+    InvalidateRect(bar, null(), 0);
+    second::invalidate_opacity();
+}
+
+/// Opacity-only repaint path (skips work area, monitor sync, and system theme checks).
+pub(crate) unsafe fn repaint_bar_opacity() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    apply_opacity(bar);
+    InvalidateRect(bar, null(), 0);
+    second::invalidate_opacity();
 }
 
 pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
@@ -97,6 +121,7 @@ pub(super) fn flip(o: Opt) {
 
 pub(super) fn opt_name(o: Opt) -> &'static str {
     match o {
+        Opt::AppIconPx => "AppIconPx",
         Opt::BatterySaver => "BatterySaver",
         Opt::CompactStats => "CompactStats",
         Opt::CpuWidget => "CpuWidget",
@@ -252,7 +277,6 @@ pub(super) enum StudioAction {
     SetHideDelay(u32),
     SetHideSlide(u32),
     SetBarSize(u8),
-    SetIconSize(u8),
     SetMonitor(String),
     ToggleSecondBars,
     ToggleAltTabMon,
@@ -324,6 +348,7 @@ pub(super) struct StudioState {
     pub(super) status_msg: Option<(String, bool)>,
     pub(super) slider_tracks: Vec<(u32, RectI)>,
     pub(super) dragging_slider: Option<(u32, RectI)>,
+    pub(super) drag_opacity_pct: Option<u8>,
     pub(super) scroll_track: RectI,
     pub(super) dragging_scroll: Option<(i32, i32)>,
     pub(super) actions: HashMap<u32, StudioAction>,
@@ -364,6 +389,7 @@ impl Default for StudioState {
             status_msg: None,
             slider_tracks: Vec::new(),
             dragging_slider: None,
+            drag_opacity_pct: None,
             scroll_track: RectI::default(),
             dragging_scroll: None,
             actions: HashMap::new(),

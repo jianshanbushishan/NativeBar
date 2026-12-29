@@ -122,7 +122,7 @@ pub fn reset_custom() {
     let _ = try_reset_custom();
 }
 
-pub(super) fn save_colors(c: [u32; 8]) -> io::Result<()> {
+pub(super) fn save_colors_quiet(c: [u32; 8]) -> io::Result<()> {
     let text = colors_text(&c, "\n");
     let f = data_file("colors.txt").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
     if !text.is_empty() || f.exists() {
@@ -130,6 +130,11 @@ pub(super) fn save_colors(c: [u32; 8]) -> io::Result<()> {
     }
     windows_looks::clear();
     COLORS.store(c);
+    Ok(())
+}
+
+pub(super) fn save_colors(c: [u32; 8]) -> io::Result<()> {
+    save_colors_quiet(c)?;
     broadcast();
     Ok(())
 }

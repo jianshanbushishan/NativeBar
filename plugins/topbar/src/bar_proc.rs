@@ -196,7 +196,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let mut ab: APPBARDATA = zeroed();
             ab.cbSize = size_of::<APPBARDATA>() as u32;
             ab.hWnd = hwnd;
-            SHAppBarMessage(ABM_REMOVE, &mut ab);
+            tray::appbar::send_explorer_appbar(ABM_REMOVE, &mut ab);
             let [l, t, r, b] = tray::appbar::on_bar_destroy(barmon::rect());
             set_work_area(RECT { left: l, top: t, right: r, bottom: b });
             second::release();
@@ -217,7 +217,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
 
 unsafe fn reload_bar_opts(hwnd: HWND) {
     let rd = |f: &str| std::fs::read_to_string(options::appdata_file(f)).ok().and_then(|s| s.trim().parse::<u32>().ok());
-    let mut next = OPTS.map(|(_, f)| rd(f).unwrap_or(0));
+    let mut next = OPTS.map(|(o, f)| if matches!(o, Opt::StartGrid) { 0 } else { rd(f).unwrap_or(0) });
     next[Opt::Attention as usize] = attention::Mode::from_opt(next[Opt::Attention as usize]) as u32;
     let vals = options::opt_vals();
     let old = std::array::from_fn::<u32, { OPTS.len() }, _>(|i| vals[i].swap(next[i], Relaxed));

@@ -1,9 +1,17 @@
 use super::*;
 
-type FitAttempt = (isize, [i32; 4], [i32; 4], [i32; 4]);
+type FitAttempt = (isize, [i32; 4], [i32; 4], [i32; 4], [i32; 4]);
 
 thread_local! {
     static LAST_FIT_ATTEMPT: Cell<Option<FitAttempt>> = const { Cell::new(None) };
+}
+
+pub(super) fn reset_fit_attempt() {
+    LAST_FIT_ATTEMPT.set(None);
+}
+
+pub(crate) fn should_attempt_fit(prev: Option<FitAttempt>, cur: FitAttempt) -> bool {
+    prev != Some(cur)
 }
 
 pub(crate) fn frame_overhang(style: u32, r: RECT, old: RECT, sys_fx: i32, sys_fy: i32) -> (i32, i32) {
@@ -80,15 +88,16 @@ pub(crate) unsafe fn keep_maximized_clear_of_bar(w: HWND) {
         if cloaked != 0 || DwmGetWindowAttribute(w, 9, &mut visible as *mut _ as _, size_of::<RECT>() as u32) != 0 {
             return None;
         }
-        let (outer, visible) = (rect(outer), rect(visible));
+        let (outer, visible, cur_work) = (rect(outer), rect(visible), rect(mi.rcWork));
         let next = trim_reserved_edges(outer, visible, screen, work);
         if next == outer || next[0] >= next[2] || next[1] >= next[3] || IsHungAppWindow(w) != 0 {
             return None;
         }
-        Some(((w as isize, outer, visible, work), next))
+        Some(((w as isize, outer, visible, work, cur_work), next))
     };
     if let Some((attempt, [l, t, r, b])) = candidate() {
-        if LAST_FIT_ATTEMPT.replace(Some(attempt)) != Some(attempt) {
+        let prev = LAST_FIT_ATTEMPT.replace(Some(attempt));
+        if should_attempt_fit(prev, attempt) {
             SetWindowPos(w, null_mut(), l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     } else {
@@ -225,5 +234,18 @@ mod parked_tests {
             assert_eq!(parked, before);
             assert_ne!(shown, before); // on a monitor it is still clamped (#268)
         }
+    }
+
+    #[test]
+    fn should_attempt_fit_retries_when_live_work_area_changes() {
+        let outer = [-13, -13, 3853, 2173];
+        let visible = [0, 0, 3840, 2160];
+        let want = [0, 0, 3840, 2064];
+        let full = [0, 0, 3840, 2160];
+        let attempt_drifted = (0x1234, outer, visible, want, full);
+        let attempt_restored = (0x1234, outer, visible, want, want);
+        assert!(should_attempt_fit(None, attempt_drifted));
+        assert!(!should_attempt_fit(Some(attempt_drifted), attempt_drifted));
+        assert!(should_attempt_fit(Some(attempt_drifted), attempt_restored));
     }
 }

@@ -29,8 +29,11 @@ pub(super) fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) ->
 
 /// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.
 /// Discord's newer updater names that folder `phoenix-<version>` (#1742).
-pub(super) fn unversioned(exe: &str) -> String {
-    exe.split('\\').filter(|p| !p.strip_prefix("app-").or_else(|| p.strip_prefix("phoenix-")).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))).collect::<Vec<_>>().join(r"\")
+fn unversioned(exe: &str) -> impl Iterator<Item = &str> {
+    let mut parts = exe.split('\\').filter(|p| !p.strip_prefix("app-").or_else(|| p.strip_prefix("phoenix-"))
+        .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())));
+    // A path consisting solely of version components used to join to the empty string.
+    std::iter::once(parts.next().unwrap_or_default()).chain(parts)
 }
 
 /// A window of `exe` (with AppUserModelID `id`) belongs to a pin of another exe (#198): the same AppUserModelID, a pin of
@@ -40,16 +43,18 @@ pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str,
     if !aumid.is_empty() && aumid == id {
         return true;
     }
-    let args = args.to_lowercase();
-    if let (Some(dir), Some(at)) = (target.strip_suffix(r"\update.exe"), args.find("--processstart")) {
-        let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
-        return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
+    if let Some(dir) = target.strip_suffix(r"\update.exe") {
+        let args = args.to_lowercase();
+        if let Some(at) = args.find("--processstart") {
+            let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
+            return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
+        }
     }
     // Steam's windows are its browser helper's, deep in its own folder; its games lie elsewhere and stay their own programs
     if let Some(dir) = target.strip_suffix(r"\steam.exe") {
         return exe.ends_with(r"\steamwebhelper.exe") && exe.strip_prefix(dir).is_some_and(|r| r.starts_with(r"\bin\"));
     }
-    !exe.is_empty() && unversioned(target) == unversioned(exe)
+    !exe.is_empty() && unversioned(target).eq(unversioned(exe))
 }
 
 /// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app,
@@ -67,7 +72,7 @@ pub(super) fn pin_for_other_exe(p: &[Pin], exe: &str, id: &str) -> Option<usize>
 /// same file name, and both files call themselves the same. `name` gives a file's own name, or its bare file name when it
 /// has none; that says nothing, and neither does a host's or a bare Electron's. Paths are lower-case.
 pub(super) fn pin_of_a_copy(target: &str, exe: &str, name: impl Fn(&str) -> String) -> bool {
-    let file = |p: &str| p.rsplit('\\').next().unwrap_or("").to_string();
+    fn file(p: &str) -> &str { p.rsplit('\\').next().unwrap_or("") }
     let stem = file(exe);
     if stem.is_empty() || stem != file(target) || crate::grouping::is_host(exe) || stem == "electron.exe" {
         return false;

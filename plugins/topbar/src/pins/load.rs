@@ -167,6 +167,7 @@ pub(crate) unsafe fn load_pins() {
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     let files = arrange_pins(files, |f| pin_key(&wide(&f.to_string_lossy())), &fav, &order);
     PINS.set(load_pin_files(files));
+    note_icons_loaded();
     // topbar-taskband\pins.log: one line per pin, problems marked, so a blank icon or a dead pin shows up without looking at the bar
     let log: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}{} | {} {}\n", if x.icon.is_null() { "NO-ICON " } else { "" }, if !x.target.is_empty() && !std::path::Path::new(&x.target).exists() { "MISSING-TARGET" } else { "ok" }, x.target, x.args)).collect());
     let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);

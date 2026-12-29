@@ -37,7 +37,7 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
                     let tok = Tokens::for_style(style, hc, scale, 100);
                     let w = (HUB_W as f32 * scale).round() as i32;
                     let h = (HUB_H as f32 * scale).round() as i32;
-                    let mut state = HubState::new(mode.clone(), "v0.9.0".into(), "English", sample_lines());
+                    let mut state = HubState::new(mode.clone(), "v0.10.1".into(), "English", sample_lines());
                     state.dpi_scale = scale;
                     state.audit_expanded = expanded;
                     let (_frame, audit) = audit_scene(&tok, w, h, |ctx| {

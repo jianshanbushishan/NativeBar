@@ -91,8 +91,18 @@ unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32, allow_badge: bool)
     Variant(result)
 }
 
-/// Drops every cached contrast variant: tray icons are replaced and their handles reused, so an old bitmap keyed by a
-/// stale handle would otherwise be drawn for a new icon.
+/// A copied tray handle can be reused immediately. Retire only its variants, at every DPI.
+pub(crate) unsafe fn destroy_tray_icon(icon: HICON) {
+    if icon.is_null() { return; }
+    forget(icon as usize);
+    DestroyIcon(icon);
+}
+
+fn forget(handle: usize) {
+    ICONS.with_borrow_mut(|cache| cache.retain(|key, _| key.0 != handle));
+}
+
+/// Theme and bulk icon changes invalidate all variants.
 pub(super) fn clear_cache() {
     ICONS.with_borrow_mut(|c| c.clear());
 }
@@ -123,6 +133,17 @@ pub(super) unsafe fn draw_tray(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retiring_a_handle_preserves_unrelated_variants() {
+        ICONS.with_borrow_mut(|c| {
+            for (handle, size) in [(1, 16), (1, 24), (2, 16)] {
+                c.insert((handle, size, 0, 0, true), Variant(null_mut()));
+            }
+        });
+        forget(1);
+        ICONS.with_borrow(|c| assert_eq!(c.keys().map(|k| k.0).collect::<Vec<_>>(), [2]));
+        clear_cache();
+    }
     #[test]
     fn glyphs_follow_contrast_and_keep_alpha() {
         let mut white = [0xffffffff, 0x80808080, 0, 0];

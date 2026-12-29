@@ -22,7 +22,7 @@ pub(super) fn fly_hint(empty: bool) -> &'static str {
     if empty {
         t!("Больше значков нет", "No more icons", ar: "لا توجد أيقونات أخرى", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示", uk: "Більше значків немає", pl: "Brak kolejnych ikon")
     } else {
-        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ar: "النقر الأوسط أو Ctrl+النقر: نقل إلى الشريط", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列", uk: "Середня кнопка або Ctrl+клік: на панель", de: "Mittlere Maustaste oder Strg+Klick: auf die Leiste verschieben", pl: "Środkowy przycisk lub Ctrl+kliknięcie: przenieś na pasek")
+        ""
     }
 }
 
@@ -85,15 +85,20 @@ fn overflow_fits_both_axes_and_recovers_its_scale() {
 fn measure_fly(count: usize) -> (usize, i32, i32) {
     let (cell, pad) = (fly_px(FCELL), fly_px(8));
     let w = fly_width(fly_cols(count), cell, pad);
-    let hint_h = unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        let f = hint_font(fly_px(12));
-        let of = SelectObject(dc, f);
-        let (_, bh) = winrust_common::dwrite::measure_text(dc, fly_hint(count == 0), w - 2 * fly_px(10), DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
-        SelectObject(dc, of);
-        DeleteObject(f);
-        DeleteDC(dc);
-        bh + fly_px(4) // the wrapped hint plus the gap under the icon grid the painter leaves
+    let hint = fly_hint(count == 0);
+    let hint_h = if hint.is_empty() {
+        0
+    } else {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let f = hint_font(fly_px(12));
+            let of = SelectObject(dc, f);
+            let (_, bh) = winrust_common::dwrite::measure_text(dc, hint, w - 2 * fly_px(10), DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
+            SelectObject(dc, of);
+            DeleteObject(f);
+            DeleteDC(dc);
+            bh + fly_px(4) // the wrapped hint plus the gap under the icon grid the painter leaves
+        }
     };
     fly_dimensions(count, hint_h, cell, pad)
 }
@@ -267,5 +272,12 @@ pub(super) unsafe fn release_fly_press(hwnd: HWND, lp: LPARAM, press: FlyPress) 
             }
         });
     }
+}
+
+#[test]
+fn non_empty_overflow_has_no_footer_hint() {
+    assert!(fly_hint(false).is_empty());
+    assert!(!fly_hint(true).is_empty());
+    assert_eq!(fly_dimensions(3, 0, 38, 8), (3, 130, 54));
 }
 

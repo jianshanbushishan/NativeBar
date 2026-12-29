@@ -380,3 +380,56 @@ fn left_and_right_secondary_bars_stack_with_third_party_appbars() {
     assert_eq!(hidden_own, side);
     assert_eq!(reg.work_for(side, hidden_own), [2020, 50, 3840, 1280]);
 }
+
+#[test]
+fn pack_appbar_msg_roundtrips_through_parse_appbar_msg() {
+    let mut ab: APPBARDATA = unsafe { zeroed() };
+    ab.cbSize = size_of::<APPBARDATA>() as u32;
+    ab.hWnd = 0x8001_0020usize as HWND;
+    ab.uCallbackMessage = 0x8001;
+    ab.uEdge = ABE_BOTTOM;
+    ab.rc = RECT { left: -1920, top: 2064, right: 0, bottom: 2160 };
+    ab.lParam = -7;
+
+    let packed = pack_appbar_msg(&ab, ABM_SETPOS, 0x1234_5678, 4242);
+    let parsed = parse_appbar_msg(&packed).expect("packed message parses");
+    assert_eq!(parsed, AppBarMsg {
+        cb_size: 0x28,
+        hwnd: 0x8001_0020,
+        callback: 0x8001,
+        edge: ABE_BOTTOM,
+        rc: [-1920, 2064, 0, 2160],
+        lparam: -7,
+        message: ABM_SETPOS,
+        shared: 0x1234_5678,
+        pid: 4242,
+    });
+
+    let zero_shared = pack_appbar_msg(&ab, ABM_NEW, 0, 0);
+    let parsed_zero = parse_appbar_msg(&zero_shared).expect("zero shared parses");
+    assert_eq!((parsed_zero.message, parsed_zero.shared, parsed_zero.pid), (ABM_NEW, 0, 0));
+}
+
+#[test]
+fn write_shared_and_read_shared_roundtrip() {
+    unsafe {
+        let buf = SharedBuf::new();
+        assert!(write_shared(buf.h as usize, buf.pid, Some(ABE_BOTTOM), [0, 2064, 3840, 2160]));
+        assert_eq!(read_shared(buf.h as usize, buf.pid), Some((ABE_BOTTOM, [0, 2064, 3840, 2160])));
+        assert_eq!(read_shared(0, buf.pid), None);
+        assert_eq!(read_shared(buf.h as usize, 0), None);
+    }
+}
+
+#[test]
+fn filter_autohide_bar_masks_hidden_explorer_taskbar_only() {
+    let exp = 0x2012Aisize;
+    let third_party = 0x99999isize;
+    // Hidden Explorer taskbar is masked when topbar is not auto-hidden or on another edge.
+    assert_eq!(filter_autohide_bar(exp, true, false, ABE_BOTTOM, ABE_BOTTOM), 0);
+    assert_eq!(filter_autohide_bar(exp, true, true, ABE_TOP, ABE_BOTTOM), 0);
+    assert_eq!(filter_autohide_bar(exp, true, true, ABE_BOTTOM, ABE_BOTTOM), exp);
+    // Third-party auto-hide AppBars and null answers pass through unchanged.
+    assert_eq!(filter_autohide_bar(third_party, false, false, ABE_BOTTOM, ABE_BOTTOM), third_party);
+    assert_eq!(filter_autohide_bar(0, false, false, ABE_BOTTOM, ABE_BOTTOM), 0);
+}

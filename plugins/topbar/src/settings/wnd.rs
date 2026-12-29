@@ -244,10 +244,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     if !s.locked {
                         let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
                         let pct = (frac * 100.0).round() as u8;
-                        actions::apply_opacity_pct(pct);
-                        return true;
+                        if s.drag_opacity_pct != Some(pct) {
+                            s.drag_opacity_pct = Some(pct);
+                            actions::preview_opacity_pct(pct);
+                            return true;
+                        }
+                        return false;
                     }
                     s.dragging_slider = None;
+                    s.drag_opacity_pct = None;
                     return false;
                 }
                 if let Some((start_y, start_off)) = s.dragging_scroll {
@@ -259,7 +264,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 false
             });
             if handled_drag {
-                relook(false);
                 InvalidateRect(h, null(), 0);
                 return 0;
             }
@@ -306,10 +310,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             });
             match press {
                 Press::Slider(id, track, pct) => {
-                    STUDIO.with_borrow_mut(|s| s.dragging_slider = Some((id, track)));
+                    STUDIO.with_borrow_mut(|s| {
+                        s.dragging_slider = Some((id, track));
+                        s.drag_opacity_pct = Some(pct);
+                    });
                     SetCapture(h);
-                    actions::apply_opacity_pct(pct);
-                    relook(false);
+                    actions::preview_opacity_pct(pct);
                 }
                 Press::Scroll(sy, off) => {
                     STUDIO.with_borrow_mut(|s| s.dragging_scroll = Some((sy, off)));
@@ -326,11 +332,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             InvalidateRect(h, null(), 0);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            STUDIO.with_borrow_mut(|s| {
+            let commit_opacity = STUDIO.with_borrow_mut(|s| {
                 s.pressed_id = None;
                 s.dragging_slider = None;
                 s.dragging_scroll = None;
+                s.drag_opacity_pct.take()
             });
+            if let Some(pct) = commit_opacity {
+                actions::apply_opacity_pct(pct);
+            }
             if msg == WM_LBUTTONUP {
                 ReleaseCapture();
             }

@@ -158,12 +158,7 @@ pub(super) fn cal_metrics_for(
     m
 }
 
-pub(super) fn cal_metrics() -> CalMetrics {
-    let note_count = if cal_notifs_on() {
-        crate::notif::merged_snapshot().map_or(0, |v| v.len())
-    } else {
-        0
-    };
+pub(super) fn cal_metrics_with_count(note_count: usize) -> CalMetrics {
     let today = local_ymd();
     let picked = pick_day();
     let has_tag = crate::lunar::from_solar(picked.0, picked.1, picked.2)
@@ -180,6 +175,15 @@ pub(super) fn cal_metrics() -> CalMetrics {
         todo_rows,
         logical_room(),
     )
+}
+
+pub(super) fn cal_metrics() -> CalMetrics {
+    let note_count = if cal_notifs_on() {
+        crate::notif::merged_snapshot().map_or(0, |v| v.len())
+    } else {
+        0
+    };
+    cal_metrics_with_count(note_count)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

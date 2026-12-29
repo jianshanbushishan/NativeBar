@@ -138,6 +138,10 @@ impl CachedU8 {
     pub(super) fn set(&self, val: u8, text: &str) -> io::Result<()> {
         self.set_in(data_dir().as_deref(), val, text)
     }
+    pub(super) fn store_memory(&self, val: u8) {
+        self.val.store(val, Relaxed);
+        self.at.store(now_ms().max(1), Relaxed);
+    }
     pub(super) fn invalidate(&self) {
         self.at.store(0, Relaxed);
     }

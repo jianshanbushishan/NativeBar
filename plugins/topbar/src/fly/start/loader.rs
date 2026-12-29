@@ -70,6 +70,10 @@ pub fn load_apps() {
     // The Windows-style list needs current targets for deduplication and filtering.
     // The full list uses the previous cache for the dock as before.
     let mut links = LNK_SEEN.lock().unwrap().take().filter(|_| !like).unwrap_or_default();
+    if !links.is_empty() {
+        let live: HashSet<_> = v.iter().map(|a| a.path.as_slice()).collect();
+        links.retain(|path, _| live.contains(path.as_slice()));
+    }
     // Resolve the shortcuts concurrently with AppsFolder. Avoid creating a thread for every link.
     let missing: Vec<_> = v.iter().map(|a| a.path.as_slice()).filter(|p| !links.contains_key(*p)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -163,7 +167,8 @@ pub fn load_apps() {
             }
         });
     }
-    *LNK_SEEN.lock().unwrap() = Some(links);
+    // Windows-style discovery always resolves current targets, so only the full list reuses this map.
+    if !like { *LNK_SEEN.lock().unwrap() = Some(links); }
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
     v.dedup_by(|a, b| a.lower == b.lower);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
@@ -171,17 +176,13 @@ pub fn load_apps() {
     v.iter().filter_map(|a| a.group.clone()).for_each(|g| *count.entry(g).or_default() += 1);
     v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
-    // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
-    // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
-    // scrolling caught blank rows).
-    let px = icon_px().max(sc(48)).max(16);
     uninstall::refresh(&v);
-    // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
-    // and repaint itself whole for each of them, in the middle of its own animation.
     let mut apps = APPS.lock().unwrap();
     let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path);
-    let had: HashSet<&[u16]> = apps.iter().map(|a| a.path.as_slice()).collect();
-    let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group && !had.contains(a.path.as_slice())).map(|a| a.path.clone()).collect();
+    // Prime the first few screens once. Visible rows and their neighbors drive further requests.
+    let warm: Vec<_> = if apps.is_empty() {
+        v.iter().filter(|a| !a.is_group).take(START_PREFETCH).map(|a| a.path.clone()).collect()
+    } else { Vec::new() };
     if !same {
         *apps = v;
         APPS_GEN.fetch_add(1, Release);
@@ -192,9 +193,8 @@ pub fn load_apps() {
     if same {
         return;
     }
-    for path in warm {
-        enqueue_icon(path, px);
-    }
+    let px = icon_px().max(sc(48)).max(16);
+    for path in warm { prefetch_icon(&path, px); }
     let hw = START_HW.load(Relaxed);
     if hw != 0 {
         unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };

@@ -102,7 +102,7 @@ fn draw_scenes(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
                 4051,
                 inner.next(tile_h),
                 t!("Экономия от батареи", "Battery Saver Throttling", zh: "电池模式自动节能"),
-                t!("Реже обновляет датчики при работе от аккумулятора", "Throttles telemetry sampling on DC battery", zh: "降低毛玻璃开销与采样频率"),
+                t!("Реже обновляет датчики при работе от аккумулятора", "Throttles telemetry sampling on DC battery", zh: "电池供电时降低硬件监控采样频率（5s）"),
                 bat_on,
                 bt,
                 !state.locked,

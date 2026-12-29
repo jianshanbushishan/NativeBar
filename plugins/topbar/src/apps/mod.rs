@@ -24,7 +24,7 @@ mod winfilter;
 pub(crate) use exe::{exe_of, exe_raw, collect, hidden_window_of, app_has_tray_icon, expand_env, lnk_path, read_link, lnk_target};
 pub(crate) use winfilter::{hidden_pin_action, PinAction};
 use exe::resolve_cmd;
-pub(crate) use icons::{lnk_icon_at, lnk_icon, icon_px, labeled_icon_cap, item_icon, reload_icons};
+pub(crate) use icons::{lnk_icon_at, lnk_icon, icon_px, labeled_icon_cap, item_icon, note_icons_loaded, reload_icons, reload_icons_if_needed};
 use icons::msix_exe_icon;
 pub(crate) use process::{end_app, end_app_later};
 pub(crate) use win_icon::{is_app_frame, win_icon, store_frame_aumid, store_icon_at};

@@ -36,7 +36,7 @@ pub(crate) fn reset_locked() {
 
 pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] {
     OPT_VALS.get_or_init(|| {
-        let mut vals = OPTS.map(|(_, f)| read_opt_file(f).unwrap_or(0));
+        let mut vals = OPTS.map(|(o, f)| if matches!(o, Opt::StartGrid) { 0 } else { read_opt_file(f).unwrap_or(0) });
         vals[Opt::Attention as usize] = attention::Mode::from_opt(vals[Opt::Attention as usize]) as u32;
         vals.map(Into::into)
     })

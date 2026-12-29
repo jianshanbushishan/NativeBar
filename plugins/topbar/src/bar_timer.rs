@@ -3,17 +3,52 @@
 
 use super::*;
 
-thread_local! {
-    static LAST_STYLE: Cell<Option<i18n::style::Style>> = const { Cell::new(None) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BarGeomKey {
+    side: i18n::style::Side,
+    bar_size: u8,
+    autohide: i18n::style::AutoHide,
+    floating: bool,
+    dock: bool,
+    corners: i18n::style::Corners,
 }
 
-/// Applies a full style transition (from a broadcast or a direct `style.txt` edit on disk).
+fn current_geom_key() -> BarGeomKey {
+    BarGeomKey {
+        side: i18n::style::side(),
+        bar_size: i18n::style::bar_size(),
+        autohide: i18n::style::autohide_mode(),
+        floating: i18n::style::floating(),
+        dock: crate::dock(),
+        corners: i18n::style::corners(),
+    }
+}
+
+thread_local! {
+    static LAST_STYLE: Cell<Option<i18n::style::Style>> = const { Cell::new(None) };
+    static LAST_GEOM: Cell<Option<BarGeomKey>> = const { Cell::new(None) };
+}
+
+/// Records the geometry currently applied to the live bar so a following broadcast skips redundant relayout.
+pub(crate) fn sync_geom_snapshot() {
+    LAST_GEOM.set(Some(current_geom_key()));
+}
+
+/// Applies a style transition (from a broadcast or a direct `style.txt` edit on disk),
+/// reloading icons only when `icon_px()` changed and re-placing only when geometry changed.
 pub(crate) unsafe fn apply_style_change(hwnd: HWND) {
     LAST_STYLE.set(Some(style()));
     clear_clock_prefs();
-    reload_icons();
-    relook(true);
-    second::invalidate();
+    icon_contrast::clear_cache();
+    reload_icons_if_needed();
+    let geom = current_geom_key();
+    let geom_changed = LAST_GEOM.replace(Some(geom)).is_none_or(|prev| prev != geom);
+    if geom_changed {
+        relook(true);
+        second::invalidate();
+    } else {
+        settings::repaint_live_bar();
+    }
     if !hwnd.is_null() {
         InvalidateRect(hwnd, null(), 0);
     }
@@ -35,14 +70,11 @@ pub(crate) fn should_defer_for_slide(sliding: bool, overdue: bool) -> bool {
 
 /// Smart Scene gate: pauses telemetry polling in fullscreen games/videos (when enabled)
 /// and throttles polling to every 5s on DC battery when Battery Saver is active.
-pub(crate) fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: bool, battery_saver: bool, on_battery: bool, tick: u32) -> bool {
-    if game_silent && fullscreen_or_busy {
-        return false;
-    }
+fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: impl FnOnce() -> bool, battery_saver: bool, on_battery: bool, tick: u32) -> bool {
     if battery_saver && on_battery && !tick.is_multiple_of(5) {
         return false;
     }
-    true
+    !game_silent || !fullscreen_or_busy()
 }
 
 pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
@@ -111,12 +143,9 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             }
         }
         _ if wp == LANG_TIMER => {
-            if opt(Opt::NoLang) == 0 {
-                refresh_lang();
-            }
+            lang::poll_language(hwnd);
             drop_target::poll();
             popups::poll_brightness_osd();
-            lang::sync_poll_rate(hwnd);
         }
         _ if wp == 9 => {
             let (pct, ac) = BAT.get();
@@ -191,9 +220,9 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
             refresh_status();
             let (bat_pct, bat_ac) = BAT.get();
-            let poll_ok = should_poll_widgets(
+            let poll_ok = widgets::enabled() && should_poll_widgets(
                 opt(Opt::NoGameSilent) == 0,
-                FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
+                || FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
                 opt(Opt::BatterySaver) != 0,
                 bat_pct >= 0 && !bat_ac,
                 TICK.get(),
@@ -231,10 +260,10 @@ mod tests {
 
     #[test]
     fn smart_scenes_gate_widget_polling() {
-        assert!(!should_poll_widgets(true, true, false, false, 0));
-        assert!(should_poll_widgets(false, true, false, false, 1));
-        assert!(!should_poll_widgets(false, false, true, true, 3));
-        assert!(should_poll_widgets(false, false, true, true, 5));
-        assert!(should_poll_widgets(false, false, true, false, 3));
+        assert!(!should_poll_widgets(true, || true, false, false, 0));
+        assert!(should_poll_widgets(false, || unreachable!(), false, false, 1));
+        assert!(!should_poll_widgets(true, || unreachable!(), true, true, 3));
+        assert!(should_poll_widgets(true, || false, true, true, 5));
+        assert!(should_poll_widgets(true, || false, true, false, 3));
     }
 }

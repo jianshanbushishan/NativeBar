@@ -113,7 +113,7 @@ pub(crate) unsafe fn start(window: HWND, index: Option<usize>, system: i32, icon
         app.notify(true, anchor);
         SetTimer(bar, TIMER, 700, None); // keepalive only, never a delay before opening
     }
-    present(bar);
+    present(bar, false);
 }
 
 pub(crate) unsafe fn leave(window: HWND) {
@@ -136,7 +136,7 @@ fn has_text(tip: &str, key: &str) -> bool {
 }
 
 // NIM_MODIFY during blinking must not restart the hover or reopen a client's popup.
-pub(crate) unsafe fn refresh() {
+pub(crate) unsafe fn refresh(tip_changed: Option<usize>) {
     let Some(mut active) = ACTIVE.get() else { return };
     let Some(old) = active.owner else { return };
     let info = TAPPS.with_borrow(|icons| icons.iter().find(|i| !i.hidden && i.hwnd == old.hwnd && i.uid == old.uid && i.guid == old.guid)
@@ -151,7 +151,10 @@ pub(crate) unsafe fn refresh() {
     ACTIVE.set(Some(active));
     if old != owner {
         owner.notify(true, active.anchor);
-        present(BAR.load(Relaxed) as HWND);
+        present(BAR.load(Relaxed) as HWND, false);
+    } else if text && !owner.custom && tip_changed.is_some_and(|i| icon_rect(i).is_some()) && !popups::tip_is_osd() {
+        // Update just the hovered tooltip, without repainting the bar or restarting a custom popup.
+        present(BAR.load(Relaxed) as HWND, true);
     }
 }
 
@@ -174,10 +177,10 @@ pub(crate) unsafe fn show(bar: HWND) {
         return;
     }
     moved(active.window);
-    present(bar);
+    present(bar, false);
 }
 
-unsafe fn present(bar: HWND) {
+unsafe fn present(bar: HWND, update_text: bool) {
     let Some(mut active) = ACTIVE.get() else { return };
     let center = active.anchor.center();
     let text = if let Some(app) = active.owner {
@@ -192,7 +195,7 @@ unsafe fn present(bar: HWND) {
         }
         tip
     } else { tip_text(active.system) };
-    if !active.visible {
+    if !active.visible || update_text {
         active.visible = crate::popups::show_tip_at(text, center.x, Some(active.anchor));
     }
     ACTIVE.set(Some(active));

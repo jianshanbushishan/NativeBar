@@ -20,7 +20,7 @@ mod windows_looks;
 pub use bar::{
     AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, OPACITIES, SIDES, Side, align_left,
     alttab_per_monitor, autohide, autohide_mode, bar_opacity, bar_size, floating, icon_size,
-    reset_side, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, set_bar_size,
+    preview_bar_opacity, reset_side, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, set_bar_size,
     set_floating, set_icon_size, set_side, set_start_left, set_tray_all, side, start_left,
     tray_all, try_set_align_left, try_set_autohide_mode, try_set_bar_opacity, try_set_bar_size,
     try_set_icon_size, try_set_side, try_set_start_left,
@@ -36,14 +36,14 @@ pub use palette::{
     reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
 };
 pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, read_or_missing, write_atomic_bytes};
-pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
+pub use themes::{Theme, reset_all, reset_all_quiet, save_themes, themes, themes_from_text, themes_text};
 pub use windows_looks::{WindowsLooks, refresh_windows_look, windows_looks};
 
 use bar::{clear_tray_all, invalidate_all as invalidate_bar, invalidate_opacity};
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
 use corners::{invalidate_corners, square_with};
 use fonts::invalidate_fonts;
-use palette::{colors_text, invalidate_colors, parse_colors, read_colors, save_colors};
+use palette::{colors_text, invalidate_colors, parse_colors, read_colors, save_colors, save_colors_quiet};
 pub(crate) use storage::{read_file, write_file};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,11 +132,17 @@ pub fn bar_style() -> Style {
     ALL[CUR.load(Relaxed) as usize % ALL.len()]
 }
 
-/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
-pub fn try_set_style(s: Style) -> io::Result<()> {
+/// Switches this process and writes the choice without broadcasting a repaint yet.
+pub fn try_set_style_quiet(s: Style) -> io::Result<()> {
     write_file("style.txt", s.name())?;
     windows_looks::clear();
     store(s);
+    Ok(())
+}
+
+/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
+pub fn try_set_style(s: Style) -> io::Result<()> {
+    try_set_style_quiet(s)?;
     broadcast();
     Ok(())
 }

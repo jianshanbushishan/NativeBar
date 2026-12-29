@@ -321,11 +321,7 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
 
     // 2. Surface, Opacity, OLED & live WCAG Contrast Auto-Fix
     let op = st::bar_opacity();
-    let corner_idx = match st::corners() {
-        Corners::Style => 0,
-        Corners::Round => 1,
-        Corners::Square => 2,
-    };
+    let corner_idx = usize::from(st::corners() == Corners::Square);
     let dim_on = crate::dim::enabled();
     let mut s_heights = vec![row_h, row_h, tile_h, tile_h];
     if dim_on {
@@ -348,9 +344,8 @@ fn draw_theme_and_surface(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mu
             state.slider_tracks.push((1211, track_r));
 
             state.bind(1220, StudioAction::SetCorners(Corners::Style));
-            state.bind(1221, StudioAction::SetCorners(Corners::Round));
-            state.bind(1222, StudioAction::SetCorners(Corners::Square));
-            draw_segmented_row(ctx, 1220, inner.next(row_h), t!("Углы", "Corners", zh: "圆角风格"), "", &[t!("Тема", "Theme", zh: "随主题"), t!("Скругл.", "Round", zh: "圆角"), t!("Прямые", "Square", zh: "直角")], corner_idx);
+            state.bind(1221, StudioAction::SetCorners(Corners::Square));
+            draw_segmented_row(ctx, 1220, inner.next(row_h), t!("Углы", "Corners", zh: "圆角风格"), "", &[t!("Скругл.", "Round", zh: "圆角"), t!("Прямые", "Square", zh: "直角")], corner_idx);
 
             let c1 = row_cells(inner.next(tile_h), 2, m.gap_row);
             let flat = crate::opt(Opt::FlatBar) != 0;

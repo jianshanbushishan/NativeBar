@@ -9,7 +9,7 @@ pub(in crate::fly) fn start_vp_bottom() -> i32 {
 
 /// Stable sort for the grouped view: the displayed bucket is the primary key, so equal letters stay one section.
 fn sort_grouped(f: &mut [usize], bucket: impl Fn(usize) -> String) {
-    f.sort_by_key(|&i| bucket(i));
+    f.sort_by_cached_key(|&i| bucket(i));
 }
 
 pub(super) fn start_vp_h() -> i32 {

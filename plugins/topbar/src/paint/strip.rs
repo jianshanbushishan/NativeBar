@@ -13,7 +13,7 @@ thread_local! {
 fn frame_key(cr: RECT, alpha: u8) -> u64 {
     let p = pal();
     let s = style();
-    super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), format!("{s:?}"), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha))
+    super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), s.name(), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha))
 }
 
 pub(super) unsafe fn note_frame(cr: RECT, alpha: u8) {
@@ -44,7 +44,8 @@ pub(super) unsafe fn repaint(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: 
     let (w, h) = (cr.right, cr.bottom);
     let (x, end, inset) = SLOT.get();
     let (left, right) = super::scope::paint_span((w, h), [d.left, d.top, d.right, d.bottom], (strip_left(x), end));
-    if (left, right) == (0, w) || crate::dim::amount(hwnd) > 0 { return false; } // only the full repaint darkens a dimmed bar
+    if (left, right) == (0, w) { return false; }
+    let dim_amount = crate::dim::amount(hwnd);
 
     if !super::scope::strip_matches(FRAME_KEY.get(), frame_key(cr, alpha)) {
         if alpha == 255 { InvalidateRect(hwnd, null(), 0); }
@@ -59,19 +60,35 @@ pub(super) unsafe fn repaint(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: 
         SelectObject(dc, old);
     };
     if BitBlt(dc, left, 0, right - left, h, bg_layer(wdc, cr), left, 0, SRCCOPY) == 0 { return false; }
-    if bits.is_null() {
+    if alpha == 255 {
         draw();
+        if dim_amount > 0 && !bits.is_null() {
+            GdiFlush();
+            for row in std::slice::from_raw_parts_mut(bits, (w * h) as usize).chunks_exact_mut(w as usize) {
+                crate::dim::darken_pixels(&mut row[left as usize..right as usize], dim_amount);
+            }
+        }
         return BitBlt(wdc, left, 0, right - left, h, dc, left, 0, SRCCOPY) != 0;
     }
+    if bits.is_null() { return false; }
     // The rest of the DIB is already premultiplied. Only snapshot and composite these columns.
     let pixels = || {
         GdiFlush();
         std::slice::from_raw_parts_mut(bits, (w * h) as usize).chunks_exact_mut(w as usize)
             .flat_map(|row| &mut row[left as usize..right as usize])
     };
-    let bg: Vec<_> = pixels().map(|p| { *p &= 0x00FF_FFFF; *p }).collect();
+    let mut bg = BG_SNAP.take();
+    bg.clear();
+    bg.reserve(((right - left) * h) as usize);
+    bg.extend(pixels().map(|p| { *p &= 0x00FF_FFFF; *p }));
     draw();
-    pixels().zip(bg).for_each(|(p, b)| *p = composite_pixel(b, *p, alpha));
+    pixels().zip(&bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
+    BG_SNAP.set(bg);
+    if dim_amount > 0 {
+        for row in std::slice::from_raw_parts_mut(bits, (w * h) as usize).chunks_exact_mut(w as usize) {
+            crate::dim::darken_pixels(&mut row[left as usize..right as usize], dim_amount);
+        }
+    }
     let size = SIZE { cx: w, cy: h };
     let from = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };

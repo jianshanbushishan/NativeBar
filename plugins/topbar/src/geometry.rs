@@ -19,8 +19,8 @@ pub(super) fn vert() -> bool {
 }
 
 /// Whether the bottom-edge bar uses the floating layout.
-pub(super) fn floats(s: Style, side: i18n::style::Side, autohide: bool, enabled: bool, float_dock: bool) -> bool {
-    side == i18n::style::Side::Bottom && (s == Style::Dock || float_dock || (autohide && enabled))
+pub(super) fn floats(s: Style, side: i18n::style::Side, _autohide: bool, enabled: bool, float_dock: bool) -> bool {
+    side == i18n::style::Side::Bottom && (s == Style::Dock || float_dock || enabled)
 }
 
 pub(super) fn floating_bar() -> bool {
@@ -185,14 +185,7 @@ pub(super) fn clock_w() -> i32 {
 }
 
 pub(super) fn clock_width_for() -> i32 {
-    unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
-        let dc = CreateCompatibleDC(null_mut());
-        let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
-        DeleteDC(dc);
-        w
-    }
+    clock_width::clock_cell()
 }
 
 pub(super) fn clock_cell_w(tw: i32, dw: i32) -> i32 {

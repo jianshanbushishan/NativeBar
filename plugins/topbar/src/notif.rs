@@ -1,6 +1,6 @@
 //! The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses them.
 //! The calls wait, so they run in a thread; the flyout paints the last answer.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}};
 use std::time::{Duration, Instant, SystemTime};
 use windows::UI::Notifications::{KnownNotificationBindings, Management::UserNotificationListener, Management::UserNotificationListenerAccessStatus, NotificationKinds, UserNotification};
@@ -153,37 +153,91 @@ impl Snapshot {
     }
 }
 
+const DISMISS_GRACE: Duration = Duration::from_secs(6);
+
+#[derive(Default)]
+struct DismissGuard {
+    epoch: u64,
+    pending: Option<HashMap<u32, Instant>>,
+}
+
+impl DismissGuard {
+    const fn new() -> Self { Self { epoch: 0, pending: None } }
+
+    fn epoch(&self) -> u64 { self.epoch }
+
+    fn prune(&mut self, now: Instant) {
+        if let Some(pending) = self.pending.as_mut() {
+            pending.retain(|_, deadline| *deadline > now);
+        }
+    }
+
+    fn record_dismissed(&mut self, ids: &[u32], now: Instant) -> u64 {
+        self.prune(now);
+        self.epoch = self.epoch.wrapping_add(1);
+        if !ids.is_empty() {
+            let deadline = now + DISMISS_GRACE;
+            let pending = self.pending.get_or_insert_with(HashMap::new);
+            for &id in ids {
+                pending.insert(id, deadline);
+            }
+        }
+        self.epoch
+    }
+
+    fn apply_read(&mut self, expected_epoch: u64, now: Instant, next: Option<Vec<Note>>) -> Option<Option<Vec<Note>>> {
+        if self.epoch != expected_epoch {
+            return None;
+        }
+        self.prune(now);
+        let filtered = next.map(|mut v| {
+            if let Some(pending) = self.pending.as_ref() {
+                v.retain(|n| !pending.contains_key(&n.id));
+            }
+            v
+        });
+        Some(filtered)
+    }
+}
+
 static LAST_SNAP: Mutex<Option<Snapshot>> = Mutex::new(None);
+static DISMISS_GUARD: Mutex<DismissGuard> = Mutex::new(DismissGuard::new());
 
 fn poll_due() -> bool { LAST_SNAP.lock().unwrap().as_ref().is_none_or(|s| s.due(stamp(), s.at.elapsed())) }
 
-fn refresh_list(force: bool) {
+fn refresh_list(force: bool, expected_epoch: Option<u64>) -> bool {
     let mut last = LAST_SNAP.lock().unwrap();
-    if !force && last.as_ref().is_some_and(|s| !s.due(stamp(), s.at.elapsed())) { return; }
-    let next = read().ok().flatten();
+    if !force && last.as_ref().is_some_and(|s| !s.due(stamp(), s.at.elapsed())) { return false; }
+    let epoch = expected_epoch.unwrap_or_else(|| DISMISS_GUARD.lock().unwrap().epoch());
+    let Ok(raw_next) = read() else { return false; };
     let mut list = LIST.lock().unwrap();
+    let Some(next) = DISMISS_GUARD.lock().unwrap().apply_read(epoch, Instant::now(), raw_next) else {
+        return false;
+    };
     let delay = Snapshot::next_delay(last.as_ref(), *list == next); // back off unrelated writes; sample after enumeration
     *list = next;
     *last = Some(Snapshot { files: stamp(), at: Instant::now(), delay });
+    true
 }
 
 /// Timer ticks share a cache. Opening the calendar and user actions force a read.
-fn run(f: Option<Box<dyn FnOnce(&UserNotificationListener) + Send>>, force: bool) {
+fn run(f: Option<Box<dyn FnOnce(&UserNotificationListener) + Send>>, force: bool, expected_epoch: Option<u64>) {
     let Some(guard) = (if force { Some(BUSY.enter()) } else { BUSY.try_enter() }) else { return };
     crate::shared::spawn(move || {
         let _busy = guard;
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         if let Some(f) = f && let Ok(l) = UserNotificationListener::Current() { f(&l); }
-        refresh_list(force);
-        remember_list();
+        if refresh_list(force, expected_epoch) {
+            remember_list();
+        }
     });
 }
 
-pub fn refresh() { run(None, false); }
+pub fn refresh() { run(None, false, None); }
 
 pub fn opened() {
     remember_list();
-    run(None, true);
+    run(None, true, None);
 }
 
 const MAX_SEEN: usize = 1024;
@@ -286,7 +340,7 @@ pub fn poll(pop: bool) {
     crate::shared::spawn(move || {
         let _busy = guard;
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-        refresh_list(false);
+        if !refresh_list(false, None) { return; }
         let new = LIST.lock().unwrap().as_ref().map(|v| fresh(&mut SEEN.lock().unwrap(), v)); // also without `pop`: what came meanwhile is no news later
         if let Some(new) = new {
             if pop && !new.is_empty() && welcome() {
@@ -325,11 +379,15 @@ pub fn dismiss(id: u32) {
         LOCAL_GEN.fetch_add(1, Relaxed);
         return;
     }
-    if let Some(v) = LIST.lock().unwrap().as_mut() {
-        v.retain(|n| n.id != id); // the row goes at once; the read after corrects it
-    }
+    let epoch = {
+        let mut list = LIST.lock().unwrap();
+        if let Some(v) = list.as_mut() {
+            v.retain(|n| n.id != id); // the row goes at once; the read after corrects it
+        }
+        DISMISS_GUARD.lock().unwrap().record_dismissed(&[id], Instant::now())
+    };
     record_seen(&mut SEEN.lock().unwrap(), &[id]);
-    run(Some(Box::new(move |l| _ = l.RemoveNotification(id))), true);
+    run(Some(Box::new(move |l| _ = l.RemoveNotification(id))), true, Some(epoch));
 }
 
 pub fn clear() {
@@ -340,14 +398,19 @@ pub fn clear() {
             LOCAL_GEN.fetch_add(1, Relaxed);
         }
     }
-    let ids: Vec<u32> = LIST.lock().unwrap().as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
+    let (ids, epoch) = {
+        let mut list = LIST.lock().unwrap();
+        let ids: Vec<u32> = list.as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
+        let epoch = DISMISS_GUARD.lock().unwrap().record_dismissed(&ids, Instant::now());
+        (ids, epoch)
+    };
     record_seen(&mut SEEN.lock().unwrap(), &ids);
     run(Some(Box::new(move |l| {
         let _ = l.ClearNotifications(); // fails for an unpackaged app like this one: they came back on the next look (#315)
         for id in ids {
             let _ = l.RemoveNotification(id);
         }
-    })), true);
+    })), true, Some(epoch));
 }
 
 #[cfg(test)]
@@ -544,5 +607,31 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, 7);
         *LIST.lock().unwrap() = prev_win;
+    }
+
+    #[test]
+    fn stale_read_from_before_dismiss_or_clear_is_discarded() {
+        use super::*;
+        let n = |id| Note { id, aumid: String::new(), app: String::new(), text: String::new() };
+        let mut guard = DismissGuard::default();
+        let now = Instant::now();
+        let before = guard.epoch();
+        let after = guard.record_dismissed(&[1, 2], now);
+        assert!(guard.apply_read(before, now, Some(vec![n(1), n(2)])).is_none());
+        let kept = guard.apply_read(after, now, Some(vec![n(3)])).unwrap().unwrap();
+        assert_eq!(kept.iter().map(|x| x.id).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn recently_dismissed_ids_are_suppressed_until_grace_expires_while_new_ids_pass() {
+        use super::*;
+        let n = |id| Note { id, aumid: String::new(), app: String::new(), text: String::new() };
+        let mut guard = DismissGuard::default();
+        let now = Instant::now();
+        let epoch = guard.record_dismissed(&[10, 20], now);
+        let within = guard.apply_read(epoch, now + Duration::from_secs(2), Some(vec![n(10), n(30), n(20)])).unwrap().unwrap();
+        assert_eq!(within.iter().map(|x| x.id).collect::<Vec<_>>(), vec![30]);
+        let expired = guard.apply_read(epoch, now + DISMISS_GRACE, Some(vec![n(10), n(30), n(20)])).unwrap().unwrap();
+        assert_eq!(expired.iter().map(|x| x.id).collect::<Vec<_>>(), vec![10, 30, 20]);
     }
 }

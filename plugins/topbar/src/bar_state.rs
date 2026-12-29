@@ -132,11 +132,11 @@ pub(crate) enum Opt {
     SecondNoWidgets, Attention, NoStartSearch, DimIdle, DimStrength, DimDelay, NoNet, NoSound,
     NoClock, WheelWindow, NoChargeAnim, StartProgram, PreviewDelay, DockSpace, SideTitles, NoLowBattery,
     AltTabPointer, FlatBar, SystemIcons, HideStartPower, NoVolKeys, WheelVolIcon, HideSlide,
-    NoPowerConfirm, StartLogo, ClassicFlyouts, CalClock, CalNoNotifs, OpenHere, JoinCopies,
+    NoPowerConfirm, StartLogo, ClassicFlyouts, CalNoNotifs, OpenHere, JoinCopies,
     NoWinNum, CalJump, WheelBright, PomoPill, TodoPill, ShowLunar, NoGameSilent, BatterySaver,
     PrivacyMode,
 }
-pub(crate) const OPTS: [(Opt, &str); 80] = [
+pub(crate) const OPTS: [(Opt, &str); 79] = [
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
     (Opt::StartFirst, "topbar-start-first.txt"),
@@ -204,7 +204,6 @@ pub(crate) const OPTS: [(Opt, &str); 80] = [
     (Opt::NoPowerConfirm, "topbar-no-power-confirm.txt"),
     (Opt::StartLogo, "topbar-start-icon.txt"),
     (Opt::ClassicFlyouts, "topbar-classic-flyouts.txt"),
-    (Opt::CalClock, "topbar-cal-clock.txt"),
     (Opt::CalNoNotifs, "topbar-cal-no-notifs.txt"),
     (Opt::OpenHere, "topbar-open-here.txt"),
     (Opt::JoinCopies, "topbar-join-copies.txt"),

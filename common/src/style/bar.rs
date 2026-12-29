@@ -183,6 +183,11 @@ pub fn set_bar_opacity(v: u8) {
     let _ = try_set_bar_opacity(v);
 }
 
+/// Updates only the in-memory bar opacity cache for smooth slider dragging without disk I/O.
+pub fn preview_bar_opacity(v: u8) {
+    OPACITY.store_memory(v.min(100));
+}
+
 static SIZE: CachedU8 = CachedU8::new("bar-size.txt", 1);
 
 /// Height class of the topbar: 0 small, 1 normal (default), 2 large, 3 very small.

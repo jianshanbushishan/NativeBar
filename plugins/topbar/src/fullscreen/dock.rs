@@ -149,9 +149,9 @@ pub(crate) fn hide_delay() -> u64 {
 
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
     update_remote_fg(GetForegroundWindow());
-    second::update(hwnd);
+    let covered = second::update(hwnd).unwrap_or_else(|| fullscreen_now(hwnd));
     let revealed = bar_revealed();
-    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
+    let fs = hide_for_fullscreen(fs_settled(covered), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };

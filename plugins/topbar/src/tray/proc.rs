@@ -169,7 +169,6 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             let (ok, changed) = tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             if changed {
                 second::invalidate(); // the icons kept on the other monitors' bars
-                crate::icon_contrast::clear_cache(); // replaced or removed icons may free handles the next icon reuses
                 let bar = BAR.load(Relaxed) as HWND;
                 if IsWindowVisible(TRAYFLY.get()) != 0 {
                     fly_refresh(); // startup apps can add another row while the overflow is open
@@ -189,6 +188,26 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         // ourselves: nobody else does.
         let other = find_other("Shell_TrayWnd");
         if !other.is_null() {
+            if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {
+                let bytes = std::slice::from_raw_parts(c.p, c.cb as usize);
+                if let Some(res) = super::appbar::answer_local_query(bytes) {
+                    return res;
+                }
+                let mut r = 0usize;
+                SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
+                if let Some(m) = super::appbar::parse_appbar_msg(bytes)
+                    && matches!(m.message, ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX)
+                {
+                    return super::appbar::filter_autohide_bar(
+                        r as isize,
+                        r != 0 && ours_to_hide().contains(&(r as HWND)),
+                        i18n::style::autohide(),
+                        m.edge,
+                        super::appbar::taskbar_strip().0,
+                    );
+                }
+                return r as LRESULT;
+            }
             let mut r = 0usize;
             SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
             return r as LRESULT;

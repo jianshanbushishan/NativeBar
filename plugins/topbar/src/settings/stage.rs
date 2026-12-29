@@ -147,7 +147,7 @@ pub(super) fn draw_top_stage(state: &mut StudioState, ctx: &mut UiCtx<'_>, r: Re
         },
         collapsed: state.preview_collapsed,
         side_idx,
-        floating: st::floating() || style() == Style::Dock,
+        floating: crate::dock(),
         fit_content: crate::opt(Opt::FitContent) != 0,
         square_corners: st::corners() == st::Corners::Square,
         flat: crate::opt(Opt::FlatBar) != 0,

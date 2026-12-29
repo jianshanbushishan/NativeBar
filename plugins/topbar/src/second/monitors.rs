@@ -190,9 +190,10 @@ pub(crate) unsafe fn keep_bar_awake(bar: HWND) {
 }
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide once the pointer and popups have been gone for the hide delay.
-pub(crate) unsafe fn update(main: HWND) {
+/// Return primary coverage from the same physical-pixel snapshot, if there are secondary bars.
+pub(crate) unsafe fn update(main: HWND) -> Option<bool> {
     let list = bars();
-    if list.is_empty() { return; }
+    if list.is_empty() { return None; }
     per_monitor(|| {
         let covered = fullscreen_monitors(main);
         let mut pt = POINT { x: 0, y: 0 };
@@ -232,11 +233,20 @@ pub(crate) unsafe fn update(main: HWND) {
                 }
             }
         }
-    });
+        Some(covered.contains(&crate::barmon::rect()))
+    })
 }
 
 pub(crate) unsafe fn invalidate() {
     for (w, _) in bars() { InvalidateRect(w, null(), 0); }
+}
+
+/// Applies the current bar opacity mode and repaints every secondary bar without touching work areas.
+pub(crate) unsafe fn invalidate_opacity() {
+    for (w, _) in bars() {
+        apply_opacity(w);
+        InvalidateRect(w, null(), 0);
+    }
 }
 
 /// A widget's text changed: repaint secondary bars that show widgets.

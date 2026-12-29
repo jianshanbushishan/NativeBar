@@ -4,7 +4,7 @@
 use super::*;
 use winrust_common::{
     ipc::StudioAnchor,
-    style::{self as st, AutoHide, BAR_SIZES, ICON_SIZES, Side},
+    style::{self as st, AutoHide, BAR_SIZES, Side},
 };
 use winrust_ui::{
     TextAlign,
@@ -69,7 +69,16 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             );
 
             let mut rc = FlexCol::new(right_r, m.gap_row);
-            let fl = st::floating();
+            let is_bottom = st::side() == Side::Bottom;
+            let is_dock_style = style() == Style::Dock;
+            let fl = is_bottom && (is_dock_style || st::floating() || crate::opt(Opt::FloatDock) != 0);
+            let fl_sub = if !is_bottom {
+                t!("Только у нижнего края", "Bottom edge only", zh: "仅在底部停靠时生效")
+            } else if is_dock_style {
+                t!("Всегда в стиле «Док»", "Always on in Dock style", zh: "当前「悬浮停靠」主题默认启用")
+            } else {
+                t!("Отступ от края экрана", "Lifted pill style", zh: "与边缘留白并圆角显示")
+            };
             let fl_t = state.switch_val(2010, fl);
             state.bind(2010, StudioAction::ToggleFloating);
             draw_switch_tile(
@@ -77,10 +86,10 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 2010,
                 rc.next(tile_h),
                 t!("Плавающая капсула", "Floating Dock", zh: "悬浮胶囊模式 (Dock)"),
-                t!("Отступ от края экрана", "Lifted pill style", zh: "与边缘留白并圆角显示"),
+                fl_sub,
                 fl,
                 fl_t,
-                !state.locked,
+                !state.locked && is_bottom && !is_dock_style,
             );
 
             let fit = crate::opt(Opt::FitContent) != 0;
@@ -146,13 +155,14 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
             let sz_labels: Vec<&str> = BAR_SIZES.iter().map(|&n| size_name(n)).collect();
             draw_segmented_row(ctx, 2060, inner.next(row_h), t!("Высота", "Bar Height", zh: "任务栏高度"), "", &sz_labels, sz_idx);
 
-            let ic_idx = ICON_SIZES.iter().position(|&v| v == st::icon_size()).unwrap_or(1);
-            let ic_labels: Vec<String> = ICON_SIZES.iter().map(|v| format!("{v}%")).collect();
-            let ic_refs: Vec<&str> = ic_labels.iter().map(String::as_str).collect();
-            for (i, &ic) in ICON_SIZES.iter().enumerate() {
-                state.bind(2070 + i as u32, StudioAction::SetIconSize(ic));
+            let ic_choices = [0u32, 16, 20, 24, 28, 32];
+            let cur_ic = crate::opt(Opt::AppIconPx);
+            let ic_idx = ic_choices.iter().position(|&v| v == cur_ic).unwrap_or(0);
+            let ic_labels = [t!("Авто", "Auto", zh: "自动"), "16", "20", "24", "28", "32"];
+            for (i, &ic) in ic_choices.iter().enumerate() {
+                state.bind(2070 + i as u32, StudioAction::SetOpt(Opt::AppIconPx, ic));
             }
-            draw_segmented_row(ctx, 2070, inner.next(row_h), t!("Значки", "Icon Size", zh: "图标尺寸"), "", &ic_refs, ic_idx);
+            draw_segmented_row(ctx, 2070, inner.next(row_h), t!("Значки", "Icon Size", zh: "应用图标尺寸"), "", &ic_labels, ic_idx);
 
             let sp_choices = [1u32, 2, 0, 3, 4];
             let cur_sp = crate::opt(Opt::Spacing);

@@ -114,6 +114,16 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, icons.pin);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
+                // The layout is in unscaled list coordinates. Skip distant rows before
+                // querying GDI and prefetch the next screen in either scroll direction.
+                let height = vp_bot - vp_top;
+                if *bottom <= sy || *top >= sy + height {
+                    if *bottom > sy - height && *top < sy + height * 2
+                        && let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)).filter(|a| !a.is_group) {
+                        prefetch_missing(&app.path, icons.pin);
+                    }
+                    continue;
+                }
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 if RectVisible(dc, &rc) == 0 {
                     continue; // scrolled away, or not part of this frame

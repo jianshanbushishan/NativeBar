@@ -120,10 +120,15 @@ fn save(names: &WindowsLooks) -> io::Result<()> {
 }
 
 pub(super) fn clear() {
+    let mut state = STATE.lock().unwrap();
+    if state.pair.is_none() {
+        return;
+    }
+    *state = Selection::default();
+    drop(state);
     if windows_looks() != WindowsLooks::default() {
         let _ = save(&WindowsLooks::default());
     }
-    *STATE.lock().unwrap() = Selection::default();
 }
 
 #[cfg(test)]

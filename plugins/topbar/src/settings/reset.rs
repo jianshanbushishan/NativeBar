@@ -8,18 +8,25 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
         return;
     }
     macro_rules! off {
-        ($($o:expr),*) => {{ $(crate::set_opt($o, 0));* }};
+        ($($o:expr),*) => {{
+            $(
+                let o = $o;
+                if crate::opt(o) != 0 || (matches!(o, Opt::StartGrid) && crate::start_prefs::grid()) {
+                    crate::set_opt(o, 0);
+                }
+            )*
+        }};
     }
     match tab {
         0 => {
-            let _ = st::try_set_style(st::Style::Win11Dark);
+            let _ = st::try_set_style_quiet(st::Style::Win11Dark);
             st::reset_custom();
             st::set_bar_opacity(88);
             let _ = st::try_set_corners(st::Corners::Style);
-            let _ = autodark::save_config(&autodark::AutoDarkConfig::default());
+            let _ = autodark::save_config_quiet(&autodark::AutoDarkConfig::default());
             off!(Opt::PreviewGlass, Opt::FlatBar, Opt::DimIdle, Opt::DimStrength, Opt::DimDelay);
-            relook(false);
-            second::invalidate();
+            st::broadcast();
+            repaint_live_bar();
         }
         1 => {
             st::reset_side();
@@ -32,11 +39,11 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
             second::set_enabled(true);
             off!(
                 Opt::HideDelay, Opt::HideSlide, Opt::FitContent, Opt::Spacing, Opt::SideTitles,
-                Opt::FloatDock, Opt::DockSpace, Opt::OwnMonitor, Opt::AltTabPointer,
+                Opt::FloatDock, Opt::DockSpace, Opt::AppIconPx, Opt::OwnMonitor, Opt::AltTabPointer,
                 Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray,
                 Opt::SecondNoClock, Opt::SecondNoWidgets
             );
-            reload_icons();
+            reload_icons_if_needed();
             refresh_buttons();
             second::invalidate();
             relook(true);
@@ -62,7 +69,7 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
         }
         4 => {
             clock_format::reset();
-            off!(Opt::NoClock, Opt::ShowLunar, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump);
+            off!(Opt::NoClock, Opt::ShowLunar, Opt::CalNoNotifs, Opt::CalJump);
             second::invalidate();
             relook(true);
         }
@@ -103,22 +110,28 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
 pub(super) unsafe fn reset_everything() {
     clock_format::reset();
     preferences::reset();
-    st::reset_all();
-    let _ = autodark::save_config(&autodark::AutoDarkConfig::default());
+    st::reset_all_quiet();
+    let _ = autodark::save_config_quiet(&autodark::AutoDarkConfig::default());
     let _ = std::fs::remove_file(profile::tray_rules_path());
     profile::reload_tray_rules();
     let _ = std::fs::remove_file(winrust_common::custom_presets::tray_privacy_path());
     profile::reload_tray_privacy();
     let _ = shortcuts::reset_all();
-    crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
+    for &(o, _) in &crate::OPTS {
+        if crate::opt(o) != 0 || (matches!(o, Opt::StartGrid) && crate::start_prefs::grid()) {
+            crate::set_opt(o, 0);
+        }
+    }
     crate::barmon::set_chosen("");
     let _ = std::fs::remove_file(crate::barmenu::file());
     crate::reset_locked();
     crate::pomodoro::reset();
     second::set_enabled(true);
-    second::invalidate();
     reset_shown();
+    st::broadcast();
+    reload_icons_if_needed();
     crate::widgets::poll();
     crate::refresh_windows();
+    second::invalidate();
     relook(true);
 }

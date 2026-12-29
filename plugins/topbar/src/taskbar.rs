@@ -14,7 +14,7 @@ pub(super) unsafe fn set_state(hwnd: HWND, state: usize) {
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = hwnd;
     ab.lParam = state as isize;
-    SHAppBarMessage(ABM_SETSTATE, &mut ab);
+    tray::appbar::send_explorer_appbar(ABM_SETSTATE, &mut ab);
 }
 
 /// The mode bits of a taskbar state: always on top and auto-hide. Explorer may answer with other bits set as well.
@@ -35,7 +35,7 @@ unsafe fn taskbar_state(hwnd: HWND) -> usize {
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = hwnd;
-    SHAppBarMessage(ABM_GETSTATE, &mut ab) as usize
+    tray::appbar::send_explorer_appbar(ABM_GETSTATE, &mut ab)
 }
 
 /// Puts taskbar `hwnd` into the mode `want` (auto-hide while the bar replaces it, the user's own when given back),
@@ -104,7 +104,7 @@ pub(super) unsafe fn remember_taskbar_state() -> usize {
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = tb;
-    let s = SHAppBarMessage(ABM_GETSTATE, &mut ab);
+    let s = tray::appbar::send_explorer_appbar(ABM_GETSTATE, &mut ab);
     let _ = std::fs::write(taskbar_state_file(), s.to_string());
     s
 }

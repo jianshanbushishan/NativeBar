@@ -117,7 +117,7 @@ pub(super) fn browsing_away() -> bool {
 
 /// All non-overlapping hit-test rectangles for `Kind::Cal`.
 pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
-    let cm = cal_metrics();
+    let cm = active_cal_metrics();
     let mut v = Vec::new();
 
     // Card 1 (TOP): Notifications
@@ -189,7 +189,7 @@ pub(super) struct CalendarPage {
     month: (i32, i32),
     today: (i32, i32, i32),
     picked: (i32, i32, i32),
-    metrics: Option<CalMetrics>,
+    pub(super) metrics: Option<CalMetrics>,
     scale: i32,
     pub(super) notes: Option<Vec<crate::notif::Note>>,
     pub(super) first: usize,
@@ -220,6 +220,15 @@ pub(super) fn calendar_page() -> std::rc::Rc<CalendarPage> {
     PAGE.with_borrow(std::rc::Rc::clone)
 }
 
+/// Metrics matching the currently rendered `CalendarPage` while the Calendar flyout is open.
+pub(super) fn active_cal_metrics() -> CalMetrics {
+    if FLY.get() == Some(Kind::Cal) {
+        calendar_page().metrics.unwrap_or_else(cal_metrics)
+    } else {
+        cal_metrics()
+    }
+}
+
 pub(super) fn reset_notes() {
     FIRST.set(0);
     WHEEL.set((0, 0));
@@ -240,7 +249,7 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
     if ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W) {
         return;
     }
-    let cm = cal_metrics();
+    let cm = active_cal_metrics();
     let in_notifs = cm.show_notifs && !cm.notif_collapsed
         && pt.y >= sc(cm.notif_y + 32) && pt.y < sc(cm.notif_y + cm.notif_h);
     let in_todos = pt.y >= sc(cm.todo_list_y) && pt.y < sc(cm.todo_list_y + cm.todo_list_h);
@@ -283,13 +292,14 @@ pub(super) fn refresh_calendar() -> bool {
     let today = local_ymd();
     let picked = pick_day();
     let month = CAL.get();
-    let cm = cal_metrics();
+    let raw_notes = if cal_notifs_on() { crate::notif::merged_snapshot() } else { None };
+    let cm = cal_metrics_with_count(raw_notes.as_ref().map_or(0, Vec::len));
     let mut total = 0;
     let mut first = 0;
     let notes = if !cm.show_notifs {
         None
     } else {
-        crate::notif::merged_snapshot().map(|list| {
+        raw_notes.map(|list| {
             total = list.len();
             let vis = cm.notif_rows.max(1);
             first = note_start(FIRST.get(), total, 0, vis);
@@ -344,13 +354,18 @@ pub(super) fn calendar_hit(x: i32, y: i32) -> Option<(RECT, Act)> {
     HITS.with_borrow(|v| v.iter().rev().copied().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom))
 }
 
-pub(super) unsafe fn hover_calendar(hw: HWND) {
+pub(super) unsafe fn sync_calendar_hover(hw: HWND) -> bool {
     let mut pt = POINT::default();
     if GetCursorPos(&mut pt) != 0 && ScreenToClient(hw, &mut pt) != 0 {
         let item = calendar_hit(pt.x, pt.y).map(|hit| hit.1);
-        if OVER.replace(item) != item {
-            InvalidateRect(hw, null(), 0);
-        }
+        return OVER.replace(item) != item;
+    }
+    false
+}
+
+pub(super) unsafe fn hover_calendar(hw: HWND) {
+    if sync_calendar_hover(hw) {
+        InvalidateRect(hw, null(), 0);
     }
 }
 

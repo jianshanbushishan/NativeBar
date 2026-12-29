@@ -36,7 +36,7 @@ pub(in crate::fly::draw) unsafe fn paint_cal(
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
         glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     };
-    let cm = cal_metrics();
+    let cm = active_cal_metrics();
     let card_bg = card();
 
     if cm.show_notifs {
