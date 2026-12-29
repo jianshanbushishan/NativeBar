@@ -4,6 +4,22 @@
 
 use super::*;
 
+const POMO_CORAL: u32 = rgb(255, 107, 87);
+const POMO_INK: u32 = rgb(12, 16, 24);
+
+unsafe fn filled_button(
+    dc: HDC,
+    g: &dyn Fn(Act, RECT, u32, u32, i32),
+    act: Act,
+    rc: RECT,
+    bg: u32,
+) {
+    // glow only paints while hovered or pressed. Keep the base visible at rest.
+    let rad = sc(7);
+    fill(dc, rc, bg, rad);
+    g(act, rc, bg, mix(bg, rgb(255, 255, 255), 0.14), rad);
+}
+
 unsafe fn draw_ring(dc: HDC, rc: RECT, frac: f32, track_col: u32, arc_col: u32) {
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
@@ -124,7 +140,7 @@ pub(super) unsafe fn paint(
 
     // Add button
     let add_rc = r(w - 62, iy, w - 20, iy + 28);
-    g(Act::TodoAdd, add_rc, p.accent, mix(p.accent, rgb(255, 255, 255), 0.14), sc(7));
+    filled_button(dc, g, Act::TodoAdd, add_rc, p.accent);
     SelectObject(dc, f_tiny);
     text(dc, t!("+", "Add", zh: "添加", tw: "新增", ja: "追加"), add_rc, on_accent(), DT_CENTER);
 
@@ -158,8 +174,7 @@ pub(super) unsafe fn paint(
     // ---- Visible To-Do Rows ----
     let ly = cm.todo_list_y;
     let pomo_snap = crate::pomodoro::snapshot();
-    let pomo_coral = rgb(255, 107, 87);
-    let pomo_col = if pomo_snap.mode == crate::pomodoro::PomoMode::Break { GOOD } else { pomo_coral };
+    let pomo_col = if pomo_snap.mode == crate::pomodoro::PomoMode::Break { GOOD } else { POMO_CORAL };
 
     if todos.is_empty() {
         fill(dc, r(20, ly + 1, w - 20, ly + TODO_ROW_H - 1), p.bg, sc(6));
@@ -197,9 +212,9 @@ pub(super) unsafe fn paint(
                     SelectObject(dc, f_tiny);
                     text(dc, &format!("{h:02}:{m:02}"), badge_rc, mix(p.dim, row_bg, 0.4), DT_CENTER);
                 } else if item.reminded {
-                    fill(dc, badge_rc, mix(row_bg, pomo_coral, 0.18), sc(4));
+                    fill(dc, badge_rc, mix(row_bg, POMO_CORAL, 0.18), sc(4));
                     SelectObject(dc, f_tiny);
-                    text(dc, t!("!", "Due", zh: "已提醒", tw: "已提醒", ja: "通知済"), badge_rc, pomo_coral, DT_CENTER);
+                    text(dc, t!("!", "Due", zh: "已提醒", tw: "已提醒", ja: "通知済"), badge_rc, POMO_CORAL, DT_CENTER);
                 } else {
                     fill(dc, badge_rc, mix(row_bg, p.accent, 0.16), sc(4));
                     SelectObject(dc, f_tiny);
@@ -253,14 +268,14 @@ pub(super) unsafe fn paint(
     text(dc, &sub, r(60, py + 20, w - 126, py + 36), p.dim, DT_LEFT);
 
     let tog_rc = r(w - 120, py + 5, w - 58, py + 33);
-    g(Act::PomoToggle, tog_rc, pomo_col, mix(pomo_col, rgb(255, 255, 255), 0.14), sc(7));
+    filled_button(dc, g, Act::PomoToggle, tog_rc, pomo_col);
     SelectObject(dc, f_tiny);
     let tog_lbl = if pomo_snap.running {
         t!("❚❚ Пауза", "❚❚ Pause", zh: "❚❚ 暂停", tw: "❚❚ 暫停", ja: "❚❚ 停止")
     } else {
         t!("▶ Старт", "▶ Start", zh: "▶ 开始", tw: "▶ 開始", ja: "▶ 開始")
     };
-    text(dc, tog_lbl, tog_rc, rgb(255, 255, 255), DT_CENTER);
+    text(dc, tog_lbl, tog_rc, POMO_INK, DT_CENTER);
 
     let rst_rc = r(w - 52, py + 5, w - 20, py + 33);
     fill(dc, rst_rc, edge(card_bg), sc(7));
@@ -273,12 +288,12 @@ pub(super) unsafe fn paint(
     let m0 = r(20, py + 39, 90, py + 60);
     let m1 = r(96, py + 39, 162, py + 60);
     let is_focus = pomo_snap.mode == crate::pomodoro::PomoMode::Focus;
-    let m0_bg = if is_focus { mix(card_bg, pomo_coral, 0.18) } else { card_bg };
+    let m0_bg = if is_focus { mix(card_bg, POMO_CORAL, 0.18) } else { card_bg };
     let m1_bg = if !is_focus { mix(card_bg, GOOD, 0.18) } else { card_bg };
     fill(dc, m0, m0_bg, sc(6));
     fill(dc, m1, m1_bg, sc(6));
     SelectObject(dc, f_tiny);
-    text(dc, t!("Фокус 25м", "Focus 25m", zh: "专注 25m", tw: "專注 25m", ja: "集中 25m"), m0, if is_focus { pomo_coral } else { p.dim }, DT_CENTER);
+    text(dc, t!("Фокус 25м", "Focus 25m", zh: "专注 25m", tw: "專注 25m", ja: "集中 25m"), m0, if is_focus { POMO_CORAL } else { p.dim }, DT_CENTER);
     text(dc, t!("Отдых 5м", "Break 5m", zh: "休息 5m", tw: "休息 5m", ja: "休憩 5m"), m1, if !is_focus { GOOD } else { p.dim }, DT_CENTER);
 
     let today_lbl = tf!(
@@ -290,4 +305,27 @@ pub(super) unsafe fn paint(
         pomo_snap.completed_today
     );
     text(dc, &today_lbl, r(230, py + 39, w - 20, py + 60), p.dim, DT_RIGHT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pomodoro_button_has_a_visible_fill_before_hover() {
+        unsafe {
+            let mut canvas = crate::surface::Surface::default();
+            assert!(canvas.resize(null_mut(), 62, 28, true));
+            let rc = RECT { left: 0, top: 0, right: 62, bottom: 28 };
+            for bg in [POMO_CORAL, GOOD] {
+                fill(canvas.dc, rc, rgb(255, 255, 255), 0);
+                let idle = |_, _, base, hover, _| {
+                    assert!(winrust_ui::contrast_ratio(POMO_INK, base) >= 4.5);
+                    assert!(winrust_ui::contrast_ratio(POMO_INK, hover) >= 4.5);
+                };
+                filled_button(canvas.dc, &idle, Act::PomoToggle, rc, bg);
+                assert_eq!(GetPixel(canvas.dc, 31, 14), bg);
+            }
+        }
+    }
 }

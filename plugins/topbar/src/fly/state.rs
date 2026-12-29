@@ -200,19 +200,3 @@ pub(super) fn night_step_label(k: u32) -> String {
         _ => tf!("Максимальный · {} K", "Maximum · {} K", ar: "الحد الأقصى · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", uk: "Максимальний · {} K", pl: "Maksymalne · {} K", k),
     }
 }
-
-/// Mullvad's window hides itself when it loses the focus, and it has no taskbar button. Started from the tile it came up
-/// without the focus, so it never lost it and stayed on screen with no way to close it: once its window shows, the bar
-/// brings it to the front, and a click anywhere else then hides it as from its own tray icon.
-pub(super) fn focus_when_shown(title: &'static str) {
-    crate::shared::spawn(move || unsafe {
-        for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let w = FindWindowW(wide("Chrome_WidgetWin_1").as_ptr(), wide(title).as_ptr());
-            if !w.is_null() && IsWindowVisible(w) != 0 {
-                PostMessageW(crate::BAR.load(Relaxed) as HWND, crate::FOCUS_WIN, w as WPARAM, 0);
-                return;
-            }
-        }
-    });
-}

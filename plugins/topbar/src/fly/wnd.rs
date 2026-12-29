@@ -100,9 +100,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
         if hw == FH.get() {
             FH.set(null_mut()); RECLAIM_TRIES.set(0);
+            draw::release_canvas(); // external destruction bypasses detach_active
             START_HW.store(0, Release); READ_TARGET.store(0, Relaxed);
             match FLY.replace(None) {
-                Some(Kind::Start) => start_changed(),
+                Some(Kind::Start) => start_closed(),
                 Some(Kind::Menu) => { MPICK.take(); }
                 _ => {}
             }

@@ -78,9 +78,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 NET_READY.set(false);
                 // drop any stale radio refusal from before this panel opened
                 crate::quick::take_radio_denied();
-                crate::quick::refresh();
+                crate::quick::refresh_radios();
             }
             Kind::Bt => {
+                crate::quick::refresh_radios();
                 BT_DEVS.set(Vec::new());
                 BT_READY.set(false);
                 BT_BUSY.set(None);
@@ -172,7 +173,6 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 }
                 START_HW.store(hw as isize, Release);
                 if catalog.is_none() {
-                    drain_ready_icons(); // absorb icons pre-warmed at startup before the first paint
                     enqueue_missing_icons();
                 }
             }

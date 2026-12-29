@@ -215,7 +215,7 @@ pub(super) unsafe fn ime_message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_IME_SETCONTEXT => return Some(DefWindowProcW(hw, msg, wp, lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize))),
         WM_IME_STARTCOMPOSITION => {
             CAL_PREEDIT.set(String::new());
-            let cm = cal_metrics();
+            let cm = active_cal_metrics();
             let ctx = ImmGetContext(hw);
             if !ctx.is_null() {
                 let pt = POINT { x: sc(32), y: sc(cm.todo_input_y + 24) };

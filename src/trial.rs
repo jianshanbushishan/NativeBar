@@ -41,7 +41,7 @@ pub(crate) fn touch_audit_lines(program_files: &str, program_data: &str) -> Vec<
     vec![
         format!(r"{pf}\topbar\topbar.exe, reshell.exe"),
         format!(r"{pd}\WinRust\style.txt, lang.txt, shortcuts.txt, autodark.txt"),
-        "Task Scheduler: topbar (elevated logon), reshell (watchdog logon)".to_string(),
+        winrust_common::t!("Вход в систему: topbar (обычные права по умолчанию), reshell", "Logon tasks: topbar (standard by default), reshell (watchdog)", zh: "登录任务：topbar（默认普通权限）、reshell（崩溃恢复）", tw: "登入工作：topbar（預設一般權限）、reshell（當機復原）").to_string(),
         "Sandbox Trial (try): 0 registry keys, 0 Program Files, 0 scheduled tasks".to_string(),
     ]
 }

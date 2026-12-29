@@ -102,7 +102,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WIN_START => {
-            if wp == 1 || !start_program::open_chosen() { fly::toggle(fly::Kind::Start) }
+            fly::toggle(fly::Kind::Start);
             dim::wake(hwnd);
         }
         ALT_TAB => { dim::wake(hwnd); alt_tab(wp == 1, lp == 1); }
@@ -113,13 +113,8 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         BAR_TOGGLE => toggle_bar_reveal(hwnd),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
-        FOCUS_WIN if IsWindow(wp as HWND) != 0 => {
-            bring(wp as HWND);
-            SetForegroundWindow(wp as HWND);
-        }
         WIN_PANEL => match wp {
             0x41 => { fly::toggle(fly::Kind::Quick); dim::wake(hwnd); }
-            0x47 => open_game_bar(),
             0x4E => { fly::toggle(fly::Kind::Cal); dim::wake(hwnd); }
             0x50 => fly::project(),
             _ => {}

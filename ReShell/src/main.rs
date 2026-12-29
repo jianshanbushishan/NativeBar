@@ -18,7 +18,7 @@ fn main() {
                 (single, hb)
             };
             detach_console(); // console exe, but the watchdog needs no window
-            watchdog::run(); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar's elevated hook)
+            watchdog::run(); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar)
             unsafe {
                 use windows_sys::Win32::Foundation::CloseHandle;
                 if !_heartbeat.1.is_null() { CloseHandle(_heartbeat.1); }

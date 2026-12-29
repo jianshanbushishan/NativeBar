@@ -11,18 +11,28 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static DENIED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn radios() -> Vec<Radio> {
-    // the worker threads run WinRT calls: without COM on the thread they fail at once and no radio is ever found
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
     let _ = Radio::RequestAccessAsync().and_then(|a| a.join());
     Radio::GetRadiosAsync().and_then(|a| a.join()).map(|v| v.into_iter().collect()).unwrap_or_default()
 }
 
-/// Reads the radios again (one thread at a time).
+/// A direct Wi-Fi or Bluetooth flyout only needs radio state. A full panel can
+/// request the other services even if a previous radio probe is still pending.
 pub fn refresh() {
+    static EXTRAS: AtomicBool = AtomicBool::new(false);
+    refresh_radios();
+    crate::shared::spawn_one(&EXTRAS, || in_mta(|| {
+        read_hotspot();
+        read_media();
+        if !VPN_BUSY.load(Relaxed) { read_vpn(); }
+        crate::fly::radios_changed();
+    }));
+}
+
+pub fn refresh_radios() {
     if BUSY.swap(true, Relaxed) {
         return;
     }
-    let started = crate::shared::spawn(|| {
+    let started = crate::shared::spawn(|| in_mta(|| {
         let rs = radios();
         let on = |r: &Radio| r.State().is_ok_and(|s| s == RadioState::On);
         let wifi: Vec<_> = rs.iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::WiFi)).collect();
@@ -30,14 +40,9 @@ pub fn refresh() {
         let bt: Vec<_> = rs.iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::Bluetooth)).collect();
         BT.store(if bt.is_empty() { -1 } else { bt.iter().any(|r| on(r)) as i8 }, Relaxed);
         AIR.store(if rs.is_empty() { -1 } else { rs.iter().all(|r| !on(r)) as i8 }, Relaxed);
-        read_hotspot();
-        read_media();
-        if !VPN_BUSY.load(Relaxed) {
-            read_vpn();
-        }
         BUSY.store(false, Relaxed);
         crate::fly::radios_changed();
-    });
+    }));
     if !started {
         BUSY.store(false, Relaxed);
     }
@@ -118,7 +123,7 @@ pub fn set(air: bool, on: bool) {
     } else {
         BT.store(on as i8, Relaxed);
     }
-    crate::shared::spawn(move || {
+    crate::shared::spawn(move || in_mta(move || {
         let rs = radios();
         let hit = |r: &&Radio| {
             let kind = r.Kind().ok();
@@ -129,9 +134,9 @@ pub fn set(air: bool, on: bool) {
         // a refusal would otherwise make the tile snap back with nothing said
         DENIED.store(switch(rs.iter().filter(hit), state) == Some(false), Relaxed);
         BUSY.store(false, Relaxed);
-        refresh();
+        refresh_radios();
         if air { crate::fly::wifi_changed(); }
-    });
+    }));
 }
 
 /// Switches Wi-Fi through Windows' radio manager, like Settings does: the WLAN API alone cannot turn on a radio that airplane
@@ -140,15 +145,15 @@ pub fn set_wifi(on: bool, fallback: impl FnOnce() + Send + 'static) {
     if WIFI_RADIO.load(Relaxed) >= 0 {
         WIFI_RADIO.store(on as i8, Relaxed); // the tile follows the click at once; refresh() corrects it
     }
-    crate::shared::spawn(move || {
+    crate::shared::spawn(move || in_mta(move || {
         let state = if on { RadioState::On } else { RadioState::Off };
         let res = switch(radios().iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::WiFi)), state);
         DENIED.store(res == Some(false), Relaxed);
         if res != Some(true) {
             fallback();
         }
-        refresh();
+        refresh_radios();
         crate::fly::wifi_changed();
-    });
+    }));
 }
 // ---- energy saver ----

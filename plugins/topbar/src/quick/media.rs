@@ -159,8 +159,7 @@ pub fn media(cmd: u8) {
     }
     // Do not hand a command to an ended session: pick a live one again if the displayed one died meanwhile.
     let selected = displayed_session().filter(|s| live_status(status_of(s)));
-    crate::shared::spawn(move || {
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+    crate::shared::spawn(move || super::in_mta(move || {
         if let Some(s) = selected.or_else(session) {
             let _ = match cmd {
                 0 => s.TrySkipPreviousAsync().and_then(|a| a.join()),
@@ -173,10 +172,5 @@ pub fn media(cmd: u8) {
             std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track
         }
         read_media();
-    });
+    }));
 }
-
-// ---- VPN (#340) ----
-// The tile is shown only where there is a VPN to switch: Mullvad installed, or a VPN connection set up in Windows.
-// Mullvad when it is installed (its own command line client), else the VPN connections set up in Windows (rasdial).
-// -1: no VPN to switch, 0 off, 1 on, 2 connecting, -2 not read yet

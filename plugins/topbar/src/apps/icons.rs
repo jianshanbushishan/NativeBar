@@ -64,9 +64,19 @@ pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
 pub(super) unsafe fn msix_exe_icon(exe: &str, known: impl FnOnce() -> String) -> HICON {
     let Some((family, _)) = msix_family(exe) else { return null_mut() };
     let known = known();
-    let names = if known.trim().to_lowercase().starts_with(&format!("{family}!")) { vec![] } else { exe_names(exe) };
+    // A valid AUMID already identifies the image. Enumerating every app here would
+    // initialize the whole Start catalog's shell stack for one running window.
+    let mut direct = None;
+    if let Some(id) = pick_app_id(&family, &known, &[], &[]) {
+        let icon = item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px());
+        if !icon.is_null() { return icon; }
+        direct = Some(id);
+    }
+    let names = if direct.is_some() { vec![] } else { exe_names(exe) };
     let list = || fly::apps_folder();
     let Some(id) = APP_IDS.with(|ids| family_app_id(ids, &family, &known, &names, list)) else { return null_mut() };
+    // Retry only if the folder supplied a different spelling.
+    if direct.as_ref() == Some(&id) { return null_mut(); }
     item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())
 }
 
@@ -156,9 +166,11 @@ pub(crate) unsafe fn item_icon(path: &str, px: i32) -> HICON {
 }
 
 unsafe fn item_icon_at(f: &windows::Win32::UI::Shell::IShellItemImageFactory, px: i32, apps_folder: bool) -> HICON {
-    use windows::Win32::{Foundation::SIZE, UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT}};
+    use windows::Win32::{Foundation::SIZE, UI::Shell::{SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT}};
     let size = SIZE { cx: px, cy: px };
-    let img = f.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).or_else(|e| {
+    // Ask Shell to scale to the requested size. Keeping the full 256 px source
+    // behind every 48 px menu icon multiplied the cost of this cache at high DPI.
+    let img = f.GetImage(size, SIIGBF_ICONONLY | SIIGBF_RESIZETOFIT).or_else(|e| {
         if apps_folder { f.GetImage(size, SIIGBF_RESIZETOFIT) } else { Err(e) }
     });
     let Ok(bmp) = img else { return null_mut() };

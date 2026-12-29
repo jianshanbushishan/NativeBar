@@ -198,6 +198,8 @@ pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
 /// Puts the back buffer on screen (plain copy or per-pixel `alpha`); `dim_amount > 0` darkens DIB pixels in place.
 pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, per_pixel: bool, dim_amount: u8) -> bool {
     if !per_pixel || bits.is_null() {
+        // Opaque bars no longer need the last translucent frame's full-size pixel copy.
+        if !per_pixel { drop(BG_SNAP.take()); }
         if !layer_matches(hwnd, false) {
             reset_layered(hwnd);
             SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);

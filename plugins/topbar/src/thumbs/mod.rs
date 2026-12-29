@@ -1,7 +1,7 @@
 //! topbar: window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92).
 //! (split out of main.rs; shares its items through `super::*`)
 use super::*;
-use std::{collections::HashSet, sync::{OnceLock, mpsc}};
+use std::collections::HashSet;
 use windows_sys::Win32::{
     Foundation::SIZE,
     Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties},

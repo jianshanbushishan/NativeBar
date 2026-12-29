@@ -7,6 +7,15 @@ use winrust_common::radios::switch;
 use windows_sys::Win32::UI::{Accessibility::*, WindowsAndMessaging::*};
 
 
+// Keep the apartment alive through the last use of objects returned by WinRT.
+// A worker can query multiple services, but should enter and leave COM only once.
+fn in_mta(work: impl FnOnce()) {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    work();
+    if initialized { unsafe { CoUninitialize(); } }
+}
+
 mod radios;
 mod system;
 mod night_light;
@@ -14,17 +23,15 @@ mod media;
 mod vpn;
 mod hdr;
 
-pub use radios::{refresh, take_radio_denied, wifi_radio, bluetooth, airplane, has_wifi, has_bluetooth, has_airplane, has_hotspot, set, set_wifi};
+pub use radios::{refresh, refresh_radios, take_radio_denied, wifi_radio, bluetooth, airplane, has_wifi, has_bluetooth, has_airplane, has_hotspot, set, set_wifi};
 pub use system::{energy_saver, set_energy_saver, sticky_keys, filter_keys, set_keys, running, accessibility_on, hotspot, set_hotspot};
 pub use night_light::{NIGHT_STEPS, night_strengths, night_kelvin, set_night_kelvin, night_light, set_night_light};
 pub use media::{MEDIA, media};
 pub(crate) use media::{read_media, media_matches_app};
 pub(crate) use hdr::{hdr_key, hdr_notice};
-pub use vpn::{vpn_app, vpn_left_open, quit_vpn, vpn, has_vpn, vpn_connecting, toggle_vpn};
+pub use vpn::{vpn, has_vpn, vpn_connecting, toggle_vpn};
 #[cfg(test)]
 use night_light::{night_light_of, night_light_blob};
-#[cfg(test)]
-use vpn::{mullvad_state};
 #[cfg(test)]
 use radios::{wifi_available, bluetooth_available, airplane_available, hotspot_available};
 #[cfg(test)]
@@ -33,7 +40,7 @@ use system::{exe_is, find_exes};
 #[cfg(test)]
 use media::{choose};
 #[cfg(test)]
-use vpn::{may_stop_mullvad, ras_up};
+use vpn::ras_up;
 
 #[cfg(test)]
 mod tests {
@@ -135,30 +142,10 @@ mod tests {
         let walk = || names.iter().map(|n| { read.set(read.get() + 1); &n[..] });
         assert_eq!(find_exes(walk(), &["Narrator.exe", "Magnify.exe"]), 0b11);
         assert_eq!(read.replace(0), 4, "stops at the last one found, as two separate walks never could");
-        assert_eq!(find_exes(walk(), &["mullvad-daemon.exe", "Magnify.exe"]), 0b10);
+        assert_eq!(find_exes(walk(), &["missing.exe", "Magnify.exe"]), 0b10);
         assert_eq!(read.replace(0), 5, "a missing one reads everything once, not once per name");
         assert_eq!(find_exes(walk(), &["System"]), 0b1);
         assert_eq!(read.replace(0), 1);
-    }
-
-    #[test]
-    fn vpn_states_are_read_from_the_clients() {
-        use super::mullvad_state;
-        assert_eq!(mullvad_state("Connected to se-got-wg-001 in Gothenburg, Sweden\n"), 1);
-        assert_eq!(mullvad_state("Connecting to se-got-wg-001...\n"), 2);
-        assert_eq!(mullvad_state("Reconnecting to se-got-wg-001...\n"), 2);
-        assert_eq!(mullvad_state("Disconnected\n"), 0);
-        assert_eq!(mullvad_state("Blocked: no relays\n"), 0);
-    }
-
-    #[test]
-    fn mullvad_is_closed_only_once_the_tunnel_is_down_and_nothing_blocks() {
-        use super::may_stop_mullvad as may;
-        assert!(may("Disconnected\n", "Block traffic when the VPN is disconnected: off\n"));
-        assert!(!may("Disconnected\n", "Block traffic when the VPN is disconnected: on\n"), "lockdown keeps the internet blocked");
-        assert!(!may("Disconnecting...\n", "Block traffic when the VPN is disconnected: off\n"));
-        assert!(!may("Blocked: no relays\n", "Block traffic when the VPN is disconnected: off\n"));
-        assert!(!may("", ""), "no answer: leave it alone");
     }
 
     #[test]

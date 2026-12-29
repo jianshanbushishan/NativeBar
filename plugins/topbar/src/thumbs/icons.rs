@@ -2,6 +2,7 @@
 
 use super::*;
 use super::preview_state::PVWND;
+use crate::shared::StaWorker;
 
 /// A card's icon: the program's own at card size once `EXE_CARDS` has it, until then (or when the shell has none) `own`.
 pub(super) struct CardIcon {
@@ -22,20 +23,12 @@ static EXE_DONE: Mutex<Vec<(ExeIcon, isize)>> = Mutex::new(Vec::new());
 
 /// Loads `key` on the icon thread; `host` then gets CARD_ICON_READY.
 unsafe fn ask_exe_icon(host: HWND, key: ExeIcon) {
-    static WORK: OnceLock<mpsc::Sender<(isize, ExeIcon)>> = OnceLock::new();
-    let tx = WORK.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(isize, ExeIcon)>();
-        crate::shared::spawn(move || {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            for (host, key) in rx {
-                let icon = item_icon(&key.0, key.1);
-                EXE_DONE.lock().unwrap().push((key, icon as isize));
-                PostMessageW(host as HWND, CARD_ICON_READY, 0, 0);
-            }
-        });
-        tx
+    static WORK: StaWorker<(isize, ExeIcon), ()> = StaWorker::new(std::time::Duration::from_secs(12), || (), |_, (host, key), _| unsafe {
+        let icon = item_icon(&key.0, key.1);
+        EXE_DONE.lock().unwrap().push((key, icon as isize));
+        PostMessageW(host as HWND, CARD_ICON_READY, 0, 0);
     });
-    if EXE_ASKED.with_borrow_mut(|a| a.insert(key.clone())) && tx.send((host as isize, key.clone())).is_err() {
+    if EXE_ASKED.with_borrow_mut(|a| a.insert(key.clone())) && !WORK.submit((host as isize, key.clone())) {
         EXE_ASKED.with_borrow_mut(|a| a.remove(&key));
     }
 }

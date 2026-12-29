@@ -308,6 +308,7 @@ pub(super) enum StudioAction {
     ResetBarMenu,
     SetCustomFont(String),
     SetLang(i18n::Lang),
+    ToggleRunAsAdmin,
     SetResetTarget(usize),
     StartWatchdog,
     LaunchInstaller,
@@ -331,6 +332,7 @@ pub(super) struct StudioState {
     pub(super) shortcut_group: u8,
     pub(super) shortcut_search: String,
     pub(super) reset_target: usize,
+    login_task: pillar_system::LoginTask,
     pub(super) undo_stack: Vec<ProfileSnapshot>,
     pub(super) pending_import: Option<(String, ProfileSnapshot)>,
     pub(super) share_error: Option<String>,
@@ -372,6 +374,7 @@ impl Default for StudioState {
             shortcut_group: 0,
             shortcut_search: String::new(),
             reset_target: 0,
+            login_task: pillar_system::LoginTask::default(),
             undo_stack: Vec::new(),
             pending_import: None,
             share_error: None,
@@ -456,6 +459,7 @@ fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
         (t!("Значки трея", "System Tray Icons", zh: "系统托盘图标管理"), "tray overflow hide 托盘 常驻 抽屉 隐藏", StudioAnchor::TrayManager),
         (t!("Окна, мышь и меню панели", "Window, Pointer & Bar Menu", zh: "窗口行为、手势与右键菜单"), "combine wheel f1 menu 合并 中键 滚轮 右键 菜单", StudioAnchor::Interaction),
         (t!("Горячие клавиши", "Keyboard Shortcuts", zh: "行内快捷键录制器"), "hotkey shortcut conflict 快捷键 录制 冲突 互换", StudioAnchor::Shortcuts),
+        (pillar_system::admin_label(), "admin elevation uac startup login 管理员 权限 提权 登录 启动", StudioAnchor::SystemSafety),
         (t!("Доступность, язык и защита", "Accessibility, Language & Reset", zh: "无障碍、语言与重置"), "a11y font lang reset 无障碍 字体 语言 保护 重置 出厂", StudioAnchor::SystemSafety),
     ]
 }

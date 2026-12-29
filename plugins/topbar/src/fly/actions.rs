@@ -203,17 +203,6 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 crate::shared::spawn(move || _ = crate::quick::set_night_kelvin(k));
             });
         }
-        Act::VpnQuit => crate::quick::quit_vpn(),
-        Act::VpnApp => {
-            match crate::quick::vpn_app() {
-                Some(p) => {
-                    open(&wide(&p.to_string_lossy()));
-                    focus_when_shown("Mullvad VPN");
-                }
-                None => open(&wide("ms-settings:network-vpn")),
-            }
-            close();
-        }
         Act::Media(j) => {
             if crate::quick::MEDIA.lock().unwrap().is_some() {
                 crate::quick::media(j);

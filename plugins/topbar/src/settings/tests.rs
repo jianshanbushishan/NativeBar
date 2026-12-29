@@ -134,6 +134,7 @@ fn gpo_lock_allows_navigation_filters_export_and_restore_only() {
         StudioAction::ToggleTraySensitive("wechat.exe".into()),
         StudioAction::ResetAllShortcuts,
         StudioAction::ToggleOpt(Opt::FlatBar),
+        StudioAction::ToggleRunAsAdmin,
         StudioAction::ResetPillar(0),
         StudioAction::ResetAll,
     ] {

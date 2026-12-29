@@ -49,9 +49,11 @@ unsafe fn show_preview_inner(btn: i32, cx: i32, pinned: bool, mut wins: Vec<HWND
     if pv_bar.is_null() { crate::fullscreen::keep_bar_awake(); } else { crate::second::keep_bar_awake(pv_bar); }
     layout_cards(pv, cards, cx);
     SetTimer(pv, 1, if pinned { 50 } else { 150 }, None); // hides it once the pointer has left (or the user clicks away when pinned)
-    // Refresh SMTC in the background so media controls work even when Dynamic Island / Quick Settings haven't polled yet.
+    // All previews share this HWND and the handler uses the current cards. One
+    // pending SMTC read covers rapid hovers even when a media player stalls.
+    static READING_MEDIA: AtomicBool = AtomicBool::new(false);
     let pv_raw = pv as usize;
-    crate::shared::spawn(move || {
+    crate::shared::spawn_one(&READING_MEDIA, move || {
         crate::quick::read_media();
         unsafe { PostMessageW(pv_raw as HWND, PV_MEDIA_REFRESH, 0, 0); }
     });

@@ -42,29 +42,37 @@ pub(crate) unsafe fn wlan_iface_radio_on(h: HANDLE, g: &windows_sys::core::GUID)
     on
 }
 
-/// Wakes a single persistent worker thread to refresh network state (avoids creating/destroying an OS thread per poll).
-fn wake_wifi_worker() {
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    static WORKER: std::sync::Mutex<Option<SyncSender<()>>> = std::sync::Mutex::new(None);
-    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let (tx, rx) = sync_channel::<()>(1);
-        let started = crate::shared::spawn(move || {
-            while rx.recv().is_ok() {
-                let net = unsafe { ask_network() };
-                *READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(net);
-            }
-        });
-        if started {
-            *slot = Some(tx);
-        }
-    }
-    if let Some(tx) = slot.as_ref() {
-        let _ = tx.try_send(());
+// WLAN and IP Helper need no apartment. Borrow a pool thread for each burst instead of
+// parking a dedicated thread between 6 s polls. Only one callback may use WLAN at a time.
+use std::sync::atomic::{AtomicU8, Ordering::AcqRel};
+const IDLE: u8 = 0;
+const READING: u8 = 1;
+const QUEUED: u8 = 2;
+static POLL: AtomicU8 = AtomicU8::new(IDLE);
+
+fn drain_polls(state: &AtomicU8, mut read: impl FnMut()) {
+    loop {
+        state.swap(READING, AcqRel);
+        read();
+        // A notification during a read requests one more pass, even if several arrived.
+        if state.compare_exchange(READING, IDLE, AcqRel, Relaxed).is_ok() { return; }
     }
 }
 
-/// Asks Windows about the network again, on a persistent worker: the WLAN service takes 6 to 26 ms, a dropped frame
+fn wake_wifi_worker() {
+    use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
+    unsafe extern "system" fn poll(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
+        drain_polls(&POLL, || {
+            let net = unsafe { ask_network() };
+            *READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(net);
+        });
+    }
+    if POLL.swap(QUEUED, AcqRel) == IDLE && unsafe { TrySubmitThreadpoolCallback(Some(poll), null_mut(), null()) } == 0 {
+        POLL.store(IDLE, std::sync::atomic::Ordering::Release); // retry next tick
+    }
+}
+
+/// Asks Windows about the network again, on a pool thread: the WLAN service takes 6 to 26 ms, a dropped frame
 /// on the bar's own thread. `show_wifi` takes the answer. Only the first reading is waited for.
 pub(crate) fn read_wifi() {
     let first = READ.lock().unwrap_or_else(|e| e.into_inner()).is_none();
@@ -162,6 +170,21 @@ fn wired_in_use() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_polls_coalesce_without_losing_a_change_during_read() {
+        let state = AtomicU8::new(QUEUED);
+        let mut reads = 0;
+        drain_polls(&state, || {
+            reads += 1;
+            if reads == 1 {
+                assert_eq!(state.swap(QUEUED, AcqRel), READING);
+                assert_eq!(state.swap(QUEUED, AcqRel), QUEUED);
+            }
+        });
+        assert_eq!(reads, 2);
+        assert_eq!(state.swap(QUEUED, AcqRel), IDLE);
+    }
 
     fn state(n: u32, phys: &[(DOT11_RADIO_STATE, DOT11_RADIO_STATE)]) -> WLAN_RADIO_STATE {
         let mut st: WLAN_RADIO_STATE = unsafe { zeroed() };

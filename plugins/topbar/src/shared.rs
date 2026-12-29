@@ -1,6 +1,9 @@
 //! topbar: the look files in %ProgramData%\WinRust. The bar runs elevated, so the ones it creates are read-only to the
 //! user's other programs; Settings (rust-settings) changes the look too, so users may write them (write only: not delete).
 
+mod sta_worker;
+pub(crate) use sta_worker::StaWorker;
+
 /// A worker nobody waits for. False when Windows refuses the thread (memory runs short): `thread::spawn` panics then,
 /// and a panic ends the bar.
 pub(crate) fn spawn(f: impl FnOnce() + Send + 'static) -> bool {

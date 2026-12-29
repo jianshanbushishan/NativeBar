@@ -14,7 +14,9 @@ into a private copy of the registry that the real session never sees. HKLM is re
 
 ## Programs that run elevated
 
-`topbar` can run elevated from a scheduled task, with no UAC prompt, using the user's environment and files:
+`topbar` defaults to a limited interactive logon task. Studio can opt in to elevation for future sign-ins.
+Only a marked highest-level task for the same user and installed binary carries that choice across updates.
+An elevated task runs without a UAC prompt at logon, using the user's environment and files:
 
 - `main` starts with `launch::trust_env()`: a user's own `SystemRoot`, `ProgramFiles` or `COR_PROFILER` would otherwise choose
   what runs as administrator. PowerShell for our own work gets `PSModulePath` = `launch::system_modules()`.

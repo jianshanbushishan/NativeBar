@@ -84,10 +84,8 @@ pub(super) static LAST_APPS_LOAD: AtomicU64 = AtomicU64::new(0);
 pub(super) static APPS_LOADING: AtomicBool = AtomicBool::new(false);
 pub(super) static START_HW: AtomicIsize = AtomicIsize::new(0); // current open Start HWND for background worker notifications
 
-/// The names apps go by in the Start menu, once load_apps has read it: by exe path and by store app id (both lower case).
-pub(crate) static APP_NAMES: Mutex<Option<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>)>> = Mutex::new(None);
-/// Shortcuts already opened for APP_NAMES: (target exe, has arguments), by .lnk path.
-pub(super) static LNK_SEEN: Mutex<Option<std::collections::HashMap<Vec<u16>, (String, bool)>>> = Mutex::new(None);
+/// AppsFolder display names by lower-case app ID, used by pins and uninstall prompts.
+pub(crate) static APP_NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 // The touch keyboard's own switch: the COM object Windows' tray button uses (an undocumented but long-stable class). Starting
 // TabTip.exe again does nothing while it already runs, which is how it sits from boot on (#807).

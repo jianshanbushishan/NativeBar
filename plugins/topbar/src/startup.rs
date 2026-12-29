@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+pub(crate) mod privilege;
 
 unsafe fn init_dpi_awareness() {
     let _ = winrust_common::dpi::per_monitor_aware_v2();
@@ -37,6 +38,9 @@ pub(super) fn run() {
     unsafe {
         // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
         let argv: Vec<String> = winrust_common::launch::args().collect();
+        if let Some(code) = privilege::handle_request(&argv) {
+            std::process::exit(code);
+        }
         if let Some(id) = activate_request(&argv) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             std::process::exit(if activate_here(id) { 0 } else { 1 });
@@ -141,7 +145,7 @@ pub(super) fn run() {
         let s = main_bar_scale();
         SCALE.set(s);
         SCALE_BITS.store(s.to_bits(), Relaxed);
-        thread::spawn(fly::load_apps);
+        // Start opens immediately with its pins and scans the catalog on first use (fly::open).
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         load_pins();
         fly::init(GetModuleHandleW(null()));
@@ -183,8 +187,11 @@ pub(super) fn run() {
         place(hwnd);
         refresh();
         update_remote_fg(GetForegroundWindow());
-        quick::refresh();
+        // Keep the right-click Wi-Fi fallback when WLAN reports no adapter. The other
+        // WinRT services (tethering, media) and VPN are only needed by their panels.
+        if wlan_present() == Some(false) { quick::refresh_radios(); }
         system_theme::sync(); announce();
+        residency::after_burst();
         SetTimer(hwnd, 1, 1000, None);
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
         BAR.store(hwnd as isize, Relaxed);

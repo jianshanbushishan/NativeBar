@@ -39,6 +39,7 @@ mod status;
 mod run;
 mod lang;
 mod settings;
+mod residency;
 mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
 mod drop_target; // files dropped on the bar as an OLE drop target: a file opens with the app under the button
@@ -97,9 +98,10 @@ mod bar_timer;
 mod bar_input;
 mod bar_wheel;
 mod startup;
-mod start_program; // the program Start opens instead of ours
 #[cfg(test)]
 mod main_tests;
+#[cfg(test)]
+mod resident_tests;
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;

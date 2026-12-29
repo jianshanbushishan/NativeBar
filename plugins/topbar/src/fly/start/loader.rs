@@ -15,7 +15,7 @@ impl Drop for Apartment {
     }
 }
 
-fn read_links(entries: &[&[u16]], next: &std::sync::atomic::AtomicUsize) -> Vec<(Vec<u16>, (String, bool))> {
+fn read_links(entries: &[&[u16]], next: &std::sync::atomic::AtomicUsize) -> Vec<(Vec<u16>, String)> {
     let _com = Apartment::new();
     // Reuse only the apartment-local factory. Each file gets a fresh shell link.
     use windows::Win32::System::Com::{CoGetClassObject, IClassFactory};
@@ -23,9 +23,8 @@ fn read_links(entries: &[&[u16]], next: &std::sync::atomic::AtomicUsize) -> Vec<
     let mut links = Vec::new();
     // A single slow shell extension must not hold up the other shortcuts behind it.
     while let Some(path) = entries.get(next.fetch_add(1, Relaxed)) {
-        let mut args = false;
-        let target = unsafe { read_link(path, Some(&mut args), factory.as_ref()) }.to_lowercase();
-        links.push((path.to_vec(), (target, args)));
+        let target = unsafe { read_link(path, factory.as_ref()) }.to_lowercase();
+        links.push((path.to_vec(), target));
     }
     links
 }
@@ -64,29 +63,21 @@ pub fn load_apps() {
     let like = crate::opt(crate::Opt::StartAll) == 0;
     // like Windows' Start: a shortcut the Apps folder also lists (by its target) is one entry, under the Apps folder's name
     // ("Magnify.lnk" is "Magnifier"). Only a target that one shortcut alone has: several command prompts all point at cmd.exe
-    let mut by_target = std::collections::HashMap::<String, Option<usize>>::new();
-    // what each app is called, for the dock: a shortcut's name by the exe it starts (one without arguments first, then
-    // the shorter name), a store app's by its app id
-    // The Windows-style list needs current targets for deduplication and filtering.
-    // The full list uses the previous cache for the dock as before.
-    let mut links = LNK_SEEN.lock().unwrap().take().filter(|_| !like).unwrap_or_default();
-    if !links.is_empty() {
-        let live: HashSet<_> = v.iter().map(|a| a.path.as_slice()).collect();
-        links.retain(|path, _| live.contains(path.as_slice()));
-    }
-    // Resolve the shortcuts concurrently with AppsFolder. Avoid creating a thread for every link.
-    let missing: Vec<_> = v.iter().map(|a| a.path.as_slice()).filter(|p| !links.contains_key(*p)).collect();
+    let mut by_target = HashMap::<&str, Option<usize>>::new();
+    // Only the Windows-style list deduplicates and filters by shortcut target.
+    let mut links = HashMap::new();
+    let paths: Vec<_> = if like { v.iter().map(|a| a.path.as_slice()).collect() } else { Vec::new() };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let folder = std::thread::scope(|scope| {
-        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(12).min(missing.len().div_ceil(8));
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(paths.len().div_ceil(8));
         let mut jobs = Vec::new();
         for _ in 1..workers {
-            match std::thread::Builder::new().spawn_scoped(scope, || read_links(&missing, &next)) {
+            match std::thread::Builder::new().spawn_scoped(scope, || read_links(&paths, &next)) {
                 Ok(job) => jobs.push(job),
                 Err(_) => break,
             }
         }
-        if !missing.is_empty() { links.extend(read_links(&missing, &next)); }
+        if !paths.is_empty() { links.extend(read_links(&paths, &next)); }
         let folder = folder_worker.map_or_else(|_| catalog(), |job| job.join().unwrap());
         for job in jobs { links.extend(job.join().unwrap()); }
         folder
@@ -95,31 +86,21 @@ pub fn load_apps() {
         // the shortcut of an uninstalled program (#2092). `links` has the targets in lower case, which is not always the same name
         // for the disk ("İ"): ask again with the name as written
         let _com = Apartment::new();
-        v.retain(|a| !is_gone(&links[&a.path].0) || !is_gone(&unsafe { crate::lnk_path(&a.path) }));
-    }
-    {
-        let mut exes = std::collections::HashMap::<String, (bool, String)>::new();
-        for (i, AppEntry { name, path, .. }) in v.iter().enumerate() {
-            let (target, args) = &links[path];
-            if like && !target.is_empty() {
-                by_target.entry(target.clone()).and_modify(|e| *e = None).or_insert(Some(i));
-            }
-            if !target.ends_with(".exe") {
-                continue;
-            }
-            let better = exes.get(target).is_none_or(|old| (*args, name.len()) < (old.0, old.1.len()));
-            if better {
-                exes.insert(target.clone(), (*args, name.clone()));
+        v.retain(|a| !is_gone(&links[&a.path]) || !is_gone(&unsafe { crate::lnk_path(&a.path) }));
+        for (i, app) in v.iter().enumerate() {
+            let target = &links[&app.path];
+            if !target.is_empty() {
+                by_target.entry(target.as_str()).and_modify(|e| *e = None).or_insert(Some(i));
             }
         }
-        let ids = folder.iter().map(|(name, id, _)| (id.to_lowercase(), name.clone())).collect();
-        *APP_NAMES.lock().unwrap() = Some((exes.into_iter().map(|(k, v)| (k, v.1)).collect(), ids));
     }
+    let ids = folder.iter().map(|(name, id, _)| (id.to_lowercase(), name.clone())).collect();
+    *APP_NAMES.lock().unwrap() = Some(ids);
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     for (name, id, target) in folder {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
-        if let Some(i) = target.and_then(|t| by_target.get(&t).copied().flatten()) {
+        if let Some(i) = target.and_then(|t| by_target.get(t.as_str()).copied().flatten()) {
             if v[i].name != name {
                 let path = v[i].path.clone();
                 v[i] = AppEntry::new(name, path, false);
@@ -156,7 +137,7 @@ pub fn load_apps() {
             let target = if let Some(id) = a.path_str.strip_prefix(r"shell:AppsFolder\") {
                 id.to_lowercase()
             } else if shortcut {
-                links.get(&a.path).map(|v| v.0.clone()).unwrap_or_default()
+                links.get(&a.path).cloned().unwrap_or_default()
             } else {
                 a.path_str.to_lowercase()
             };
@@ -167,8 +148,6 @@ pub fn load_apps() {
             }
         });
     }
-    // Windows-style discovery always resolves current targets, so only the full list reuses this map.
-    if !like { *LNK_SEEN.lock().unwrap() = Some(links); }
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
     v.dedup_by(|a, b| a.lower == b.lower);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
@@ -179,10 +158,6 @@ pub fn load_apps() {
     uninstall::refresh(&v);
     let mut apps = APPS.lock().unwrap();
     let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path);
-    // Prime the first few screens once. Visible rows and their neighbors drive further requests.
-    let warm: Vec<_> = if apps.is_empty() {
-        v.iter().filter(|a| !a.is_group).take(START_PREFETCH).map(|a| a.path.clone()).collect()
-    } else { Vec::new() };
     if !same {
         *apps = v;
         APPS_GEN.fetch_add(1, Release);
@@ -190,11 +165,10 @@ pub fn load_apps() {
     drop(apps);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
     APPS_LOADING.store(false, Release);
+    crate::residency::after_burst();
     if same {
         return;
     }
-    let px = icon_px().max(sc(48)).max(16);
-    for path in warm { prefetch_icon(&path, px); }
     let hw = START_HW.load(Relaxed);
     if hw != 0 {
         unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };

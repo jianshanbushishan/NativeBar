@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 const DESK_OSD_MIN_W: i32 = 132;
@@ -150,6 +150,15 @@ unsafe fn notify_switch(watch: &mut DeskWatch, current: Option<[u8; 16]>) {
     }
 }
 
+/// Each registration is one-shot. Register both sources at first, then only
+/// the one whose event we consumed. The other wait is still outstanding.
+fn arm_sources(changed: Option<usize>, mut arm: impl FnMut(usize) -> bool) -> bool {
+    match changed {
+        Some(i) => arm(i),
+        None => arm(0) && arm(1),
+    }
+}
+
 unsafe fn watch_loop(stop_ev: HANDLE) {
     let vd_ev = CreateEventW(null(), 0, 0, null());
     let sess_ev = CreateEventW(null(), 0, 0, null());
@@ -161,6 +170,7 @@ unsafe fn watch_loop(stop_ev: HANDLE) {
     }
     let session_key = session_vd_key();
     let mut watch = DeskWatch::new(read_current_guid(session_key.as_deref(), false));
+    let events = [stop_ev, vd_ev, sess_ev];
 
     'outer: loop {
         // Watch both VirtualDesktops (Win11) and SessionInfo\<sid>\VirtualDesktops (Win10/upgraded) so neither key is missed.
@@ -170,39 +180,27 @@ unsafe fn watch_loop(stop_ev: HANDLE) {
             if WaitForSingleObject(stop_ev, 3000) == WAIT_OBJECT_0 { break; }
             continue;
         }
-        let mut prefer_session = false;
+        // Closing an old key also signals its event. Clear it before reusing
+        // that event for the reopened key, while no new waits are outstanding.
+        ResetEvent(vd_ev);
+        ResetEvent(sess_ev);
+        let keys = [vd_key, sess_key];
+        let mut changed = None;
         loop {
-            let mut handles = [stop_ev, null_mut(), null_mut()];
-            let mut count = 1u32;
-            let mut vd_idx = None;
-            let mut sess_idx = None;
-            if !vd_key.is_null() {
-                if RegNotifyChangeKeyValue(vd_key, 0, REG_NOTIFY_CHANGE_LAST_SET, vd_ev, 1) != 0 { break; }
-                vd_idx = Some(count);
-                handles[count as usize] = vd_ev;
-                count += 1;
-            }
-            if !sess_key.is_null() {
-                if RegNotifyChangeKeyValue(sess_key, 0, REG_NOTIFY_CHANGE_LAST_SET, sess_ev, 1) != 0 { break; }
-                sess_idx = Some(count);
-                handles[count as usize] = sess_ev;
-                count += 1;
-            }
+            if !arm_sources(changed, |i| keys[i].is_null() || RegNotifyChangeKeyValue(keys[i], 0, REG_NOTIFY_CHANGE_LAST_SET, events[i + 1], 1) == 0) { break; }
             // Read after arming RegNotifyChangeKeyValue so a switch written between reads is never lost.
-            notify_switch(&mut watch, read_current_guid(session_key.as_deref(), prefer_session));
-            let w = WaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE);
+            notify_switch(&mut watch, read_current_guid(session_key.as_deref(), changed == Some(1)));
+            let w = WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, INFINITE);
             if w == WAIT_OBJECT_0 {
                 if !vd_key.is_null() { RegCloseKey(vd_key); }
                 if !sess_key.is_null() { RegCloseKey(sess_key); }
                 break 'outer;
             }
-            if Some(w) == vd_idx.map(|i| WAIT_OBJECT_0 + i) {
-                prefer_session = false;
-            } else if Some(w) == sess_idx.map(|i| WAIT_OBJECT_0 + i) {
-                prefer_session = true;
-            } else {
-                break;
-            }
+            changed = match w.wrapping_sub(WAIT_OBJECT_0) {
+                1 => Some(0),
+                2 => Some(1),
+                _ => break,
+            };
         }
         if !vd_key.is_null() { RegCloseKey(vd_key); }
         if !sess_key.is_null() { RegCloseKey(sess_key); }
@@ -295,7 +293,18 @@ pub(super) unsafe fn paint_desktop_osd_content(dc: HDC, w: i32, h: i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DESK_OSD_MAX_W, DESK_OSD_MIN_W, DeskWatch, desk_osd_width, format_guid, resolve_desktop_name};
+    use super::{DESK_OSD_MAX_W, DESK_OSD_MIN_W, DeskWatch, arm_sources, desk_osd_width, format_guid, resolve_desktop_name};
+
+    #[test]
+    fn switching_one_desktop_key_never_duplicates_the_other_wait() {
+        let mut pending = [false; 2];
+        for changed in [None, Some(0), Some(0), Some(1), Some(0)] {
+            if let Some(i) = changed { pending[i] = false; }
+            assert!(arm_sources(changed, |i| !std::mem::replace(&mut pending[i], true)));
+            assert_eq!(pending, [true, true]);
+        }
+        assert!(!arm_sources(Some(1), |_| false));
+    }
 
     #[test]
     fn formats_guid_in_standard_windows_registry_order() {

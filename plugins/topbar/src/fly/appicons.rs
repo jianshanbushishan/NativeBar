@@ -1,9 +1,10 @@
 //! Bounded Start icon loading. Only the UI thread draws or evicts cached handles.
 use super::*;
 
-pub(super) const START_PREFETCH: usize = 48;
+const START_PREFETCH: usize = 48;
 const WORK_CAP: usize = 128; // includes the request in flight and completed but unclaimed icons
 const CACHE_CAP: usize = 256;
+const CLOSED_CAP: usize = 32; // keep roughly one screen for a quick reopen
 
 #[derive(Default)]
 struct IconQueue {
@@ -65,7 +66,9 @@ fn icon_worker() {
     loop {
         let (path, px, generation) = {
             let q = WORK.lock().unwrap();
-            let (mut q, _) = WAKE.wait_timeout_while(q, std::time::Duration::from_secs(12), |q| q.fifo.is_empty()).unwrap();
+            let (mut q, _) = WAKE.wait_timeout_while(q, std::time::Duration::from_secs(12), |q| {
+                q.fifo.is_empty() && START_HW.load(Acquire) != 0
+            }).unwrap();
             let Some((path, px)) = q.fifo.pop_front() else {
                 q.running = false;
                 break;
@@ -87,6 +90,7 @@ fn icon_worker() {
 }
 
 fn request(path: &[u16], px: i32, visible: bool) -> bool {
+    if START_HW.load(Acquire) == 0 { return false; }
     let mut q = WORK.lock().unwrap();
     if !q.request(path, px, visible) { return false; }
     if !q.running && !q.fifo.is_empty() {
@@ -94,10 +98,6 @@ fn request(path: &[u16], px: i32, visible: bool) -> bool {
     }
     WAKE.notify_one();
     q.running
-}
-
-pub(super) fn prefetch_icon(path: &[u16], px: i32) {
-    request(path, px, false);
 }
 
 struct Entry {
@@ -119,6 +119,15 @@ struct IconCache {
 }
 
 impl IconCache {
+    fn trim_closed(&mut self) {
+        if self.entries.len() <= CLOSED_CAP { return; }
+        // Each lookup or insertion gets a unique timestamp. One partition drops all older handles at once.
+        let mut ages: Vec<_> = self.entries.values().map(|e| e.used).collect();
+        let keep = ages.len() - CLOSED_CAP;
+        let cutoff = *ages.select_nth_unstable(keep).1;
+        self.entries.retain(|_, e| e.used >= cutoff);
+    }
+
     fn lookup(&mut self, path: &[u16]) -> Option<&mut Entry> {
         let entry = self.entries.get_mut(path)?;
         self.clock += 1;
@@ -161,7 +170,7 @@ pub(super) fn cached_icon(path: &[u16], px: i32) -> HICON {
 
 pub(super) fn prefetch_missing(path: &[u16], px: i32) {
     if !CACHE.with_borrow(|cache| cache.entries.contains_key(path)) {
-        prefetch_icon(path, px.max(sc(48)));
+        request(path, px.max(sc(48)), false);
     }
 }
 
@@ -172,6 +181,13 @@ pub(super) fn enqueue_missing_icons() {
     for path in lock_pins().all_paths().into_iter().take(START_PREFETCH) {
         prefetch_missing(&wide(path), px);
     }
+}
+
+/// Called after clearing START_HW. Late results from this panel belong to the old generation.
+pub(super) fn close_start_icons() {
+    WORK.lock().unwrap().reset();
+    WAKE.notify_one();
+    CACHE.with_borrow_mut(IconCache::trim_closed);
 }
 
 /// Changing icon size invalidates in-flight, ready and cached images together.
@@ -208,6 +224,20 @@ mod tests {
         assert!(q.complete(path, q.generation, 0));
         assert_eq!(q.drain().len(), 1);
         assert!(q.queued.is_empty());
+    }
+
+    #[test]
+    fn closing_keeps_only_the_most_recently_used_icons() {
+        let mut cache = IconCache::default();
+        for i in 0..CACHE_CAP as u16 { cache.insert(vec![i], null_mut()); }
+        cache.lookup(&[0]).unwrap();
+        cache.trim_closed();
+        assert_eq!(cache.entries.len(), CLOSED_CAP);
+        assert!(cache.entries.contains_key([0].as_slice()));
+        assert!(!cache.entries.contains_key([1].as_slice()));
+        assert!(cache.entries.contains_key([CACHE_CAP as u16 - 1].as_slice()));
+        cache.trim_closed();
+        assert_eq!(cache.entries.len(), CLOSED_CAP);
     }
 
     #[test]
@@ -259,6 +289,8 @@ mod tests {
             let pending = objects();
             assert_eq!(pending - full, WORK_CAP as u32);
             q.reset();
+            cache.trim_closed();
+            assert_eq!(objects() - before, CLOSED_CAP as u32);
             drop(cache);
             eprintln!("USER objects: initial {before}, after 4096 inserts {full}, with pending results {pending}, after release {}", objects());
             assert_eq!(objects(), before);

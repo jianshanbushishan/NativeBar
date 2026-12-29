@@ -1,7 +1,9 @@
 //! Studio Tab 8 — System & Safety (`sub 0`: Accessibility, Font & 15 Languages;
-//! `sub 1`: Crash Recovery Status with live RAM & Enable CTA, Explicit Target-Tab Reset & Factory Reset).
+//! `sub 1`: Crash recovery, logon task privileges and resets).
 
 use super::*;
+use crate::startup::privilege;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use winrust_common::{
     Lang,
     ipc::{self, StudioAnchor},
@@ -15,6 +17,74 @@ use winrust_ui::{
         row_cells,
     },
 };
+
+pub(super) fn admin_label() -> &'static str {
+    t!("Запуск от имени администратора", "Run as administrator", zh: "以管理员身份运行", tw: "以系統管理員身分執行", ja: "管理者として実行")
+}
+
+type TaskResult = Result<Option<bool>, String>;
+
+/// The installed logon task owns this setting. Keep its last confirmed value during UAC,
+/// independent of profile imports, resets, undo and the token of the running bar.
+#[derive(Default)]
+pub(super) struct LoginTask {
+    queried: bool,
+    enabled: Option<bool>,
+    pending: Option<Receiver<TaskResult>>,
+    error: Option<String>,
+}
+
+impl LoginTask {
+    pub(super) fn busy(&self) -> bool { self.pending.is_some() }
+
+    fn start(&mut self, work: impl FnOnce() -> TaskResult + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.error = None;
+        // A refused thread drops the sender and is handled just like a failed worker.
+        crate::shared::spawn(move || { let _ = tx.send(work()); });
+    }
+
+    pub(super) fn toggle(&mut self) {
+        if let Some(old) = self.enabled && !self.busy() {
+            self.start(move || privilege::change(!old).map(|()| Some(!old)));
+        }
+    }
+
+    /// Called by the live window only. Painting headless scenes never opens Task Scheduler.
+    pub(super) fn update(&mut self, visible: bool) {
+        if visible && !self.queried {
+            self.queried = true;
+            self.start(|| Ok(privilege::configured()));
+        }
+        let Some(rx) = &self.pending else { return };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.error = Some(t!("Задача входа недоступна", "Could not access the logon task", zh: "无法访问登录任务", tw: "無法存取登入工作").into());
+            }
+            Ok(Err(msg)) => self.error = Some(msg),
+            Ok(Ok(value)) => self.enabled = value,
+        }
+        self.pending = None;
+    }
+
+    fn subtitle(&self) -> &str {
+        if let Some(error) = &self.error {
+            error
+        } else if self.busy() && self.enabled.is_some() {
+            t!("Сохранение…", "Saving…", zh: "正在保存…", tw: "正在儲存…", ja: "保存中…")
+        } else if self.busy() || !self.queried {
+            t!("Проверка задачи входа…", "Checking the logon task…", zh: "正在读取登录任务…", tw: "正在讀取登入工作…")
+        } else if self.enabled.is_none() {
+            t!("Нужна установленная задача входа WinRust", "Requires an installed WinRust logon task", zh: "仅在已安装且可读取 WinRust 登录任务时可用", tw: "僅在已安裝且可讀取 WinRust 登入工作時可用")
+        } else {
+            t!("Изменения вступят в силу при следующем входе", "Changes take effect at next sign-in", zh: "更改将在下次登录 Windows 时生效", tw: "變更將於下次登入 Windows 時生效", ja: "次回のサインイン時に反映されます")
+        }
+    }
+}
+
+const ADMIN_SWITCH: u32 = 5181;
 
 pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, sub: usize) {
     if sub == 1 {
@@ -122,7 +192,7 @@ fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
         col,
         state.is_highlighted(StudioAnchor::SystemSafety),
         ('\u{E777}', t!("Защита и сброс", "Safety & Resets", zh: "崩溃自动保护与重置"), Some((badge_txt.as_str(), badge_col))),
-        &[m.px(40), chip_grid_h, m.ctrl_h],
+        &[m.px(40), m.px(48), chip_grid_h, m.ctrl_h],
         |ctx, inner| {
             let desc_r = inner.next(m.px(40));
             ctx.cv.round_box(desc_r, m.radius_ctrl, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
@@ -141,6 +211,14 @@ fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
                 t!("Служба защиты не запущена. Включите её для автоматического восстановления.", "Recovery service is currently paused. Enable it to protect your taskbar.", zh: "保护服务当前未运行，建议立即开启确保桌面稳定。")
             };
             ctx.cv.text(desc, row.remaining(), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
+
+            let on = state.login_task.enabled.unwrap_or(false);
+            let enabled = !state.locked && state.login_task.enabled.is_some() && !state.login_task.busy();
+            if enabled {
+                state.bind(ADMIN_SWITCH, StudioAction::ToggleRunAsAdmin);
+            }
+            let thumb = state.switch_val(ADMIN_SWITCH, on);
+            draw_switch_tile(ctx, ADMIN_SWITCH, inner.next(m.px(48)), admin_label(), state.login_task.subtitle(), on, thumb, enabled);
 
             let gr = inner.next(chip_grid_h);
             let cells = grid_cells(gr, 4, m.ctrl_h, m.px(6), m.px(6), 8);
@@ -186,4 +264,55 @@ fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) 
         },
     );
     state.note_anchor(StudioAnchor::SystemSafety, card.top);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winrust_ui::{UiRole, headless::audit_scene};
+
+    fn check_switch(state: &mut StudioState, checked: bool, enabled: bool) {
+        let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
+        let (_, audit) = audit_scene(&tok, 960, 680, |ctx| {
+            render_studio(state, ctx);
+            let node = ctx.focus.nodes().iter().find(|n| n.id == ADMIN_SWITCH).unwrap();
+            assert_eq!(node.role, UiRole::Switch);
+            assert_eq!(node.checked, Some(checked));
+            assert_eq!(node.enabled, enabled);
+        });
+        assert!(audit.is_ok(), "{:?}", audit.violations);
+        assert_eq!(matches!(state.actions.get(&ADMIN_SWITCH), Some(StudioAction::ToggleRunAsAdmin)), enabled);
+    }
+
+    #[test]
+    fn admin_switch_requires_a_readable_task_and_waits_for_confirmation() {
+        let mut state = StudioState { active_pillar: 8, ..StudioState::default() };
+        state.sub_tabs[8] = 1;
+        state.login_task.queried = true;
+        check_switch(&mut state, false, false);
+
+        state.login_task.enabled = Some(true);
+        state.locked = true;
+        check_switch(&mut state, true, false);
+        state.locked = false;
+        check_switch(&mut state, true, true);
+
+        // Feed worker results directly, without requesting UAC or touching Task Scheduler.
+        let (tx, rx) = mpsc::channel();
+        state.login_task.pending = Some(rx);
+        state.login_task.update(false);
+        check_switch(&mut state, true, false);
+        tx.send(Err("cancelled".into())).unwrap();
+        state.login_task.update(false);
+        check_switch(&mut state, true, true);
+        assert_eq!(state.login_task.subtitle(), "cancelled");
+
+        let (tx, rx) = mpsc::channel();
+        state.login_task.pending = Some(rx);
+        state.login_task.error = None;
+        tx.send(Ok(Some(false))).unwrap();
+        state.login_task.update(false);
+        check_switch(&mut state, false, true);
+        assert!(state.undo_stack.is_empty());
+    }
 }

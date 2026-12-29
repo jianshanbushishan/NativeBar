@@ -1,0 +1,55 @@
+//! Return unused heap space once a burst of Shell/COM allocations has settled.
+//! No dedicated timer, polling of memory counters, or eviction of live working-set pages.
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use windows_sys::Win32::System::{
+    Memory::{HeapOptimizeResources, HeapSetInformation},
+    SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION},
+    Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback},
+};
+
+const QUIET_MS: u64 = 20_000;
+const COOLDOWN_MS: u64 = 90_000;
+static DUE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn after_burst() {
+    DUE.fetch_max(unsafe { crate::now_ms() } + QUIET_MS, Relaxed);
+}
+
+fn take_due(due: &AtomicU64, now: u64, last: u64) -> bool {
+    let at = due.load(Relaxed);
+    at != 0 && now >= at && (last == 0 || now.saturating_sub(last) >= COOLDOWN_MS)
+        && due.compare_exchange(at, 0, Relaxed, Relaxed).is_ok()
+}
+
+/// Called on the existing 1 s bar tick. Heap optimization can acquire allocator
+/// locks, so never do it in the window procedure or while a panel is open.
+pub(crate) fn on_tick() {
+    thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    if DUE.load(Relaxed) == 0 || crate::fly::any_open() { return; }
+    let now = unsafe { crate::now_ms() };
+    if !take_due(&DUE, now, LAST.get()) { return; }
+    unsafe extern "system" fn run(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
+        reclaim();
+    }
+    if unsafe { TrySubmitThreadpoolCallback(Some(run), std::ptr::null_mut(), std::ptr::null()) } != 0 {
+        LAST.set(now);
+    }
+}
+
+pub(crate) fn reclaim() -> bool {
+    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    unsafe { HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, (&raw const info).cast(), size_of_val(&info)) != 0 }
+}
+
+#[test]
+fn heap_reclaim_only_runs_once_per_quiet_burst_and_observes_cooldown() {
+    let due = AtomicU64::new(0);
+    assert!(!take_due(&due, 100, 0));
+    due.store(QUIET_MS, Relaxed);
+    assert!(!take_due(&due, QUIET_MS - 1, 0));
+    assert!(take_due(&due, QUIET_MS, 0));
+    assert!(!take_due(&due, QUIET_MS, 0));
+    due.store(2 * QUIET_MS, Relaxed);
+    assert!(!take_due(&due, 2 * QUIET_MS, QUIET_MS));
+    assert!(take_due(&due, QUIET_MS + COOLDOWN_MS, QUIET_MS));
+}

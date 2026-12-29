@@ -217,7 +217,10 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             desk_icons::ensure();
             tray::appbar::prune_dead();
             if work_area_drifted() { if may_fix_drift() { fix_work_area_drift(hwnd); } } else { note_work_area_healthy(); }
-            if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
+            if wp == 1 {
+                keep_maximized_clear_of_bar(GetForegroundWindow());
+                residency::on_tick();
+            }
             refresh_status();
             let (bat_pct, bat_ac) = BAT.get();
             let poll_ok = widgets::enabled() && should_poll_widgets(

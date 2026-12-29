@@ -126,7 +126,7 @@ fn query_shell_apps_folder_name(aumid: &str) -> Option<String> {
 fn lookup_apps_folder_name(aumid: &str, allow_shell: bool) -> Option<String> {
     let key = aumid.to_lowercase();
     if let Ok(guard) = APP_NAMES.try_lock() {
-        if let Some(name) = guard.as_ref().and_then(|(_, ids)| ids.get(&key)).cloned() {
+        if let Some(name) = guard.as_ref().and_then(|ids| ids.get(&key)).cloned() {
             return Some(name);
         }
     }

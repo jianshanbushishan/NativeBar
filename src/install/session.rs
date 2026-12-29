@@ -3,16 +3,16 @@
 //! explorer.exe (or, with Explorer replaced, topbar / rust-explorer) runs in this session; its SID goes to every child in
 //! WINRUST_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
 use crate::*;
+use winrust_common::task::{name_sid, process_sid};
 use std::sync::OnceLock;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-    Security::{GetTokenInformation, LookupAccountNameW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser},
     System::{
         Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
         RemoteDesktop::{
             ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
         },
-        Threading::{GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::GetCurrentProcessId,
     },
 };
 
@@ -23,34 +23,6 @@ pub(crate) struct Session {
 }
 
 static SESSION: OnceLock<Result<Session, String>> = OnceLock::new();
-
-/// The SID of a process's user (PROCESS_QUERY_LIMITED_INFORMATION + TOKEN_QUERY are enough, no admin needed).
-fn process_sid(pid: u32) -> Option<String> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let mut token = std::ptr::null_mut();
-        let ok = OpenProcessToken(h, TOKEN_QUERY, &mut token);
-        CloseHandle(h);
-        if ok == 0 || token.is_null() {
-            return None;
-        }
-        let mut need = 0u32;
-        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut need);
-        let mut buf = vec![0u8; need.max(1) as usize];
-        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), need, &mut need);
-        CloseHandle(token);
-        if ok == 0 || need < size_of::<TOKEN_USER>() as u32 {
-            return None;
-        }
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        // The SID bytes follow the TOKEN_USER structure in the same buffer.
-        let off = (user.User.Sid as usize).saturating_sub(buf.as_ptr() as usize);
-        Some(sid_text(std::slice::from_raw_parts(user.User.Sid as *const u8, (need as usize).saturating_sub(off))))
-    }
-}
 
 /// "DOMAIN\user" of a session, straight from the terminal-services session table: no process list, no WMI, and it
 /// answers in sessions where enumerating processes is restricted or the shell is not a process we know.
@@ -72,20 +44,6 @@ fn wts_user(session: u32) -> Option<String> {
     }
     let domain = unsafe { query(session, WTSDomainName) }.unwrap_or_default();
     Some(if domain.is_empty() { name } else { format!("{domain}\\{name}") })
-}
-
-/// The SID of an account name ("DOMAIN\user" or "user").
-fn name_sid(account: &str) -> Option<String> {
-    let name = wide(account);
-    unsafe {
-        let mut sid = [0u8; 68]; // SECURITY_MAX_SID_SIZE
-        let mut len = sid.len() as u32;
-        let mut domain = [0u16; 256];
-        let mut dlen = domain.len() as u32;
-        let mut kind: SID_NAME_USE = 0;
-        let ok = LookupAccountNameW(std::ptr::null(), name.as_ptr(), sid.as_mut_ptr().cast(), &mut len, domain.as_mut_ptr(), &mut dlen, &mut kind);
-        (ok != 0).then(|| sid_text(&sid))
-    }
 }
 
 /// The SID of whoever runs this session's shell: explorer.exe, or topbar / rust-explorer / rs-shell when Explorer is

@@ -18,8 +18,7 @@ unsafe fn hdrop_paths(o: Option<&IDataObject>) -> Vec<String> {
     let Some(o) = o else { return vec![] };
     let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
     if o.QueryGetData(&fmt).is_err() { return vec![]; } // no files: the drop cursor says so already during the drag
-    let mut med: STGMEDIUM = zeroed();
-    if o.GetData(&fmt).is_err() { return vec![]; }
+    let Ok(mut med) = o.GetData(&fmt) else { return vec![] };
     let hd = HDROP(med.u.hGlobal.0);
     let mut out = Vec::new();
     for i in 0..DragQueryFileW(hd, u32::MAX, None) {
@@ -29,6 +28,26 @@ unsafe fn hdrop_paths(o: Option<&IDataObject>) -> Vec<String> {
     }
     ReleaseStgMedium(&mut med); // the medium is OLE's: never DragFinish it
     out
+}
+
+#[test]
+fn drag_enter_and_drop_read_the_shells_actual_file_medium() {
+    use windows::Win32::{System::Com::CoUninitialize, UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName}};
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        {
+            let path = wide(&file.to_string_lossy());
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).unwrap();
+            let object: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+            for _ in 0..2 {
+                let paths = hdrop_paths(Some(&object));
+                assert_eq!(paths.len(), 1);
+                assert_eq!(std::path::Path::new(&paths[0]).canonicalize().unwrap(), file.canonicalize().unwrap());
+            }
+        }
+        CoUninitialize();
+    }
 }
 
 /// The bar element under the pointer during a drag: the same hit test a click uses, in the bar's client pixels.

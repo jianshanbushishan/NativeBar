@@ -115,7 +115,6 @@ pub(super) static HOT: AtomicI8 = AtomicI8::new(-2);
 
 fn tethering() -> Option<windows::Networking::NetworkOperators::NetworkOperatorTetheringManager> {
     use windows::Networking::{Connectivity::NetworkInformation, NetworkOperators::NetworkOperatorTetheringManager};
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
     let p = NetworkInformation::GetInternetConnectionProfile().ok()?;
     NetworkOperatorTetheringManager::CreateFromConnectionProfile(&p).ok()
 }
@@ -137,12 +136,12 @@ pub fn hotspot() -> Option<bool> {
 /// Starts or stops sharing the internet connection over Wi-Fi (the network name and password are the ones set in Windows).
 pub fn set_hotspot(on: bool) {
     HOT.store(on as i8, Relaxed);
-    crate::shared::spawn(move || {
+    crate::shared::spawn(move || in_mta(|| {
         if let Some(m) = tethering() {
             let _ = if on { m.StartTetheringAsync().and_then(|a| a.join()).map(|_| ()) } else { m.StopTetheringAsync().and_then(|a| a.join()).map(|_| ()) };
         }
         read_hotspot();
-    });
+    }));
 }
 
 // ---- night light (#166) ----

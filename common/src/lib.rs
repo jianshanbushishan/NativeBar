@@ -44,6 +44,8 @@ pub mod shortcuts;
 pub mod startmenu;
 pub mod style;
 pub mod tables;
+#[cfg(feature = "tasks")]
+pub mod task;
 pub mod touch;
 pub mod usage;
 pub mod utf16;

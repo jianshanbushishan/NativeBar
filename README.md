@@ -64,6 +64,14 @@ plugin-launcher uninstall topbar
 > [!WARNING]
 > `topbar` hides the native Windows taskbar while running. Stopping the sandbox trial or uninstalling restores the stock Windows taskbar automatically.
 
+## Topbar permissions
+
+Topbar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Setup still needs administrator approval.
+
+If clicks on an elevated app's tray icon do not work, open **WinRust Studio → System & Safety → Safety & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
+
+This switch requires the installed Topbar logon task. It is unavailable during trials or when only the Run registry entry is in use. Profiles and factory resets leave this setting unchanged.
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

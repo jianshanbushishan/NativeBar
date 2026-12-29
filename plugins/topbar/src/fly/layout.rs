@@ -13,7 +13,6 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((rc, Act::Tile(i)));
                 }
                 v.extend(more_rect(i));
-                v.extend(vpn_quit_rect(i));
             }
             let mc = media_card(w);
             for j in 0..3u8 {

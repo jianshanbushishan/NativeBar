@@ -427,11 +427,13 @@ fn bar_toggle_shortcut_is_unbound_by_default_and_matches_custom_binding() {
 }
 
 #[test]
-fn panel_keys_include_game_bar_and_yield_to_explorer_and_remaps() {
+fn panel_keys_leave_win_g_alone_and_yield_to_explorer_and_remaps() {
     use super::hook_match::panel_key;
     use crate::i18n::shortcuts::{self as sc, Action, Shortcut};
     let mut table = sc::ALL.map(|a| a.default());
-    for key in [0x41, 0x47, 0x4E, 0x50] {
+    assert!(!panel_key(&table, sc::MOD_WIN, 0x47, false));
+    assert!(!panel_key(&table, sc::MOD_WIN, 0x47, true));
+    for key in [0x41, 0x4E, 0x50] {
         assert!(panel_key(&table, sc::MOD_WIN, key, false), "key {key:#x} should match without Explorer");
         assert!(!panel_key(&table, sc::MOD_WIN, key, true), "key {key:#x} should yield to Explorer");
         assert!(!panel_key(&table, sc::MOD_WIN | sc::MOD_SHIFT, key, false));
@@ -440,8 +442,8 @@ fn panel_keys_include_game_bar_and_yield_to_explorer_and_remaps() {
     }
     table[Action::BarHdr as usize] = Shortcut::new(sc::MOD_WIN, 0x41);
     assert!(!panel_key(&table, sc::MOD_WIN, 0x41, false));
-    table[Action::BarToggle as usize] = Shortcut::new(sc::MOD_WIN, 0x47);
-    assert!(!panel_key(&table, sc::MOD_WIN, 0x47, false));
+    table[Action::BarToggle as usize] = Shortcut::new(sc::MOD_WIN, 0x4E);
+    assert!(!panel_key(&table, sc::MOD_WIN, 0x4E, false));
 }
 
 #[test]

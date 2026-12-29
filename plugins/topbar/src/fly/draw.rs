@@ -96,6 +96,21 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
 thread_local! { static CANVAS: RefCell<crate::surface::Surface> = RefCell::default(); }
 
 pub(super) fn release_canvas() { CANVAS.take(); forget_moving(); }
+
+#[cfg(test)]
+pub(super) fn cached_canvas_dc() -> HDC { CANVAS.with_borrow(|s| s.dc) }
+
+// A nested window message can close or replace the panel while its canvas is checked out.
+pub(super) unsafe fn finish_frame(hw: HWND, canvas: crate::surface::Surface) {
+    if FH.get() != hw { return; }
+    CANVAS.set(canvas);
+    if wants_frame() {
+        winrust_common::frames::next(hw, 2); // next animation frame
+    } else {
+        KillTimer(hw, 2);
+    }
+}
+
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hw, &mut ps);
@@ -119,16 +134,13 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     } else {
         paint_panel(k, &mut canvas, cr);
     }
-    panel_keys::ring(dc, k);
-    BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
-    RestoreDC(dc, clean);
-    CANVAS.set(canvas);
-    if wants_frame() {
-        winrust_common::frames::next(hw, 2); // next animation frame
-    } else {
-        KillTimer(hw, 2);
+    if FH.get() == hw {
+        panel_keys::ring(dc, k);
+        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     }
+    RestoreDC(dc, clean);
     EndPaint(hw, &ps);
+    finish_frame(hw, canvas);
 }
 
 unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::Surface, cr: RECT) {

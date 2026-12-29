@@ -257,7 +257,6 @@ name = "plugin-launcher"
 version = "0.10.1"
 dependencies = [
  "embed-resource",
- "windows",
  "windows-sys",
  "winrust-common",
  "winrust-ui",

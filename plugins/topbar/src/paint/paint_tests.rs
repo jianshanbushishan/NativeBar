@@ -303,7 +303,7 @@ fn bar_alpha_and_ulw_error_predicate() {
 
 #[test]
 fn present_recovers_from_silent_opacity_switches_without_calling_layer() {
-    use super::surface::{back_buffer, background, bar_alpha_of, composite_pixel, layer, layer_matches, present};
+    use super::surface::{back_buffer, bar_alpha_of, composite_pixel, layer, layer_matches, present};
     use crate::{RECT, wide};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -331,11 +331,15 @@ fn present_recovers_from_silent_opacity_switches_without_calling_layer() {
             let alpha = bar_alpha_of(pct);
             let per_pixel = alpha < 255;
             std::slice::from_raw_parts_mut(bits, 64 * 24).fill(0x0012_3456);
-            let mut bg = Vec::new();
-            background(bits, 64, 24, &mut bg);
+            let bg = if per_pixel { take_background(bits, 64, 24) } else { Vec::new() };
             *bits = 0x00EE_F2FF; // simulated drawn icon/text pixel
             assert!(present(w, wdc, dc, bits, &bg, cr, alpha, per_pixel, 0), "pct={pct} present failed");
             assert!(layer_matches(w, per_pixel), "pct={pct} layered mode mismatch");
+            if per_pixel {
+                BG_SNAP.set(bg);
+            } else {
+                assert_eq!(BG_SNAP.with_borrow(Vec::capacity), 0, "opaque bars release the snapshot");
+            }
             if pct == 0 {
                 assert_eq!(composite_pixel(0x0012_3456, 0x0012_3456, alpha) >> 24, 1);
                 assert_eq!(composite_pixel(0x0012_3456, 0x00EE_F2FF, alpha) >> 24, 255);

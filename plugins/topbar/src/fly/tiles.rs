@@ -85,10 +85,9 @@ pub(super) fn slot_size(_p: usize) -> (i32, i32) {
     (TILE_W, TILE_H)
 }
 
-/// Tile sub-rectangles at logical top-left `(l, t)`: icon badge, corner button and VPN quit cross.
+/// Tile sub-rectangles at logical top-left `(l, t)`: icon badge and corner button.
 pub(super) fn tile_badge_rect(l: i32, t: i32) -> RECT { r(l + 10, t + 10, l + 44, t + 44) }
 pub(super) fn tile_more_rect(l: i32, t: i32) -> RECT { r(l + 66, t + 8, l + 96, t + 38) }
-pub(super) fn tile_vpn_quit_rect(l: i32, t: i32) -> RECT { r(l + 44, t + 12, l + 66, t + 34) }
 
 /// The tile as it lies in the grid, scaled; `None` when hidden on this PC.
 pub(super) fn tile_rect(id: u8) -> Option<RECT> {
@@ -103,12 +102,6 @@ pub(super) fn more_rect(id: u8) -> Option<(RECT, Act)> {
     let p = visible_tiles().iter().position(|&x| x == id)?;
     let (l, t) = slot(p);
     Some((tile_more_rect(l, t), a))
-}
-
-/// The VPN tile's cross, while Mullvad is left running with the VPN off.
-pub(super) fn vpn_quit_rect(id: u8) -> Option<(RECT, Act)> {
-    let (l, t) = tile_at(id).filter(|_| id == 9 && crate::quick::vpn_left_open())?;
-    Some((tile_vpn_quit_rect(l, t), Act::VpnQuit))
 }
 
 /// The saved order; unknown and repeated ids are skipped and tiles it does not name follow in their usual order.

@@ -1,103 +1,8 @@
 use super::*;
 
-pub(super) static VPN: AtomicI8 = AtomicI8::new(-2);
+// -2 unread, -1 no Windows VPN profile, 0 disconnected, 1 connected, 2 connecting
+static VPN: AtomicI8 = AtomicI8::new(-2);
 pub(super) static VPN_BUSY: AtomicBool = AtomicBool::new(false);
-
-fn program_files(rel: &str) -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(winrust_common::launch::program_files_dir()).join(rel);
-    p.is_file().then_some(p)
-}
-
-/// Mullvad's command line client, there whenever the app is installed.
-fn mullvad() -> Option<std::path::PathBuf> {
-    program_files(r"Mullvad VPN\resources\mullvad.exe")
-}
-
-fn mullvad_window() -> Option<std::path::PathBuf> {
-    program_files(r"Mullvad VPN\Mullvad VPN.exe")
-}
-
-/// Mullvad's window, for the tile's corner button. Its service is started first when `close_mullvad` had stopped it: the
-/// window waits for it by itself.
-pub fn vpn_app() -> Option<std::path::PathBuf> {
-    let p = mullvad_window()?;
-    if !running(MULLVAD_DAEMON) {
-        crate::shared::spawn(|| _ = quiet(&system32("net.exe"), &["start", MULLVAD_SERVICE]));
-    }
-    Some(p)
-}
-
-const MULLVAD_SERVICE: &str = "MullvadVPN";
-const MULLVAD_DAEMON: &str = "mullvad-daemon.exe";
-/// Mullvad still runs (its window's processes or its service) while the VPN is off: the tile offers to close it.
-static VPN_LEFT: AtomicBool = AtomicBool::new(false);
-
-pub fn vpn_left_open() -> bool {
-    VPN_LEFT.load(Relaxed) && VPN.load(Relaxed) == 0 && !VPN_BUSY.load(Relaxed)
-}
-
-/// Stopping the service is safe: the tunnel is down for good ("Disconnecting" and "Blocked" are not) and lockdown mode is
-/// off. With lockdown on, Mullvad keeps the internet blocked while disconnected, and only its service can lift that.
-pub(super) fn may_stop_mullvad(status: &str, lockdown: &str) -> bool {
-    let first = status.trim_start().lines().next().unwrap_or("").trim().to_lowercase();
-    first == "disconnected" && lockdown.trim_end().to_lowercase().ends_with(": off")
-}
-
-/// Ends everything Mullvad runs once the VPN is off: the window and its child processes, then the service (about 450 MB
-/// together). The bar is elevated, so it may stop the service; the tile and its corner button start it again.
-fn close_mullvad(cli: &std::path::Path) {
-    if running(MULLVAD_DAEMON) {
-        // `disconnect` returns before the tunnel is down
-        let off = (0..20).any(|_| {
-            let ok = may_stop_mullvad(&quiet(cli, &["status"]).unwrap_or_default(), &quiet(cli, &["lockdown-mode", "get"]).unwrap_or_default());
-            if !ok {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            ok
-        });
-        if !off {
-            return; // still up, blocked or locked down: leave all of it alone
-        }
-    }
-    if let Some(w) = mullvad_window() {
-        winrust_common::proc::kill_exe(&w);
-    }
-    if running(MULLVAD_DAEMON) {
-        quiet(&system32("net.exe"), &["stop", MULLVAD_SERVICE]); // returns once it has stopped
-    }
-}
-
-/// The tile's cross: closes Mullvad when the VPN was switched off elsewhere (in its own window) or never used.
-pub fn quit_vpn() {
-    let Some(m) = mullvad() else { return };
-    crate::shared::spawn_one(&VPN_BUSY, move || {
-        close_mullvad(&m);
-        read_vpn();
-    });
-}
-
-fn system32(exe: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(winrust_common::launch::system_program(exe))
-}
-
-/// Runs a console program without a window and returns what it printed.
-fn quiet(exe: &std::path::Path, args: &[&str]) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let o = std::process::Command::new(exe).args(args).creation_flags(0x0800_0000).output().ok()?;
-    Some(String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-/// `mullvad status`: "Connected to se-got-wg-001…", "Connecting…", "Disconnected", "Blocked…".
-pub(super) fn mullvad_state(out: &str) -> i8 {
-    let s = out.trim_start().to_lowercase();
-    if s.starts_with("connected") {
-        1
-    } else if s.starts_with("connecting") || s.starts_with("reconnecting") {
-        2
-    } else {
-        0
-    }
-}
 
 /// The VPN connections set up in Windows: the [sections] of the user's and the machine's phone books.
 fn ras_entries() -> Vec<String> {
@@ -116,13 +21,9 @@ fn ras_entries() -> Vec<String> {
     out
 }
 
-pub(super) fn rasdial() -> std::path::PathBuf {
-    system32("rasdial.exe")
-}
-
 /// The names of Windows' VPN connections that are up. Asked of rasapi32, not read from `rasdial`'s text: that comes in
 /// the console's code page, so a name with an accent never matched the phone book's (UTF-8). The DLL is loaded on first
-/// use only, never at the bar's start: a PC with Mullvad or no VPN set up does not load it at all.
+/// use and only when Windows has a configured connection.
 pub(super) fn ras_up() -> Vec<String> {
     use windows_sys::Win32::NetworkManagement::Rras::RASCONNW;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -159,22 +60,14 @@ pub(super) fn ras_up() -> Vec<String> {
     }
 }
 
+fn active_entry<'a>(entries: &[String], connected: &'a [String]) -> Option<&'a str> {
+    connected.iter().find(|name| entries.contains(name)).map(String::as_str)
+}
+
 pub(super) fn read_vpn() {
-    let v = match mullvad() {
-        Some(m) => {
-            // one process snapshot for both
-            let up = super::system::running_of(&[MULLVAD_DAEMON, "Mullvad VPN.exe"]);
-            let daemon = up & 1 != 0;
-            VPN_LEFT.store(up != 0, Relaxed);
-            // without its service the client has nothing to ask: off
-            if daemon { quiet(&m, &["status"]).map_or(-1, |o| mullvad_state(&o)) } else { 0 }
-        }
-        None => {
-            let e = ras_entries();
-            if e.is_empty() { -1 } else { ras_up().iter().any(|n| e.contains(n)) as i8 }
-        }
-    };
-    VPN.store(v, Relaxed);
+    let entries = ras_entries();
+    let state = if entries.is_empty() { -1 } else { active_entry(&entries, &ras_up()).is_some() as i8 };
+    VPN.store(state, Relaxed);
 }
 
 /// The VPN is on (or connecting); None when there is none to switch.
@@ -195,52 +88,39 @@ pub fn vpn_connecting() -> bool {
     VPN.load(Relaxed) == 2
 }
 
-/// Connects or disconnects in a thread, then follows the state for a while. False: no VPN to switch (open Settings).
+/// Toggle the active Windows connection, or dial the first saved profile. False opens Settings.
 pub fn toggle_vpn() -> bool {
-    let on = VPN.load(Relaxed) > 0;
-    let m = mullvad();
+    use std::os::windows::process::CommandExt;
     let entries = ras_entries();
-    if m.is_none() && entries.is_empty() {
+    if entries.is_empty() {
         return false;
     }
-    if VPN_BUSY.load(Relaxed) {
-        return true;
-    }
-    VPN.store(if on { 0 } else { 2 }, Relaxed); // the tile answers at once
     crate::shared::spawn_one(&VPN_BUSY, move || {
-        match &m {
-            Some(m) if on => {
-                quiet(m, &["disconnect"]);
-                close_mullvad(m); // not needed any more: nothing of it stays in memory
-            }
-            Some(m) => {
-                if !running(MULLVAD_DAEMON) {
-                    quiet(&system32("net.exe"), &["start", MULLVAD_SERVICE]);
-                    // started is not ready yet: the client fails until the service answers
-                    for _ in 0..40 {
-                        if quiet(m, &["status"]).is_some_and(|o| !o.trim().is_empty()) {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(250));
-                    }
-                }
-                quiet(m, &["connect"]);
-            }
-            None => {
-                match ras_up().iter().find(|n| entries.contains(n)) {
-                    Some(name) => _ = quiet(&rasdial(), &[name, "/disconnect"]),
-                    None => _ = quiet(&rasdial(), &[&entries[0]]), // with the credentials Windows saved for it
-                }
-            }
+        let mut cmd = std::process::Command::new(winrust_common::launch::system_program("rasdial.exe"));
+        if let Some(name) = active_entry(&entries, &ras_up()) {
+            VPN.store(0, Relaxed);
+            cmd.args([name, "/disconnect"]);
+        } else {
+            VPN.store(2, Relaxed);
+            cmd.arg(&entries[0]); // use the credentials Windows saved for this profile
         }
-        // Mullvad answers before the tunnel is up: watch it settle
-        for _ in 0..15 {
-            read_vpn();
-            if VPN.load(Relaxed) != 2 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        let _ = cmd.creation_flags(0x0800_0000).output();
+        read_vpn();
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_connected_windows_profiles_count_as_active() {
+        let entries = ["Home".to_string(), "Büro".to_string()];
+        let connected = ["Other".to_string(), "Büro".to_string()];
+        assert_eq!(active_entry(&entries, &connected), Some("Büro"));
+        assert_eq!(active_entry(&entries, &connected[..1]), None);
+        assert_eq!(active_entry(&entries, &[]), None);
+        assert_eq!(active_entry(&[], &connected), None);
+    }
 }

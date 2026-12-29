@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 //! Redesigned Calendar flyout painter:
-//! 1) TOP: Notifications card (smart-collapsed when empty, adapts rows to monitor height)
+//! 1) TOP: Notifications card (compact on opening empty, adapts rows to monitor height)
 //! 2) MIDDLE: 方案 C Calendar Badge + 24h Live Clock + Lunar Month Grid + Selected-Day Detail Strip
 //! 3) BOTTOM: Stacked To-Do (with scheduled reminders) + Simplified 2-line Pomodoro
 
@@ -156,7 +156,8 @@ unsafe fn paint_notifs_card(
             }
         }
         other => {
-            let strip = r(18, ny + 33, w - 18, ny + 55);
+            let top = ny + 33 + (cm.notif_h - 62) / 2;
+            let strip = r(18, top, w - 18, top + 22);
             fill(dc, strip, p.bg, sc(7));
             SelectObject(dc, f_small);
             let msg = if other.is_some() {
@@ -168,7 +169,7 @@ unsafe fn paint_notifs_card(
             } else {
                 t!("Windows не отдаёт уведомления", "Windows does not share notifications", zh: "Windows 未提供通知（仍可显示本地提醒）", tw: "Windows 未提供通知（仍可顯示本地提醒）", ja: "Windows 通知は無効です")
             };
-            text(dc, msg, r(28, ny + 33, w - 28, ny + 55), p.dim, DT_LEFT);
+            text(dc, msg, r(28, top, w - 28, top + 22), p.dim, DT_LEFT);
         }
     }
 }

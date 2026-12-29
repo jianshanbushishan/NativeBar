@@ -228,7 +228,7 @@ mod fly_tests {
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
     /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
     // Both live Start-panel tests share process-global START_HW and Win32 foreground state.
-    static START_PANEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static START_PANEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn win_button_always_opens_start() {
@@ -588,7 +588,8 @@ mod tile_tests {
     }
 
     #[test]
-    fn vpn_tile_quit_and_app_buttons_are_disjoint_across_scales() {
+    fn vpn_tile_opens_windows_settings_and_keeps_the_badge_clear_across_scales() {
+        assert_eq!(more(9), Some(Act::Settings("ms-settings:network-vpn")));
         struct ScaleGuard(f32);
         impl Drop for ScaleGuard {
             fn drop(&mut self) { SCALE.set(self.0); }
@@ -598,16 +599,10 @@ mod tile_tests {
             SCALE.set(scale);
             for (l, t) in [(16, 16), (128, 16), (240, 16), (16, 292)] {
                 let badge = tile_badge_rect(l, t);
-                let quit = tile_vpn_quit_rect(l, t);
                 let open = tile_more_rect(l, t);
-                // act_at excludes the right edge. The first pixel of Open must never run Quit (#3465).
-                assert_eq!(badge.right, quit.left);
-                assert_eq!(quit.right, open.left);
+                assert!(badge.right < open.left);
                 assert_eq!(open.left, sc(l + 66));
-                assert!(quit.top <= sc(t + 23) && sc(t + 23) < quit.bottom);
-                assert!(open.top <= quit.top && quit.bottom <= open.bottom);
                 if scale == 1.0 {
-                    assert_eq!((quit.right - quit.left, quit.bottom - quit.top), (22, 22));
                     assert_eq!((open.right - open.left, open.bottom - open.top), (30, 30));
                 }
             }
@@ -825,6 +820,8 @@ mod classic_flyout_tests {
 
     #[test]
     fn overdue_ghost_is_swept_and_external_destroy_clears_open_state() {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        let _guard = super::fly_tests::START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!panel::ghost_overdue(0, 10_000));
         assert!(!panel::ghost_overdue(1_000, 1_499));
         assert!(panel::ghost_overdue(1_000, 1_500));
@@ -838,18 +835,32 @@ mod classic_flyout_tests {
             GHOST.set((g, now.saturating_sub(100), (0, 0)));
             sweep_ghost();
             assert_ne!(IsWindow(g), 0, "fresh ghost stays alive while fading");
-            GHOST.set((g, now.saturating_sub(600), (0, 0)));
-            sweep_ghost();
-            assert_eq!(IsWindow(g), 0, "overdue ghost is destroyed by sweep");
-            assert!(GHOST.get().0.is_null());
 
-            // External destruction (e.g. Alt+F4 -> WM_CLOSE -> DestroyWindow) clears open Start state.
+            // The fading window can be destroyed while a newer Start panel owns the canvas.
             let s = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             assert!(!s.is_null());
             FH.set(s);
             FLY.set(Some(Kind::Start));
             START_HW.store(s as isize, Release);
+            let mut cached = crate::surface::Surface::default();
+            let mut painting = crate::surface::Surface::default();
+            let wdc = GetDC(s);
+            assert!(cached.resize(wdc, 64, 32, true));
+            assert!(painting.resize(wdc, 64, 32, true));
+            ReleaseDC(s, wdc);
+            let cached_dc = cached.dc;
+            draw::finish_frame(s, cached);
+            GHOST.set((g, now.saturating_sub(600), (0, 0)));
+            sweep_ghost();
+            assert_eq!(IsWindow(g), 0, "overdue ghost is destroyed by sweep");
+            assert!(GHOST.get().0.is_null());
+            assert_eq!(draw::cached_canvas_dc(), cached_dc, "the active canvas survives ghost cleanup");
+
+            // External destruction (e.g. Alt+F4 -> WM_CLOSE -> DestroyWindow) clears open Start state.
             DestroyWindow(s);
+            assert!(draw::cached_canvas_dc().is_null(), "external close releases the cached canvas");
+            draw::finish_frame(s, painting);
+            assert!(draw::cached_canvas_dc().is_null(), "a late paint cannot put the canvas back");
             assert!(FH.get().is_null());
             assert!(!is_open(Kind::Start));
             assert!(start_hwnd().is_null());

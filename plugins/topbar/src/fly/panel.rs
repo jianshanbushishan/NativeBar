@@ -20,12 +20,12 @@ fn detach_active() -> HWND {
     reset_start_wheel();
     unsafe { close_start_letters(); close_pin_group(h, true); cancel_pin_drag(true); }
     draw::release_canvas();
+    START_HW.store(0, Release);
     match FLY.replace(None) {
-        Some(Kind::Start) => start_changed(),
+        Some(Kind::Start) => start_closed(),
         Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
         _ => {}
     }
-    START_HW.store(0, Release);
     FLY_HW.store(0, Release);
     READ_TARGET.store(0, Relaxed);
     RECLAIM_TRIES.set(0);
@@ -190,6 +190,15 @@ pub(crate) unsafe fn preview_type(q: &str) {
     InvalidateRect(FH.get(), null(), 0);
 }
 
+pub(super) fn start_closed() {
+    close_start_icons();
+    crate::residency::after_burst();
+    FILTER_CACHE.set(None);
+    QUERY.set(String::new());
+    ime::reset();
+    start_changed();
+}
+
 pub(super) fn start_changed() {
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() {
@@ -206,7 +215,7 @@ pub fn toggle(k: Kind) {
     open_panel(k, None);
 }
 
-/// A standalone preview has no sign-in scan. Prepare the hidden flyout in
+/// For a standalone preview, prepare the hidden flyout in
 /// parallel with that scan, but always finish loading before its first paint.
 pub fn preview_start(catalog: Option<std::thread::JoinHandle<()>>) {
     if catalog.is_none() { load_apps(); }

@@ -2,7 +2,8 @@
 //! folder can hold thousands, and an icon may be on a drive that does not
 //! answer. The bar waits `WAIT` for a list and no longer: a late one is there the next time the menu opens.
 use super::{Group, parse};
-use std::{cell::RefCell, collections::HashMap, ffi::OsString, path::{Path, PathBuf}, sync::{OnceLock, mpsc::{Receiver, Sender, SyncSender, channel, sync_channel}}, time::{Duration, Instant, SystemTime}};
+use crate::shared::StaWorker;
+use std::{cell::RefCell, collections::HashMap, ffi::OsString, path::{Path, PathBuf}, sync::mpsc::{Receiver, SyncSender, sync_channel}, time::{Duration, Instant, SystemTime}};
 
 const WAIT: Duration = Duration::from_millis(200);
 
@@ -13,15 +14,11 @@ struct Ask {
 
 /// The jump list of `exe` (lower case, a full path): the present one if it is found within `WAIT`, else the last one shown.
 pub(super) fn ask(exe: &str) -> Vec<Group> {
-    static WORKER: OnceLock<Sender<Ask>> = OnceLock::new();
+    // Keep a warm index across nearby clicks. SHOWN outlives the worker for slow drives.
+    static WORKER: StaWorker<Ask, Option<Index>> = StaWorker::new(Duration::from_secs(60), || super::dir().map(Index::new), serve);
     thread_local! { static SHOWN: RefCell<HashMap<String, Vec<Group>>> = RefCell::new(HashMap::new()); }
-    let worker = WORKER.get_or_init(|| {
-        let (tx, rx) = channel();
-        crate::shared::spawn(move || serve(&rx));
-        tx
-    });
     let (reply, answer) = sync_channel(1);
-    let _ = worker.send(Ask { exe: exe.to_string(), reply });
+    WORKER.submit(Ask { exe: exe.to_string(), reply });
     match answer.recv_timeout(WAIT) {
         Ok(groups) => {
             SHOWN.with_borrow_mut(|m| {
@@ -34,11 +31,9 @@ pub(super) fn ask(exe: &str) -> Vec<Group> {
     }
 }
 
-fn serve(rx: &Receiver<Ask>) {
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
-    let Some(dir) = super::dir() else { return };
-    let mut index = Index::new(dir);
-    let mut next = rx.recv().ok();
+fn serve(index: &mut Option<Index>, first: Ask, rx: &Receiver<Ask>) {
+    let Some(index) = index else { return };
+    let mut next = Some(first);
     while let Some(mut ask) = next.take() {
         // only the newest menu is still open
         while let Ok(newer) = rx.try_recv() { ask = newer; }
@@ -47,7 +42,6 @@ fn serve(rx: &Receiver<Ask>) {
         if let Some(groups) = found { let _ = ask.reply.try_send(groups); }
         // the rest of the folder, while no menu asks
         while next.is_none() && index.read_one() { next = rx.try_recv().ok(); }
-        if next.is_none() { next = rx.recv().ok(); }
     }
 }
 

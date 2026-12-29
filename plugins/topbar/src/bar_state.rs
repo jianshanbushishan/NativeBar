@@ -62,7 +62,6 @@ pub(crate) static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static CLOSING: AtomicBool = AtomicBool::new(false);
 pub(crate) const WIN_NUM: u32 = WM_APP + 15;
 pub(crate) const WIN_X: u32 = WM_APP + 17;
-pub(crate) const FOCUS_WIN: u32 = WM_APP + 44;
 pub(crate) const TOAST: u32 = WM_APP + 20;
 pub(crate) const VOLUME_READ: u32 = WM_APP + 29;
 pub(crate) const BRIGHTNESS_READ: u32 = WM_APP + 30;
@@ -130,13 +129,13 @@ pub(crate) enum Opt {
     NoLang, NoStartPins, NoIconContrast, Spacing, MidNew, CompactStats, FloatDock, StartRecent,
     NoMenuHints, DragCancel, NavigationIconPx, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock,
     SecondNoWidgets, Attention, NoStartSearch, DimIdle, DimStrength, DimDelay, NoNet, NoSound,
-    NoClock, WheelWindow, NoChargeAnim, StartProgram, PreviewDelay, DockSpace, SideTitles, NoLowBattery,
+    NoClock, WheelWindow, NoChargeAnim, PreviewDelay, DockSpace, SideTitles, NoLowBattery,
     AltTabPointer, FlatBar, SystemIcons, HideStartPower, NoVolKeys, WheelVolIcon, HideSlide,
     NoPowerConfirm, StartLogo, ClassicFlyouts, CalNoNotifs, OpenHere, JoinCopies,
     NoWinNum, CalJump, WheelBright, PomoPill, TodoPill, ShowLunar, NoGameSilent, BatterySaver,
     PrivacyMode,
 }
-pub(crate) const OPTS: [(Opt, &str); 79] = [
+pub(crate) const OPTS: [(Opt, &str); 78] = [
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
     (Opt::StartFirst, "topbar-start-first.txt"),
@@ -189,7 +188,6 @@ pub(crate) const OPTS: [(Opt, &str); 79] = [
     (Opt::NoClock, "topbar-no-clock.txt"),
     (Opt::WheelWindow, "topbar-wheel-window.txt"),
     (Opt::NoChargeAnim, "topbar-no-charge-animation.txt"),
-    (Opt::StartProgram, "topbar-start-program.txt"),
     (Opt::PreviewDelay, "topbar-preview-delay.txt"),
     (Opt::DockSpace, "topbar-dock-space.txt"),
     (Opt::SideTitles, "topbar-side-titles.txt"),

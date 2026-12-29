@@ -633,6 +633,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             st::broadcast();
             InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
         }
+        StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
         StudioAction::SetResetTarget(t) => studio.borrow_mut().reset_target = t.min(7),
         StudioAction::StartWatchdog => {
             let candidate = std::env::current_exe()

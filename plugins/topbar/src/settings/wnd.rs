@@ -11,6 +11,7 @@ use winrust_ui::D2dCanvas;
 
 const ANIM_TIMER: usize = 1;
 const LIVE_TIMER: usize = 2;
+const LOGIN_TASK_TIMER: usize = 3;
 
 thread_local! {
     static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::default());
@@ -103,8 +104,11 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         let p = anchor.pillar_index().min(TAB_COUNT - 1);
         let mut sub_tabs = [0; TAB_COUNT];
         sub_tabs[p] = anchor.sub_tab_index();
+        // Closing Studio during a UAC prompt must not launch a second change on reopen.
+        let login_task = if s.login_task.busy() { std::mem::take(&mut s.login_task) } else { Default::default() };
         *s = StudioState {
             hwnd: h,
+            login_task,
             dpi_scale,
             active_pillar: p,
             sub_tabs,
@@ -156,6 +160,9 @@ unsafe fn paint_studio(h: HWND) {
         cv.fill_rect(bounds, tok.bg_window);
 
         let any_active = STUDIO.with_borrow_mut(|state| {
+            let safety_visible = state.active_pillar == 8 && state.sub_tabs[8] == 1
+                && !state.show_modified_only && state.search_query.trim().is_empty();
+            state.login_task.update(safety_visible);
             let mut focus = std::mem::take(&mut state.focus);
             focus.begin_frame();
             {
@@ -183,6 +190,9 @@ unsafe fn paint_studio(h: HWND) {
             KillTimer(h, ANIM_TIMER);
         }
         sync_live_timer(h);
+        if STUDIO.with_borrow(|s| s.login_task.busy()) {
+            SetTimer(h, LOGIN_TASK_TIMER, 100, None);
+        }
     } else {
         if !bmp.is_null() { DeleteObject(bmp as HGDIOBJ); }
         if !mem.is_null() { DeleteDC(mem); }
@@ -229,6 +239,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     KillTimer(h, LIVE_TIMER);
                 }
                 InvalidateRect(h, null(), 0);
+            } else if wp == LOGIN_TASK_TIMER {
+                // No redraws while waiting for UAC. Stop polling as soon as the worker replies.
+                let busy = STUDIO.with_borrow_mut(|s| {
+                    s.login_task.update(false);
+                    s.login_task.busy()
+                });
+                if !busy {
+                    KillTimer(h, LOGIN_TASK_TIMER);
+                    InvalidateRect(h, null(), 0);
+                }
             }
         }
         WM_MOUSEMOVE => {
@@ -474,6 +494,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_DESTROY => {
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
+            KillTimer(h, LOGIN_TASK_TIMER);
             STUDIO.with_borrow_mut(|s| {
                 s.hwnd = null_mut();
                 s.recording_action = None;

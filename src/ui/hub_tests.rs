@@ -12,7 +12,7 @@ fn sample_lines() -> Vec<String> {
     vec![
         r"C:\Program Files\topbar\topbar.exe, reshell.exe".into(),
         r"C:\ProgramData\WinRust\style.txt, lang.txt, shortcuts.txt, autodark.txt".into(),
-        "Task Scheduler: topbar (elevated logon), reshell (watchdog logon)".into(),
+        "Logon tasks: topbar (standard by default), reshell (watchdog)".into(),
         "Sandbox Trial (try): 0 registry keys, 0 Program Files, 0 scheduled tasks".into(),
     ]
 }

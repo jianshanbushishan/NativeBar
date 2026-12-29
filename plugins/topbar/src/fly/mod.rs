@@ -99,8 +99,6 @@ enum Act {
     WifiMore,
     NightMenu, // the night light tile's arrow: a menu of the filter's strengths
     AutoDarkSettings, // the AutoDark tile's arrow: opens WinRust Studio at the AutoDark card
-    VpnApp,  // the VPN tile's corner button: Mullvad's window, else Windows' VPN page
-    VpnQuit, // the VPN tile's cross: closes Mullvad and its service while the VPN is off
     BtMore,
     BtSwitch,
     BtScan,

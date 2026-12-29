@@ -230,9 +230,27 @@ pub(super) fn active_cal_metrics() -> CalMetrics {
 }
 
 pub(super) fn reset_notes() {
+    PAGE.take(); // An empty card starts compact on the next opening.
     FIRST.set(0);
     WHEEL.set((0, 0));
     READING.set(None);
+}
+
+/// Resizing the layered flyout discards the calendar pixels. Keep the empty card at
+/// its previous height until the panel reopens or the rest of the layout changes.
+fn stable_card_metrics(cm: CalMetrics, prev: Option<CalMetrics>, room: i32) -> CalMetrics {
+    let Some(old) = prev else { return cm };
+    if !cm.show_notifs || cm.notif_collapsed || cm.notif_rows != 0 || old.notif_h <= cm.notif_h {
+        return cm;
+    }
+    // On small screens extra To-Do rows may only fit after shrinking the notification card.
+    let same_rows = old.todo_vis_rows == cm.todo_vis_rows
+        || (old.todo_vis_rows < cm.todo_vis_rows && old.total_h + TODO_ROW_H > room);
+    if same_rows && old.total_h <= room && old.cal_h == cm.cal_h && old.rem_bar_h == cm.rem_bar_h {
+        CalMetrics { notif_rows: 0, ..old }
+    } else {
+        cm
+    }
 }
 
 pub(super) fn reset_note_scroll() {
@@ -293,21 +311,22 @@ pub(super) fn refresh_calendar() -> bool {
     let picked = pick_day();
     let month = CAL.get();
     let raw_notes = if cal_notifs_on() { crate::notif::merged_snapshot() } else { None };
-    let cm = cal_metrics_with_count(raw_notes.as_ref().map_or(0, Vec::len));
-    let mut total = 0;
+    let open = READING.get().and_then(|id| raw_notes.as_ref()?.iter().find(|n| n.id == id));
+    READING.set(open.map(|n| n.id));
+    let prev = calendar_page();
+    let total = raw_notes.as_ref().map_or(0, Vec::len);
+    let cm = stable_card_metrics(cal_metrics_with_count(total), prev.metrics, logical_room());
     let mut first = 0;
     let notes = if !cm.show_notifs {
         None
     } else {
-        raw_notes.map(|list| {
-            total = list.len();
+        raw_notes.as_ref().map(|list| {
             let vis = cm.notif_rows.max(1);
             first = note_start(FIRST.get(), total, 0, vis);
             FIRST.set(first);
-            if let Some(open) = list.iter().find(|n| Some(n.id) == READING.get()) {
+            if let Some(open) = open {
                 return vec![open.clone()];
             }
-            READING.set(None);
             list.iter().skip(first).take(vis).cloned().collect()
         })
     };
@@ -335,13 +354,13 @@ pub(super) fn refresh_calendar() -> bool {
         pomo_gen: crate::pomodoro::generation(),
         pomo_remaining: pomo.remaining,
     };
-    let prev_h = calendar_page().metrics.map(|m| m.total_h);
-    if *calendar_page() == next {
+    if *prev == next {
         return false;
     }
+    let resize = prev.metrics.map(|m| m.total_h) != Some(cm.total_h);
     PAGE.set(std::rc::Rc::new(next));
     HITS.set(cal_rects(CAL_W));
-    if prev_h.is_some_and(|h| h != cm.total_h) && FLY.get() == Some(Kind::Cal) {
+    if resize && FLY.get() == Some(Kind::Cal) {
         let hw = FH.get();
         if !hw.is_null() {
             unsafe { resize_state_panel(hw, Kind::Cal) };
@@ -381,6 +400,30 @@ mod tests {
         assert_eq!(day_distance((2024, 3, 1), leap).as_deref(), Some("Дней назад: 1"));
         assert_eq!(day_distance((2025, 1, 1), (2024, 12, 31)).as_deref(), Some("Дней назад: 1"));
         assert_eq!(day_distance((2023, 12, 31), (2024, 12, 31)).as_deref(), Some("Дней до даты: 366"));
+    }
+
+    #[test]
+    fn clearing_notifications_keeps_calendar_and_todos_still_until_reopened() {
+        for (room, count, reading) in [(960, 1, false), (960, 3, false), (960, 2, true), (653, 3, false)] {
+            let before = cal_metrics_for(false, false, count, reading, false, false, 3, room);
+            let compact = cal_metrics_for(false, false, 0, false, false, false, 3, room);
+            let cleared = stable_card_metrics(compact, Some(before), room);
+            assert_eq!(cleared, CalMetrics { notif_rows: 0, ..before });
+            assert_eq!(stable_card_metrics(compact, Some(cleared), room), cleared);
+            assert_eq!(stable_card_metrics(before, Some(cleared), room), before);
+
+            let changed = cal_metrics_for(false, false, 0, false, true, true, 1, room);
+            assert_eq!(stable_card_metrics(changed, Some(cleared), room), changed);
+            let collapsed = cal_metrics_for(false, true, 0, false, false, false, 3, room);
+            assert_eq!(stable_card_metrics(collapsed, Some(cleared), room), collapsed);
+
+            PAGE.set(std::rc::Rc::new(CalendarPage { metrics: Some(cleared), ..Default::default() }));
+            let old = FLY.replace(Some(Kind::Cal));
+            assert_eq!(size(Kind::Cal), (CAL_W, before.total_h));
+            reset_notes();
+            assert_eq!(stable_card_metrics(compact, calendar_page().metrics, room), compact);
+            FLY.set(old);
+        }
     }
 
     #[test]
