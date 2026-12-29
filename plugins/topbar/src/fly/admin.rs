@@ -1,6 +1,5 @@
 //! Start and taskbar pins use the shell item's own elevation verb. AppContainer apps may have no such verb.
 use super::*;
-use super::start_pins_ui::visible_pin_count;
 use windows::{
     Win32::UI::{
         Shell::{BHID_SFUIObject, CMINVOKECOMMANDINFO, CMF_NORMAL, GCS_VERBA, IContextMenu, IShellItem, SHCreateItemFromParsingName},
@@ -179,9 +178,10 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
     let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
     if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
     if msg.lParam & (1 << 30) != 0 { return true; }
-    let pins = visible_pin_count(QUERY.with_borrow(|q| q.is_empty()));
+    let Some(layout) = action_layout() else { return true };
+    let pins = layout.pin_count;
     let covered = OPEN_PIN_GROUP.get().is_some() || asks_power();
-    let index = match start_row(SEL.get(), pins, covered) {
+    let row = match start_row(SEL.get(), pins, covered) {
         Some(StartRow::Pin(i)) => {
             let pin = lock_pins().items.get(i).cloned();
             if let Some(crate::start_pins::StartItem::App(path)) = pin {
@@ -192,11 +192,11 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
             }
             return true;
         }
-        Some(StartRow::App(i)) => filtered().get(i).copied(),
+        Some(StartRow::App(i)) => layout.app(i),
         None => None,
     };
-    let Some(app) = index.and_then(|i| APPS.lock().unwrap().get(i).cloned()) else { return true };
-    if let Some(admin) = Launcher::for_app(app.path, &app.path_str) {
+    let Some(app) = row else { return true };
+    if let Some(admin) = menus::safe_admin_target(&app.path_str).and_then(|(w, s)| Launcher::for_app(w, &s)) {
         admin.launch();
     }
     true

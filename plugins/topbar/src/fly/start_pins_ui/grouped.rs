@@ -38,11 +38,10 @@ pub(in crate::fly) fn grouped_grid_nodes(w: i32, start_y: i32, entries: &[(usize
     (nodes, sections, y)
 }
 
-/// Buckets All-apps entries with `profile` (keeping expanded folder children in their parent's section)
+/// Buckets All-apps entries with cached headings (keeping expanded folder children in their parent's section)
 /// and lays out the grouped six-column grid.
 pub(super) fn grouped_grid_for_entries(
     entries: &[all_list::AllListEntry<'_>],
-    profile: crate::start_index::Profile,
     w: i32,
     start_y: i32,
 ) -> (Vec<StartNode>, Vec<(String, i32)>, i32) {
@@ -50,7 +49,7 @@ pub(super) fn grouped_grid_for_entries(
     let mut bucketed = Vec::with_capacity(entries.len());
     for entry in entries {
         if !entry.is_open_folder_child {
-            current = profile.letter_bucket(entry.name);
+            current = entry.bucket.to_string();
         }
         if current.is_empty() {
             current = "#".to_string();
@@ -60,10 +59,9 @@ pub(super) fn grouped_grid_for_entries(
     grouped_grid_nodes(w, start_y, &bucketed)
 }
 
-/// Lays out the single-column grouped All-apps list with `profile` letter headers and rail section anchors.
+/// Lays out the single-column grouped All-apps list with cached letter headers and rail section anchors.
 pub(super) fn grouped_list_nodes(
     entries: &[all_list::AllListEntry<'_>],
-    profile: crate::start_index::Profile,
     content_w: i32,
     start_y: i32,
     indent: i32,
@@ -77,7 +75,7 @@ pub(super) fn grouped_list_nodes(
         if entry.is_open_folder_child {
             left = list_row_left(left, indent, true);
         } else {
-            let bucket = profile.letter_bucket(entry.name);
+            let bucket = entry.bucket.to_string();
             if last_bucket.as_deref() != Some(bucket.as_str()) {
                 nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
                 sections.push((bucket.clone(), y));

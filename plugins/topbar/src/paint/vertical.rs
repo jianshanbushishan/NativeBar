@@ -82,8 +82,9 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (id, ti) = (k + 1, &t[ix]);
             let y = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
+            let r = tray::main_icon_bounds(cr, y);
+            remember_tray(BAR.load(Relaxed) as HWND, ix, r, hot == TAPP + id as i32, cr, bar_alpha());
             if !ti.icon.is_null() {
-                let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
                 icon_contrast::draw_tray(dc, r.left, r.top, ti.icon, size);
                 tray_attention(dc, ix, r.left, r.top, size);

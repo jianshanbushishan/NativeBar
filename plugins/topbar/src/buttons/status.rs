@@ -49,6 +49,34 @@ pub(crate) fn refresh_windows() {
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w) }));
 }
 
+/// Revalidate a single event target with the same visibility, owner, desktop and skip
+/// rules as EnumWindows. If grouping or monitor membership might have changed, rebuild.
+pub(crate) unsafe fn update_known(w: HWND, focus: bool) -> bool {
+    let pid = tray::window_pid(w);
+    if pid == 0 || !META.with_borrow(|m| m.get(&(w as usize)).is_some_and(|m| m.0 == pid)) { return false; }
+    let mut wins: Vec<HWND> = Vec::new();
+    collect(w, &mut wins as *mut _ as LPARAM);
+    if wins.is_empty() { return false; }
+    let mon = if opt(Opt::OwnMonitor) != 0 {
+        let id = mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+        if second::has_bar(id) { id } else { 0 }
+    } else { 0 };
+    let title = uncombine().then(|| win_title(w));
+    let found = BTNS.with_borrow_mut(|buttons| {
+        let Some(b) = buttons.iter_mut().find(|b| b.mon == mon && b.wins.contains(&w)) else { return false };
+        if let Some(title) = title {
+            if b.wins.len() != 1 { return false; }
+            b.title = title;
+        } else if focus && b.pin.is_some() {
+            // Pinned groups use foreground z-order. Loose groups retain their stable order.
+            if let Some(i) = b.wins.iter().position(|&h| h == w) { b.wins[..=i].rotate_right(1); }
+        }
+        true
+    });
+    if found { hide_stub(w); fit_normal(w); fit_restored(w); }
+    found
+}
+
 /// Whether this 1 s status tick should poll the volume worker (always at startup, every 3 s while visible/active).
 pub(crate) fn should_poll_volume(tick: u32, hidden: bool, fly_open: bool) -> bool {
     tick == 0 || ((!hidden || fly_open) && tick.is_multiple_of(3))
@@ -156,6 +184,7 @@ pub(crate) fn refresh_status() {
         }
         sync_host(); // kept in front of explorer's Shell_TrayWnd, over the bar
     }
+    finish_eject_scan();
     if n % 15 == 7 {
         prune_eject_icons(); // sweep leftovers from missed NIM_DELETE / pre-startup unplug events
     }
@@ -174,12 +203,13 @@ fn has_hotplug_device() -> Option<bool> {
         if set == 0 || set == -1 {
             return None;
         }
-        let mut found = false;
+        let mut found = Some(false);
         let mut idx = 0u32;
         loop {
             let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
             info.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
             if SetupDiEnumDeviceInfo(set, idx, &mut info) == 0 {
+                if GetLastError() != ERROR_NO_MORE_ITEMS { found = None; }
                 break;
             }
             idx += 1;
@@ -192,12 +222,12 @@ fn has_hotplug_device() -> Option<bool> {
             let (mut status, mut problem): (u32, u32) = (0, 0);
             let started = CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) == 0 && status & DN_STARTED != 0;
             if is_hotplug_device(caps, started) {
-                found = true;
+                found = Some(true);
                 break;
             }
         }
         SetupDiDestroyDeviceInfoList(set);
-        Some(found)
+        found
     }
 }
 
@@ -221,22 +251,60 @@ fn is_hotplug_class(class: &str) -> bool {
     class.eq_ignore_ascii_case("HotPlugClass")
 }
 
-/// Removes a leftover Safely Remove Hardware tray icon once no removable device is plugged in any more. Explorer's
-/// icon often lives on a long-lived hidden window: IsWindow stays true after unplugging even though Explorer never
-/// sent NIM_DELETE, so the icon lingered forever (#usb-eject). Also invoked by the bar's WM_DEVICECHANGE timer.
+type EjectIdentity = (usize, u32, u32, [u8; 16], usize);
+
+struct EjectScan {
+    version: u64,
+    icons: Vec<EjectIdentity>,
+    result: std::sync::mpsc::Receiver<Option<bool>>,
+    repeat: bool,
+}
+
+thread_local! {
+    static DEVICE_VERSION: Cell<u64> = const { Cell::new(0) };
+    static SCAN: RefCell<Option<EjectScan>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn note_device_change() {
+    DEVICE_VERSION.set(DEVICE_VERSION.get().wrapping_add(1));
+}
+
+fn identity(x: &TIcon) -> EjectIdentity {
+    (x.hwnd as usize, x.pid, x.uid, x.guid, x.icon as usize)
+}
+
+/// One enumeration at a time. The existing status tick collects the reply, so shutdown
+/// can simply drop the channel and no worker ever handles UI objects or sends a pointer.
 pub(crate) fn prune_eject_icons() {
-    // Avoid walking every PnP device via SetupDiGetClassDevsW when no Safely Remove tray icon is present.
-    if !TAPPS.with_borrow(|t| t.iter().any(|x| is_hotplug_window(x.hwnd))) {
-        return;
+    if SCAN.with_borrow_mut(|scan| scan.as_mut().is_some_and(|scan| { scan.repeat = true; true })) { return; }
+    let icons: Vec<_> = TAPPS.with_borrow(|t| t.iter().filter(|x| is_hotplug_window(x.hwnd)).map(identity).collect());
+    if icons.is_empty() { return; }
+    let version = DEVICE_VERSION.get();
+    let (tx, result) = std::sync::mpsc::channel();
+    if shared::spawn(move || { let _ = tx.send(has_hotplug_device()); }) {
+        SCAN.set(Some(EjectScan { version, icons, result, repeat: false }));
     }
-    if has_hotplug_device() != Some(false) {
-        return;
-    }
+}
+
+fn may_remove(version: u64, current: u64, found: Option<bool>, icons: &[EjectIdentity], key: EjectIdentity) -> bool {
+    version == current && found == Some(false) && icons.contains(&key)
+}
+
+fn finish_eject_scan() {
+    let Some(scan) = SCAN.take() else { return };
+    let found = match scan.result.try_recv() {
+        Ok(v) => v,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return SCAN.set(Some(scan)),
+        Err(_) => None,
+    };
+    if scan.repeat { prune_eject_icons(); }
+    if found != Some(false) || scan.version != DEVICE_VERSION.get() { return; }
     unsafe {
         let removed = TAPPS.with_borrow_mut(|t| {
             let n = t.len();
             t.retain(|x| {
-                if is_hotplug_window(x.hwnd) {
+                if may_remove(scan.version, DEVICE_VERSION.get(), found, &scan.icons, identity(x))
+                    && x.pid != 0 && tray::window_pid(x.hwnd) == x.pid && is_hotplug_window(x.hwnd) {
                     icon_contrast::destroy_tray_icon(x.icon);
                     false
                 } else {
@@ -247,6 +315,7 @@ pub(crate) fn prune_eject_icons() {
         });
         if removed {
             fly_refresh();
+            second::invalidate();
             InvalidateRect(BAR.load(Relaxed) as HWND, std::ptr::null(), 0);
         }
     }
@@ -314,5 +383,15 @@ mod tests {
         assert_eq!(power_broadcast_action(0x0012), PowerAction::Resume); // PBT_APMRESUMEAUTOMATIC
         assert_eq!(power_broadcast_action(0x0004), PowerAction::None); // PBT_APMSUSPEND
         assert_eq!(power_broadcast_action(0x8013), PowerAction::None); // PBT_POWERSETTINGCHANGE
+    }
+
+    #[test]
+    fn unplug_result_requires_same_device_generation_and_icon() {
+        let icon = (1, 2, 3, [4; 16], 5);
+        assert!(may_remove(1, 1, Some(false), &[icon], icon));
+        assert!(!may_remove(1, 2, Some(false), &[icon], icon));
+        assert!(!may_remove(1, 1, None, &[icon], icon));
+        assert!(!may_remove(1, 1, Some(true), &[icon], icon));
+        assert!(!may_remove(1, 1, Some(false), &[icon], (1, 2, 3, [4; 16], 6)));
     }
 }

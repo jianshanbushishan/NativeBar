@@ -10,13 +10,15 @@ use winrust_common::{
     t,
 };
 use winrust_ui::{
-    FocusTree, RectI, SpringBank, SpringSpec, TextAlign,
+    FocusTree, RectI, ScrollViewport, SpringBank, SpringSpec, TextAlign,
     layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
     widgets::{ButtonKind, StageZoneSpec, UiCtx, draw_button, draw_card_shell, draw_live_bar_stage, draw_preset_card, draw_switch_row},
 };
 
 pub(crate) const HUB_W: i32 = 900;
 pub(crate) const HUB_H: i32 = 680;
+pub(crate) const MIN_W: i32 = 700;
+pub(crate) const MIN_H: i32 = 520;
 pub(crate) const DEFAULT_TRIAL_SECS: u64 = 15 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +26,7 @@ pub(crate) enum HubMode {
     Fresh,
     TrialRunning { remaining_secs: u64 },
     Installed { stale: bool, reshell_alive: bool },
-    Working { label: String, progress_pct: u8 },
+    Working { label: String, close_when_done: bool },
     Done { ok: bool, message: String },
 }
 
@@ -53,6 +55,7 @@ pub(crate) struct HubState {
     pub(crate) keep_settings: bool,
     pub(crate) audit_expanded: bool,
     pub(crate) armed_uninstall: bool,
+    pub(crate) scroll: ScrollViewport,
     pub(crate) dpi_scale: f32,
     pub(crate) version: String,
     pub(crate) lang_name: &'static str,
@@ -76,6 +79,7 @@ impl HubState {
             keep_settings: true,
             audit_expanded: false,
             armed_uninstall: false,
+            scroll: ScrollViewport::default(),
             dpi_scale: 1.0,
             version,
             lang_name,
@@ -91,6 +95,40 @@ impl HubState {
 
     pub(crate) fn bind(&mut self, id: u32, act: HubAction) {
         self.actions.insert(id, act);
+    }
+
+    /// The commit starts when the job is dispatched. Once it owns the installation,
+    /// keep pumping messages until the worker has committed or rolled back.
+    pub(crate) fn request_close(&mut self) -> bool {
+        if let HubMode::Working { close_when_done, .. } = &mut self.mode {
+            *close_when_done = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn finish_job(&mut self, result: HubMode) -> bool {
+        let close = matches!(self.mode, HubMode::Working { close_when_done: true, .. })
+            && !matches!(result, HubMode::Done { ok: false, .. });
+        self.mode = result;
+        self.scroll.offset = 0;
+        self.actions.clear();
+        self.armed_uninstall = false;
+        close
+    }
+
+    pub(crate) fn confirm_uninstall(&mut self) -> bool {
+        self.armed_uninstall = !self.armed_uninstall;
+        !self.armed_uninstall
+    }
+
+    pub(crate) fn set_phase(&mut self, phase: &str) -> bool {
+        if let HubMode::Working { label, .. } = &mut self.mode && label != phase {
+            phase.clone_into(label);
+            return true;
+        }
+        false
     }
 }
 
@@ -125,7 +163,9 @@ fn draw_stage_preview(ctx: &mut UiCtx<'_>, r: RectI, preset: WorkspacePreset, ca
         StageZoneSpec { id: 904, label: t!("Трей", "Tray", zh: "托盘"), glyph: '\u{E968}', weight: 1, highlighted: false },
         StageZoneSpec { id: 905, label: "12:00", glyph: '\u{E823}', weight: 1, highlighted: false },
     ];
-    draw_live_bar_stage(ctx, r, caption, &zones, floating, bg, fg, acc);
+    // This is an illustration. The five preview zones have no installer actions.
+    let mut preview = UiCtx { cv: ctx.cv, tok: ctx.tok, focus: &mut FocusTree::new(), hover_id: None, pressed_id: None };
+    draw_live_bar_stage(&mut preview, r, caption, &zones, floating, bg, fg, acc);
 }
 
 /// Pure scene renderer for all 5 Hub lifecycle modes.
@@ -140,22 +180,29 @@ pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
     let (header_r, rest) = inner.split_top(m.px(44), m.px(12));
 
     let audit_h = if state.audit_expanded {
-        m.px(38) + m.px(8) + (state.touch_lines.len().max(1) as i32) * m.px(19) + m.px(8)
+        m.px(6) * 2 + m.px(26) + state.touch_lines.len() as i32 * (m.px(19) + m.px(4))
     } else {
         m.px(38)
     };
     let audit_top = (rest.bottom - audit_h).max(rest.top);
-    let main_r = RectI::new(rest.left, rest.top, rest.right, (audit_top - m.px(10)).max(rest.top));
+    let view = RectI::new(rest.left, rest.top, rest.right, (audit_top - m.px(10)).max(rest.top));
     let audit_r = RectI::new(rest.left, audit_top, rest.right, rest.bottom);
 
     draw_header(state, ctx, header_r);
-    match state.mode.clone() {
-        HubMode::Fresh => draw_fresh(state, ctx, main_r),
-        HubMode::TrialRunning { remaining_secs } => draw_trial(state, ctx, main_r, remaining_secs),
-        HubMode::Installed { stale, reshell_alive } => draw_installed(state, ctx, main_r, stale, reshell_alive),
-        HubMode::Working { label, progress_pct } => draw_working(ctx, main_r, &label, progress_pct),
-        HubMode::Done { ok, message } => draw_done(state, ctx, main_r, ok, &message),
-    }
+    state.scroll.view_h = view.h();
+    state.scroll.content_h = view.h().max(m.px(284));
+    state.scroll.clamp();
+    let main_r = RectI::from_xywh(view.left, view.top - state.scroll.offset, view.w(), state.scroll.content_h);
+    ctx.cv.with_clip(view, |cv| {
+        let ctx = &mut UiCtx { cv, tok: ctx.tok, focus: ctx.focus, hover_id: ctx.hover_id, pressed_id: ctx.pressed_id };
+        match state.mode.clone() {
+            HubMode::Fresh => draw_fresh(state, ctx, main_r),
+            HubMode::TrialRunning { remaining_secs } => draw_trial(state, ctx, main_r, remaining_secs),
+            HubMode::Installed { stale, reshell_alive } => draw_installed(state, ctx, main_r, stale, reshell_alive),
+            HubMode::Working { label, close_when_done } => draw_working(ctx, main_r, &label, close_when_done),
+            HubMode::Done { ok, message } => draw_done(state, ctx, main_r, ok, &message),
+        }
+    });
     draw_audit_footer(state, ctx, audit_r);
 }
 
@@ -196,7 +243,8 @@ fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
 fn draw_fresh(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     let m = ctx.tok.metrics;
     draw_card_shell(ctx, r, false);
-    let mut col = FlexCol::new(r.inset(m.px(18), m.px(16)), m.px(10));
+    let compact = r.h() < m.px(396);
+    let mut col = FlexCol::new(r.inset(m.px(18), m.px(if compact { 8 } else { 16 })), m.px(if compact { 6 } else { 10 }));
 
     let hdr_r = col.next(m.px(42));
     let mid = hdr_r.top + m.px(22);
@@ -219,10 +267,12 @@ fn draw_fresh(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
         false,
     );
 
-    let stage_r = col.next(m.px(76));
-    draw_stage_preview(ctx, stage_r, state.selected_preset, state.selected_preset.title());
+    if !compact {
+        let stage_r = col.next(m.px(76));
+        draw_stage_preview(ctx, stage_r, state.selected_preset, state.selected_preset.title());
+    }
 
-    let card_h = m.px(78);
+    let card_h = m.px(if compact { 74 } else { 78 });
     let grid_h = grid_total_height(2, card_h, m.px(10), PRESETS.len());
     let gr = col.next(grid_h);
     let cells = grid_cells(gr, 2, card_h, m.px(10), m.px(10), PRESETS.len());
@@ -271,7 +321,11 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
     let txt_r = hr.remaining();
     let mid = txt_r.top + m.px(26);
     ctx.cv.text(
-        t!("Песочница активна — реестр не изменён", "Zero-Registry Sandbox Trial Active", zh: "零注册表沙盒试用正在运行"),
+        if remaining_secs == 0 {
+            t!("Требуется проверка песочницы", "Trial needs attention", zh: "试用已结束或无法确认运行状态")
+        } else {
+            t!("Песочница активна — реестр не изменён", "Zero-Registry Sandbox Trial Active", zh: "零注册表沙盒试用正在运行")
+        },
         RectI::new(txt_r.left, txt_r.top, txt_r.right, mid),
         m.font_section,
         700,
@@ -280,7 +334,11 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
         false,
     );
     ctx.cv.text(
-        t!("По истечении времени панель задач Windows восстановится автоматически.", "When the timer ends, the stock Windows taskbar restores automatically.", zh: "倒计时结束后将自动退出沙盒并恢复原生 Windows 任务栏。"),
+        if remaining_secs == 0 {
+            t!("Повторите установку или восстановите панель Windows и удалите пробные настройки.", "Retry installation or restore Windows and discard trial settings.", zh: "可以重试正式安装，或恢复 Windows 任务栏并清除试用设置。")
+        } else {
+            t!("По истечении времени панель задач Windows восстановится автоматически.", "When the timer ends, the stock Windows taskbar restores automatically.", zh: "倒计时结束后将自动退出沙盒并恢复原生 Windows 任务栏。")
+        },
         RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom),
         m.font_body,
         450,
@@ -298,7 +356,7 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
     }
 
     let stage_r = col.next(m.px(78));
-    draw_stage_preview(ctx, stage_r, state.selected_preset, t!("Активная сессия песочницы", "Active sandbox preview", zh: "当前沙盒预览"));
+    draw_stage_preview(ctx, stage_r, state.selected_preset, t!("Начальный пресет", "Starting preset", zh: "试用初始预设"));
 
     let btns = col.next(m.px(42));
     let slots = grid_cells(btns, 2, m.px(42), m.px(12), 0, 2);
@@ -310,12 +368,13 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
 
 fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bool, reshell_alive: bool) {
     let m = ctx.tok.metrics;
-    let mut outer = FlexCol::new(r, m.px(12));
+    let compact = r.h() < m.px(330);
+    let mut outer = FlexCol::new(r, m.px(if compact { 8 } else { 12 }));
 
     // Status & Primary Controls Card
-    let top_card = outer.next(m.px(196));
+    let top_card = outer.next(m.px(if compact { 158 } else { 196 }));
     draw_card_shell(ctx, top_card, stale);
-    let mut col = FlexCol::new(top_card.inset(m.px(18), m.px(16)), m.px(12));
+    let mut col = FlexCol::new(top_card.inset(m.px(18), m.px(if compact { 8 } else { 16 })), m.px(if compact { 6 } else { 12 }));
 
     let hero = col.next(m.px(52));
     let mut hr = FlexRow::new(hero, m.px(10));
@@ -342,7 +401,7 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     };
     ctx.cv.text(guard_txt, RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom), m.font_caption, 500, if reshell_alive { ctx.tok.good } else { ctx.tok.warn }, TextAlign::Left, false);
 
-    let stage_r = col.next(m.px(48));
+    let stage_r = col.next(m.px(if compact { 34 } else { 48 }));
     draw_badge(
         ctx,
         stage_r,
@@ -389,15 +448,17 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     draw_button(ctx, 311, ur, ulbl, ukind, true);
 }
 
-fn draw_working(ctx: &mut UiCtx<'_>, r: RectI, label: &str, progress_pct: u8) {
+fn draw_working(ctx: &mut UiCtx<'_>, r: RectI, label: &str, close_when_done: bool) {
     let m = ctx.tok.metrics;
     draw_card_shell(ctx, r, false);
     let mut col = FlexCol::new(r.inset(m.px(32), m.px(44)), m.px(16));
     ctx.cv.text(label, col.next(m.px(36)), m.font_section, 650, ctx.tok.ink_primary, TextAlign::Center, false);
-    let bar_r = col.next(m.px(14)).inset(m.px(80), 0);
-    ctx.cv.round_box(bar_r, m.radius_pill, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
-    let fw = ((bar_r.w() as f32) * (progress_pct.clamp(5, 100) as f32 / 100.0)).round() as i32;
-    ctx.cv.round_box(RectI::from_xywh(bar_r.left, bar_r.top, fw.max(m.px(12)), bar_r.h()), m.radius_pill, Some(ctx.tok.accent), None);
+    if close_when_done {
+        ctx.cv.text(
+            t!("Окно закроется после завершения операции.", "This window will close when the operation completes.", zh: "操作完成后将自动关闭窗口。"),
+            col.next(m.px(48)), m.font_body, 500, ctx.tok.ink_secondary, TextAlign::Center, true,
+        );
+    }
 }
 
 fn draw_done(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, ok: bool, message: &str) {

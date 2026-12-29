@@ -194,6 +194,7 @@ pub(super) fn run() {
         residency::after_burst();
         SetTimer(hwnd, 1, 1000, None);
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
+        lang::poll_language(hwnd);
         BAR.store(hwnd as isize, Relaxed);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();

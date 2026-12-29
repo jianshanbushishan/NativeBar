@@ -9,7 +9,7 @@ mod sid;
 mod sweep;
 mod topbar;
 mod winreg;
-pub(crate) use {put::*, session::*, shell::*, sid::*, topbar::*, winreg::*};
+pub(crate) use {session::*, shell::*, sid::*, topbar::*, winreg::*};
 
 /// The hint appended when an IFEO (image-hijack) registry write is refused. Shared by `out` (the reg.exe path) and
 /// `winreg::reg_err` (the native path that installs take), so the two copies cannot drift (#1285).
@@ -74,7 +74,7 @@ pub(crate) fn log(s: &str) {
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(f, "[{t}] {s}");
+        let _ = f.write_all(format!("[{t}] {s}\n").as_bytes());
     }
 }
 
@@ -94,18 +94,25 @@ pub(crate) fn disk_payload() -> Option<PathBuf> {
 /// not %TEMP%: a user-level process must not be able to swap an exe that is about to be installed.
 pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let d = program_files().join(format!("plugin-launcher-tmp-{}", std::process::id()));
-    fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    fs::create_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     let disk = disk_payload();
     let unpack = |n: &&str| -> Result<(), String> {
         let bytes = PAYLOAD.iter().find(|(m, _)| m == n).ok_or(tf!("нет {n} в сборке", "{n} is missing from the build", ar: "{n} مفقود من الإصدار", ja: "{n} がビルドに含まれていません", pt: "{n} não está na compilação", zh: "构建中缺少 {n}", es: "falta {n} en la compilación", de: "{n} fehlt im Build", fr: "{n} est absent de la compilation", tr: "Derlemede {n} eksik", tw: "組建中缺少 {n}", uk: "{n} відсутній у збірці", pl: "w kompilacji brakuje {n}"))?.1;
-        match disk.as_ref().map(|p| p.join(n)).filter(|p| p.is_file()) {
+        let disk_file = disk.as_ref().map(|p| p.join(n)).filter(|p| p.is_file());
+        match &disk_file {
             Some(src) => {
                 log(&tf!("{n}: из {}", "{n}: from {}", ar: "{n}: من {}", ja: "{n}: {} から", pt: "{n}: de {}", zh: "{n}：来自 {}", es: "{n}: desde {}", de: "{n}: aus {}", fr: "{n} : depuis {}", tr: "{n}: buradan {}", tw: "{n}：來自 {}", uk: "{n}: з {}", pl: "{n}: z {}", src.display()));
                 fs::copy(src, d.join(n)).map(|_| ())
             }
             None => fs::write(d.join(n), bytes),
         }
-        .map_err(|e| tf!("распаковка {n}: {e}", "unpacking {n}: {e}", ar: "فك ضغط {n}: {e}", ja: "{n} を展開中: {e}", pt: "descompactando {n}: {e}", zh: "正在解压 {n}：{e}", es: "desempaquetando {n}: {e}", de: "Entpacken von {n}: {e}", fr: "décompression de {n} : {e}", tr: "çıkarılıyor {n}: {e}", tw: "正在解壓縮 {n}：{e}", uk: "розпакування {n}: {e}", pl: "rozpakowywanie {n}: {e}"))
+        .map_err(|e| tf!("распаковка {n}: {e}", "unpacking {n}: {e}", ar: "فك ضغط {n}: {e}", ja: "{n} を展開中: {e}", pt: "descompactando {n}: {e}", zh: "正在解压 {n}：{e}", es: "desempaquetando {n}: {e}", de: "Entpacken von {n}: {e}", fr: "décompression de {n} : {e}", tr: "çıkarılıyor {n}: {e}", tw: "正在解壓縮 {n}：{e}", uk: "розпакування {n}: {e}", pl: "rozpakowywanie {n}: {e}"))?;
+        let packed = disk_file.map(fs::read).transpose().map_err(|e| format!("{n}: {e}"))?;
+        let staged = fs::read(d.join(n)).map_err(|e| format!("{n}: {e}"))?;
+        if !staged.starts_with(b"MZ") || staged != packed.as_deref().unwrap_or(bytes) {
+            return Err(tf!("Проверка {n} не удалась", "Could not verify {n}", zh: "无法验证 {n}"));
+        }
+        Ok(())
     };
     let r = need.iter().try_for_each(unpack).and_then(|_| f(&d));
     let _ = fs::remove_dir_all(&d);
@@ -124,29 +131,48 @@ pub(crate) fn checkpoint() -> Result<(), String> {
     rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or_else(|_| Err("Checkpoint-Computer: > 120 s".into()))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InstallPhase {
+    Idle,
+    Checkpoint,
+    Preparing,
+    Replacing,
+    Registering,
+    Verifying,
+    Restoring,
+}
+
+static PHASE: Mutex<InstallPhase> = Mutex::new(InstallPhase::Idle);
+
+pub(crate) fn install_phase() -> InstallPhase { *PHASE.lock().unwrap() }
+
+fn set_phase(phase: InstallPhase) { *PHASE.lock().unwrap() = phase; }
+
+struct ResetPhase;
+impl Drop for ResetPhase {
+    fn drop(&mut self) { set_phase(InstallPhase::Idle); }
+}
+
 // Shared by the window and the command line, so both do exactly the same thing.
 pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
-    let (inst, uninst) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ar: "التثبيت غير متوفر", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用", es: "la instalación no está disponible", de: "Installation nicht verfügbar", fr: "l’installation n’est pas disponible", tr: "yükleme maalesef mevcut değil", tw: "安裝功能無法使用", uk: "установлення недоступне", pl: "instalacja jest niedostępna"))?;
+    let (inst, _) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ar: "التثبيت غير متوفر", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用", es: "la instalación no está disponible", de: "Installation nicht verfügbar", fr: "l’installation n’est pas disponible", tr: "yükleme maalesef mevcut değil", tw: "安裝功能無法使用", uk: "установлення недоступне", pl: "instalacja jest niedostępna"))?;
     init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ar: "{}: خطأ {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", es: "{}: ERROR {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", uk: "{}: ПОМИЛКА {e}", pl: "{}: BŁĄD {e}", p.name)))?; // before anything is written: no user, no install
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     WARN.lock().unwrap().clear();
     // one per run is enough: Windows keeps at most one a day, and each try starts PowerShell
     static POINT: AtomicBool = AtomicBool::new(false);
+    let _reset = ResetPhase;
     if !POINT.swap(true, Relaxed) {
+        set_phase(InstallPhase::Checkpoint);
         soft(t!("точка восстановления не создана", "restore point was not created", ar: "لم تُنشأ نقطة استعادة", ja: "復元ポイントを作成できませんでした", pt: "o ponto de restauração não foi criado", zh: "未创建还原点", es: "no se creó el punto de restauración", de: "Wiederherstellungspunkt wurde nicht erstellt", fr: "le point de restauration n’a pas été créé", tr: "geri yükleme noktası oluşturulmadı", tw: "未建立還原點", uk: "точку відновлення не створено", pl: "nie utworzono punktu przywracania"), checkpoint());
     }
+    set_phase(InstallPhase::Preparing);
     if let Err(e) = inst() {
         log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ar: "{}: خطأ {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", es: "{}: ERROR {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", uk: "{}: ПОМИЛКА {e}", pl: "{}: BŁĄD {e}", p.name));
-        if was {
-            return Err(e);
-        }
-        let rollback = match uninst() {
-            Ok(()) => t!("автоматический откат завершён", "automatic rollback completed", ar: "اكتمل التراجع التلقائي", ja: "自動ロールバックが完了しました", pt: "reversão automática concluída", zh: "自动回滚已完成", es: "reversión automática completada", de: "automatisches Zurücksetzen abgeschlossen", fr: "la restauration automatique est terminée", tr: "otomatik geri yüklersin diye halletik", tw: "自動復原已完成", uk: "автоматичний відкат завершено", pl: "ukończono automatyczne wycofanie zmian").to_string(),
-            Err(u) => tf!("ошибка автоматического отката: {u}", "automatic rollback failed: {u}", ar: "فشل التراجع التلقائي: {u}", ja: "自動ロールバックに失敗しました: {u}", pt: "a reversão automática falhou: {u}", zh: "自动回滚失败：{u}", es: "falló la reversión automática: {u}", de: "automatisches Zurücksetzen fehlgeschlagen: {u}", fr: "échec de la restauration automatique : {u}", tr: "otomatik yüklersin diye yapacaktık hata aldık: {u}", tw: "自動復原失敗：{u}", uk: "помилка автоматичного відкату: {u}", pl: "automatyczne wycofanie zmian nie powiodło się: {u}"),
-        };
-        log(&format!("{}: {rollback}", p.name));
-        return Err(format!("{e} ({rollback})"));
+        // bar_install owns rollback, including fresh installs. Calling uninstall here would
+        // delete the logon entries and files it just restored, even after a preflight error.
+        return Err(e);
     }
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ar: "محدّث", ja: "更新済み", pt: "atualizado", zh: "已更新", es: "actualizado", de: "aktualisiert", fr: "mis à jour", tr: "güncellendi", tw: "已更新", uk: "оновлено", pl: "zaktualizowano") } else { t!("установлен", "installed", ar: "مثبّت", ja: "インストール済み", pt: "instalado", zh: "已安装", es: "instalado", de: "installiert", fr: "installé", tr: "yüklendi", tw: "已安裝", uk: "установлено", pl: "zainstalowano") }, w.join(" | ")));

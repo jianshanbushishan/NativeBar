@@ -8,7 +8,7 @@ pub(in crate::fly) fn start_vp_bottom() -> i32 {
 }
 
 /// Stable sort for the grouped view: the displayed bucket is the primary key, so equal letters stay one section.
-fn sort_grouped(f: &mut [usize], bucket: impl Fn(usize) -> String) {
+fn sort_grouped<K: Ord>(f: &mut [usize], bucket: impl Fn(usize) -> K) {
     f.sort_by_cached_key(|&i| bucket(i));
 }
 
@@ -20,13 +20,15 @@ pub(in crate::fly) fn max_scroll_y(content_h: i32) -> i32 {
     (content_h - start_vp_h()).max(0)
 }
 
-pub(super) fn all_grid() -> bool {
-    crate::start_prefs::current().layout == winrust_common::startmenu::StartLayout::Grid && QUERY.with_borrow(|q| q.is_empty())
-}
-
 pub(in crate::fly) fn visible_pin_count(query_empty: bool) -> usize {
     let pin_count = if query_empty { lock_pins().items.len() } else { 0 };
     crate::start_pins::visible_pin_count(crate::opt(crate::Opt::NoStartPins), query_empty, pin_count)
+}
+
+/// Pointer drags and painted pins must reserve the same letter rail.
+pub(super) fn pin_column_width(w: i32) -> i32 {
+    let rail = if crate::start_prefs::current().group_by_initial { RAIL_RESERVED } else { 0 };
+    (w - rail - 24) / GRID_COLS as i32
 }
 
 /// Apps listed under an expanded Start folder shift right by half a Start list icon, so the folder reads as their parent.
@@ -47,10 +49,17 @@ pub(super) fn recent_horizontal(cur: usize, first: usize, size: usize, right: bo
 }
 
 /// Unified vertical layout for Start's single scrollable page in logical px relative to `list_y()`.
-pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
+pub(in crate::fly) fn start_layout(w: i32) -> std::rc::Rc<StartLayout> {
+    let version = targets::LayoutVersion::new(w, APPS_GEN.load(Acquire));
+    if let Some(layout) = targets::find_layout(version) { return layout; }
     let prefs = crate::start_prefs::current();
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let grid_all = all_grid();
+    let (apps, generation) = {
+        let guard = lock_apps();
+        (std::sync::Arc::clone(&guard.0), APPS_GEN.load(Acquire))
+    };
+    let version = targets::LayoutVersion::new(w, generation);
+    let grid_all = prefs.layout == winrust_common::startmenu::StartLayout::Grid && query_empty;
     let grouped_list = query_empty && !grid_all && prefs.group_by_initial;
     let grouped_grid = grid_all && prefs.group_by_initial;
     // Grouping owns a fixed rail slot for the whole initial page, including Pinned and Recent above the All list, so
@@ -58,14 +67,20 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
     let reserve_rail = query_empty && prefs.group_by_initial;
     let content_w = w - if reserve_rail { RAIL_RESERVED } else { 0 };
     let pin_count = visible_pin_count(query_empty);
-    let mut f = filtered();
+    let mut f = filtered(&apps, generation);
+    let open_folder = lock_open_group().clone();
     let recent_count = SEG.get().n;
-    let profile = start_index::profile_for(start_index::system_locale());
     if query_empty && prefs.group_by_initial {
-        let apps = lock_apps();
         let from = recent_count.min(f.len());
         // Group headers follow the displayed bucket. Regroup by that bucket (stable) so one letter stays one section.
-        sort_grouped(&mut f[from..], |i| profile.letter_bucket(apps.get(i).map_or("", |a| a.name.as_str())));
+        let parent = if open_folder.is_empty() { String::new() } else {
+            start_index::profile_for(start_index::system_locale()).letter_bucket(&open_folder)
+        };
+        sort_grouped(&mut f[from..], |i| {
+            let app = &apps[i];
+            // The stable sort preserves the original parent-then-children order within this bucket.
+            if is_open_folder_child(app, &open_folder) { &parent } else { &app.heading }
+        });
     }
     let horizontal_recent = crate::start_recent_layout() == crate::StartRecentLayout::Horizontal;
     let app_count = f.len();
@@ -93,7 +108,7 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
             bottom: y + START_HEADER_H,
         });
         y += START_HEADER_H;
-        let cw = (content_w - 24) / GRID_COLS as i32;
+        let cw = pin_column_width(w);
         for idx in 0..pin_count {
             let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
             nodes.push(StartNode::PinTile {
@@ -156,23 +171,12 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
         y += START_HEADER_H;
     }
 
+    let entries = || f.iter().enumerate().skip(recent_count).map(|(idx, &ai)| {
+        let app = &apps[ai];
+        all_list::AllListEntry { idx, bucket: &app.heading, is_open_folder_child: is_open_folder_child(app, &open_folder) }
+    }).collect::<Vec<_>>();
     let all_cols = if grouped_grid {
-        let apps = lock_apps();
-        let open_folder = lock_open_group().clone();
-        let entries: Vec<all_list::AllListEntry<'_>> = f
-            .iter()
-            .enumerate()
-            .skip(recent_count)
-            .filter_map(|(idx, &ai)| {
-                let app = apps.get(ai)?;
-                Some(all_list::AllListEntry {
-                    idx,
-                    name: app.name.as_str(),
-                    is_open_folder_child: is_open_folder_child(app, &open_folder),
-                })
-            })
-            .collect();
-        let (mut grid_nodes, mut grid_sections, end_y) = grouped_grid_for_entries(&entries, profile, w, y);
+        let (mut grid_nodes, mut grid_sections, end_y) = grouped_grid_for_entries(&entries(), w, y);
         nodes.append(&mut grid_nodes);
         sections.append(&mut grid_sections);
         y = end_y;
@@ -194,61 +198,27 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
         y += (app_count - recent_count).div_ceil(GRID_COLS) as i32 * GRID_H;
         GRID_COLS
     } else if grouped_list {
-        let apps = lock_apps();
-        let open_folder = lock_open_group().clone();
         let indent = folder_indent();
-        let entries: Vec<all_list::AllListEntry<'_>> = f
-            .iter()
-            .enumerate()
-            .skip(recent_count)
-            .filter_map(|(idx, &ai)| {
-                let app = apps.get(ai)?;
-                Some(all_list::AllListEntry {
-                    idx,
-                    name: app.name.as_str(),
-                    is_open_folder_child: is_open_folder_child(app, &open_folder),
-                })
-            })
-            .collect();
-        let (mut list_nodes, mut list_sections, end_y) = grouped_list_nodes(&entries, profile, content_w, y, indent);
+        let (mut list_nodes, mut list_sections, end_y) = grouped_list_nodes(&entries(), content_w, y, indent);
         nodes.append(&mut list_nodes);
         sections.append(&mut list_sections);
         y = end_y;
         1
     } else if query_empty {
-        let apps = lock_apps();
-        let open_folder = lock_open_group().clone();
         let indent = folder_indent();
-        let entries: Vec<all_list::AllListEntry<'_>> = f
-            .iter()
-            .enumerate()
-            .skip(recent_count)
-            .map(|(idx, &ai)| {
-                let (name, child) = apps
-                    .get(ai)
-                    .map_or(("", false), |app| (app.name.as_str(), is_open_folder_child(app, &open_folder)));
-                all_list::AllListEntry { idx, name, is_open_folder_child: child }
-            })
-            .collect();
-        let (next_y, cols) = all_list::layout_all_list(&entries, profile, w, y, indent, &mut nodes);
+        let (next_y, cols) = all_list::layout_all_list(&entries(), w, y, indent, &mut nodes);
         y = next_y;
         cols
     } else {
-        let apps = lock_apps();
-        let open_folder = lock_open_group().clone();
-        let indent = folder_indent();
-        let first = if query_empty { recent_count } else { 0 };
-        for idx in first..app_count {
-            let folder_child = query_empty && f.get(idx).and_then(|&ai| apps.get(ai)).is_some_and(|app| is_open_folder_child(app, &open_folder));
-            let left = list_row_left(12, indent, folder_child);
-            nodes.push(StartNode::AppRow { idx, left, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
+        for idx in 0..app_count {
+            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
             y += LIST_H;
         }
         1
     };
 
-    let rail = if reserve_rail { rail_geometry_at_scroll(w, &sections, list_y(), start_vp_h()) } else { Vec::new() };
-    StartLayout { nodes, filtered: f, content_h: y, pin_count, recent_count, horizontal_recent, app_count, all_grid: grid_all, grouped_grid, rail, all_cols }
+    let rail = if reserve_rail { rail_geometry(w, &sections, list_y(), start_vp_h()) } else { Vec::new() };
+    targets::remember_layout(StartLayout { version, apps, nodes, filtered: f, content_h: y, pin_count, recent_count, horizontal_recent, app_count, all_grid: grid_all, grouped_grid, rail, all_cols })
 }
 
 pub(in crate::fly) fn start_node_rect(left: i32, top: i32, right: i32, bottom: i32, scroll_y: i32) -> RECT {
@@ -264,7 +234,7 @@ pub(in crate::fly) fn clip_to_vp(rc: RECT) -> Option<RECT> {
 
 pub(super) fn pin_tile_rect(w: i32, idx: usize) -> Option<RECT> {
     let sy = SCROLL_Y.get();
-    start_layout(w).nodes.into_iter().find_map(|n| match n {
+    start_layout(w).nodes.iter().find_map(|n| match *n {
         StartNode::PinTile { idx: i, left, top, right, bottom } if i == idx => Some(start_node_rect(left, top, right, bottom, sy)),
         _ => None,
     })
@@ -447,7 +417,7 @@ mod rail_and_group_layout_tests {
     fn grouped_grid_arrow_keys_respect_headers_and_short_rows() {
         let entries: Vec<(usize, String)> = (0usize..=10).map(|i| (i, if i < 2 { "#" } else if i == 10 { "B" } else { "A" }.to_string())).collect();
         let (nodes, _, content_h) = grouped_grid_nodes(560, 0, &entries);
-        let layout = StartLayout { nodes, filtered: (0..11).collect(), content_h, pin_count: 0, recent_count: 0, horizontal_recent: false, app_count: 11, all_grid: true, grouped_grid: true, rail: Vec::new(), all_cols: GRID_COLS };
+        let layout = StartLayout { version: targets::LayoutVersion::new(560, 0), apps: Default::default(), nodes, filtered: (0..11).collect(), content_h, pin_count: 0, recent_count: 0, horizontal_recent: false, app_count: 11, all_grid: true, grouped_grid: true, rail: Vec::new(), all_cols: GRID_COLS };
         let left = VK_LEFT as usize;
         let right = VK_RIGHT as usize;
         let up = VK_UP as usize;

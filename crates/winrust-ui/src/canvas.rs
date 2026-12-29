@@ -47,7 +47,11 @@ struct FontKey {
     weight: i32,
 }
 
+mod batch;
+use batch::LayoutCache;
+
 struct VectorEngine {
+    layouts: LayoutCache,
     rt: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
 }
@@ -72,7 +76,7 @@ impl VectorEngine {
             rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)
         }
         .ok()?;
-        Some(Self { rt, brush })
+        Some(Self { rt, brush, layouts: LayoutCache::default() })
     }
 }
 
@@ -158,6 +162,8 @@ pub struct D2dCanvas {
     dc: HDC,
     bounds: RectI,
     clip: RectI,
+    batch: Option<VectorEngine>,
+    batch_error: bool,
 }
 
 impl D2dCanvas {
@@ -167,7 +173,7 @@ impl D2dCanvas {
     /// `dc` must remain valid for the lifetime of `D2dCanvas`.
     pub unsafe fn new(dc: HDC, bounds: RectI) -> Self {
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
-        Self { dc, bounds, clip: bounds }
+        Self { dc, bounds, clip: bounds, batch: None, batch_error: false }
     }
 
     pub const fn dc(&self) -> HDC {
@@ -201,6 +207,14 @@ impl D2dCanvas {
         if vis.is_empty() {
             return;
         }
+        if let Some(eng) = &self.batch {
+            let rect = batch::rect(vis);
+            unsafe {
+                eng.brush.SetColor(&d2d_color(color, 1.0));
+                eng.rt.FillRectangle(&rect, &eng.brush);
+            }
+            return;
+        }
         let br = unsafe { CreateSolidBrush(color) };
         if !br.is_null() {
             let wr = vis.to_win32();
@@ -218,6 +232,10 @@ impl D2dCanvas {
     ) -> bool {
         let pad = target.inset(-3, -3).intersect(self.clip);
         if pad.is_empty() {
+            return true;
+        }
+        if let Some(eng) = &self.batch {
+            batch::clipped(eng, pad, || draw(&eng.rt, &eng.brush, 0.0, 0.0));
             return true;
         }
         let dc = self.dc;
@@ -395,7 +413,6 @@ impl D2dCanvas {
             return;
         }
         let face = style::ui_face();
-        let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, weight));
         let mut flags = DT_NOPREFIX
             | match align {
                 TextAlign::Left => DT_LEFT,
@@ -407,6 +424,8 @@ impl D2dCanvas {
         } else {
             flags |= DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
         }
+        if self.batch_label(s, face, px, weight, flags, r, clip, color) { return; }
+        let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, weight));
         unsafe {
             let prev = if !hf.is_null() { SelectObject(self.dc, hf as HGDIOBJ) } else { null_mut() };
             dwrite::draw_text_clipped(self.dc, s, r.to_win32(), clip.to_win32(), color, flags);
@@ -425,8 +444,9 @@ impl D2dCanvas {
         let mut buf = [0u8; 4];
         let s = ch.encode_utf8(&mut buf);
         let face = style::icon_face();
-        let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, 400));
         let flags = DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER;
+        if self.batch_label(s, face, px, 400, flags, r, clip, color) { return; }
+        let hf = FONTS.with_borrow_mut(|fc| fc.get(face, px, 400));
         unsafe {
             let prev = if !hf.is_null() { SelectObject(self.dc, hf as HGDIOBJ) } else { null_mut() };
             dwrite::draw_text_clipped(self.dc, s, r.to_win32(), clip.to_win32(), color, flags);

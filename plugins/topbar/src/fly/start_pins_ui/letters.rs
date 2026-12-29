@@ -152,24 +152,27 @@ pub(in crate::fly) fn letter_grid_area(w: i32) -> RECT {
 
 pub(in crate::fly) fn start_letter_cells(w: i32) -> Vec<LetterCell> {
     let layout = start_layout(w);
+    cells_for_layout(&layout, w)
+}
+
+fn cells_for_layout(layout: &StartLayout, w: i32) -> Vec<LetterCell> {
     let (present, extra) = collect_letter_buckets(&layout.nodes);
     letter_cells(&present, &extra, letter_grid_area(w))
 }
 
 /// Hit-test rects for the default Start menu viewport: either the active letter grid or the scrolled list/pins.
-pub(in crate::fly) fn start_content_rects(w: i32) -> Vec<(RECT, Act)> {
+pub(in crate::fly) fn start_content_rects(layout: &StartLayout, w: i32) -> Vec<(RECT, Act)> {
     if start_letters_active() {
-        return start_letter_cells(w)
+        return cells_for_layout(layout, w)
             .into_iter()
             .enumerate()
             .filter(|(_, cell)| cell.enabled)
             .map(|(i, cell)| (cell.rect, Act::JumpLetter(i)))
             .collect();
     }
-    let layout = start_layout(w);
     let sy = SCROLL_Y.get();
     let mut nodes_v = Vec::new();
-    for (node_idx, node) in layout.nodes.iter().enumerate() {
+    for (node_idx, node) in layout.visible_nodes(sy) {
         match *node {
             StartNode::PinTile { idx, left, top, right, bottom } => {
                 if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
@@ -313,8 +316,7 @@ mod tests {
         struct Restore {
             apps: Vec<AppEntry>,
             pins: crate::start_pins::PinLayout,
-            grid_opt: u32,
-            no_pins_opt: u32,
+            grid: bool,
             prev_scale: f32,
             prev_room: i32,
             prev_fly: Option<Kind>,
@@ -326,8 +328,7 @@ mod tests {
                 APPS_GEN.fetch_add(1, Release);
                 *lock_pins() = std::mem::take(&mut self.pins);
                 PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
-                crate::set_opt(crate::Opt::StartGrid, self.grid_opt);
-                crate::set_opt(crate::Opt::NoStartPins, self.no_pins_opt);
+                crate::start_prefs::set_grid(self.grid);
                 QUERY.set(String::new());
                 QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
                 SCROLL_Y.set(0);
@@ -345,8 +346,7 @@ mod tests {
         let _guard = Restore {
             apps: lock_apps().clone(),
             pins: lock_pins().clone(),
-            grid_opt: crate::opt(crate::Opt::StartGrid),
-            no_pins_opt: crate::opt(crate::Opt::NoStartPins),
+            grid: crate::start_prefs::grid(),
             prev_scale: SCALE.get(),
             prev_room: BAR_ROOM.get(),
             prev_fly: FLY.get(),
@@ -368,8 +368,7 @@ mod tests {
         APPS_GEN.fetch_add(1, Release);
         lock_pins().items.clear();
         PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
-        crate::set_opt(crate::Opt::StartGrid, 0);
-        crate::set_opt(crate::Opt::NoStartPins, 1);
+        crate::start_prefs::set_grid(false);
         SCALE.set(1.0);
         BAR_ROOM.set(640);
         QUERY.set(String::new());
@@ -449,7 +448,7 @@ mod tests {
         // 7. The grouped tile layout opens the same letter grid from its letter headers.
         QUERY.set(String::new());
         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-        crate::set_opt(crate::Opt::StartGrid, 1);
+        crate::start_prefs::set_grid(true);
         SCROLL_Y.set(0);
         assert!(start_layout(w).all_grid, "this is the grid layout whose header click used to be blocked");
         let tile_rects = rects(Kind::Start);

@@ -1,7 +1,7 @@
 //! Per-tab (9-tab architecture) and factory reset handlers for WinRust Studio.
 
 use super::*;
-use winrust_common::{autodark, profile, shortcuts, style as st};
+use winrust_common::{autodark, profile, style as st};
 
 pub(super) unsafe fn reset_pillar(tab: usize) {
     if bar_settings_locked() && tab != 8 {
@@ -99,14 +99,12 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
             second::invalidate();
             relook(false);
         }
-        7 => {
-            let _ = shortcuts::reset_all();
-        }
-        _ => reset_everything(),
+        // Shortcut and factory resets start in the background writer.
+        _ => {}
     }
 }
 
-/// Restores every taskbar, AutoDark, tray rule, shortcut, clock, and accessibility setting to defaults.
+/// Finish a factory reset after the worker successfully resets the shortcuts.
 pub(super) unsafe fn reset_everything() {
     clock_format::reset();
     preferences::reset();
@@ -116,7 +114,6 @@ pub(super) unsafe fn reset_everything() {
     profile::reload_tray_rules();
     let _ = std::fs::remove_file(winrust_common::custom_presets::tray_privacy_path());
     profile::reload_tray_privacy();
-    let _ = shortcuts::reset_all();
     for &(o, _) in &crate::OPTS {
         if crate::opt(o) != 0 || (matches!(o, Opt::StartGrid) && crate::start_prefs::grid()) {
             crate::set_opt(o, 0);

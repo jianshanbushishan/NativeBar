@@ -131,14 +131,32 @@ pub fn reshell_is_alive() -> bool {
 /// Shared sandbox trial directory resolved against the interactive user's profile so elevated
 /// `plugin-launcher.exe` and de-elevated `topbar.exe --sandbox` always agree on the lease path.
 pub fn sandbox_trial_dir() -> std::path::PathBuf {
-    crate::launch::user_profile()
+    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| crate::launch::user_profile()
         .map(|p| p.join(r"AppData\Local\Temp"))
         .unwrap_or_else(std::env::temp_dir)
-        .join("WinRust-Trial")
+        .join("WinRust-Trial")).clone()
 }
 
 pub fn sandbox_lease_path() -> std::path::PathBuf {
     sandbox_trial_dir().join("lease.txt")
+}
+
+/// The trial profile survives a failed conversion until it is retried or discarded.
+pub fn sandbox_profile_dir() -> std::path::PathBuf {
+    sandbox_trial_dir().join("profile")
+}
+
+/// Resolve once, before loading any settings. A lease alone must never redirect an
+/// installer, a normal bar, or a different user's session to the trial profile.
+pub fn sandbox_config_root() -> Option<std::path::PathBuf> {
+    static ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let mut args = crate::launch::args();
+        let exe = args.next()?;
+        let is_bar = std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("topbar.exe");
+        (is_bar && args.any(|arg| arg == "--sandbox")).then(sandbox_profile_dir)
+    }).clone()
 }
 
 /// Parses a lease file's unix deadline string against `now_secs`.

@@ -77,7 +77,7 @@ fn should_sync_windows_theme(sync_enabled: bool) -> bool {
 /// Synchronizes Windows `AppsUseLightTheme` and `SystemUsesLightTheme` when `sync_global_apps` is on,
 /// marking the write so incoming `WM_SETTINGCHANGE("ImmersiveColorSet")` echoes are suppressed.
 pub(crate) fn sync_windows_global_theme(light: bool) {
-    if !should_sync_windows_theme(autodark::config().sync_global_apps) {
+    if ipc::sandbox_config_root().is_some() || !should_sync_windows_theme(autodark::config().sync_global_apps) {
         return;
     }
     let want = u32::from(light);
@@ -144,6 +144,7 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
 /// Cleanly ends a sandbox trial session by clearing its lease and destroying the bar window
 /// (`WM_DESTROY` restores the stock Windows taskbar and removes the appbar registration).
 pub(crate) unsafe fn stop_sandbox(hwnd: HWND) {
+    if settings::defer_trial_stop() { return; }
     ipc::clear_sandbox_lease();
     DestroyWindow(hwnd);
 }

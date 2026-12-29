@@ -39,6 +39,7 @@ fn work_that_must_not_overlap_runs_again_after_it_ended() {
 }
 
 pub(crate) fn let_users_write() {
+    if winrust_common::ipc::sandbox_config_root().is_some() { return; }
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt};
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle};
     let Some(dir) = winrust_common::style::data_dir() else { return };

@@ -10,6 +10,7 @@ pub(super) static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; O
 static LOCK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xFF); // 0 off, 1 on, 0xFF not read yet
 
 pub(super) fn appdata_file(name: &str) -> PathBuf {
+    if let Some(p) = winrust_common::profile::trial_option_path(name) { return p; }
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(name)
 }
 
@@ -126,6 +127,24 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
         crate::start_prefs::set_grid(v != 0);
         return;
     }
+    set_opt_memory(o, v);
+    // Layout tests exercise the numeric slots in memory, never the desktop user's files.
+    #[cfg(not(test))]
+    let _ = persist_opt(o, v);
+}
+
+pub(crate) fn persist_opt(o: Opt, v: u32) -> std::io::Result<()> {
+    let file = appdata_file(OPTS[o as usize].1);
+    if v != 0 {
+        return winrust_common::style::write_atomic_bytes(&file, v.to_string().as_bytes());
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub(crate) fn set_opt_memory(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
     if matches!(o, Opt::Attention) {
         let bar = BAR.load(Relaxed) as HWND;
@@ -135,8 +154,6 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
         let bar = BAR.load(Relaxed) as HWND;
         if !bar.is_null() { unsafe { PostMessageW(bar, DIM_CHANGED, 0, 0); } }
     }
-    let f = appdata_file(OPTS[o as usize].1);
-    let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
     if matches!(o, Opt::StartRecent) && StartRecentLayout::from_opt(v) == StartRecentLayout::Off {
         crate::fly::clear_windows_recent();
     }

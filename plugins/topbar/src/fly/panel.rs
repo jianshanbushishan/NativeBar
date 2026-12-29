@@ -47,8 +47,9 @@ pub(super) fn close_with(glass: bool, motion_enabled: bool) {
         }
         // closed mid-drag (it lost the focus with the button held): the release never comes here, so the slider (or the scrollbar)
         // would stay grabbed and the next click in a later flyout would end it (with the volume sound)
-        let bar_held = start_bar::forget();
-        if (DRAG.replace(0) != 0 || bar_held) && GetCapture() == h {
+        DRAG.set(0);
+        start_bar::forget();
+        if GetCapture() == h {
             ReleaseCapture();
         }
         repaint_bar(); // the search pill drops the typed text
@@ -72,8 +73,9 @@ pub(super) fn detach_for_replace() -> HWND {
     unsafe {
         kill_ghost();
         if h.is_null() || IsWindow(h) == 0 { return null_mut(); }
-        let bar_held = start_bar::forget();
-        if (DRAG.replace(0) != 0 || bar_held) && GetCapture() == h { ReleaseCapture(); }
+        DRAG.set(0);
+        start_bar::forget();
+        if GetCapture() == h { ReleaseCapture(); }
         KillTimer(h, 1); KillTimer(h, 2); KillTimer(h, 3);
         REPLACING.set(h);
         h
@@ -194,6 +196,7 @@ pub(super) fn start_closed() {
     close_start_icons();
     crate::residency::after_burst();
     FILTER_CACHE.set(None);
+    clear_start_layout();
     QUERY.set(String::new());
     ime::reset();
     start_changed();

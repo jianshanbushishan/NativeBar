@@ -3,7 +3,7 @@
 use super::*;
 use super::all_list::{NavDir, nav_items, next_start_sel, scroll_target_for_sel};
 use super::grouped::grid_neighbor;
-use super::layout::{pin_tile_rect, start_vp_h, visible_pin_count};
+use super::layout::{pin_tile_rect, start_vp_h};
 use super::rename::cancel_group_rename;
 
 /// Starting entry for an arrow press. With nothing chosen yet, Down/Right selects the first item and Up/Left the last.
@@ -46,8 +46,8 @@ pub(in crate::fly) fn move_start_sel(w: i32, wp: usize) -> bool {
     true
 }
 pub(in crate::fly) unsafe fn activate_start_sel(w: i32) -> bool {
-    let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let pin_count = visible_pin_count(query_empty);
+    let Some(layout) = action_layout() else { return false };
+    let pin_count = layout.pin_count;
     let sel = SEL.get();
     if sel < pin_count {
         activate_pin_item(w, sel)

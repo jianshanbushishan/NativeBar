@@ -85,35 +85,36 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             });
             v
         }
-        Kind::Start => {
-            let mut v = start_content_rects(w);
-            if !start_letters_active() {
-                let layout = start_layout(w);
-                for (i, item) in layout.rail.iter().enumerate() {
-                    let rc = r(item.left, item.top, item.right, item.bottom);
-                    if let Some(rc) = clip_to_vp(rc) { v.push((rc, Act::StartLetter(i))); }
-                }
-            }
-            v.extend(start_bar::strip().map(|rc| (rc, Act::StartScroll))); // over the rows, under an open card or menu
-            v.extend(power_rects(w, h));
-            if show_start_search() { v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); } // inside the search field, at its right end
-            if QUERY.with_borrow(|q| q.is_empty()) {
-                if let Some((og, _, members)) = open_group_snapshot() {
-                    let vis_rows = group_visible_rows(h, members.len());
-                    let card = group_card_rect(w, h, members.len());
-                    v.push((r(0, 0, w, h), Act::PinGroupBackdrop));
-                    v.push((card, Act::PinGroupCard));
-                    v.push((group_title_rect(card), Act::PinGroupTitle));
-                    for j in 0..members.len() {
-                        if let Some(mrc) = group_member_rect(card, j, og.scroll_row, vis_rows) {
-                            v.push((mrc, Act::PinGroupMember(j)));
-                        }
-                    }
-                }
-            }
-            v
+        Kind::Start => start_hits(w, h).as_ref().clone(),
+    }
+}
+
+pub(super) fn build_start_hits(layout: &StartLayout, w: i32, h: i32) -> Vec<(RECT, Act)> {
+    let mut v = start_content_rects(layout, w);
+    if !start_letters_active() {
+        for (i, item) in layout.rail.iter().enumerate() {
+            let rc = layout.rail_rect(item);
+            if let Some(rc) = clip_to_vp(rc) { v.push((rc, Act::StartLetter(i))); }
         }
     }
+    v.extend(start_bar::strip(w, layout.content_h).map(|rc| (rc, Act::StartScroll))); // over the rows, under an open card or menu
+    v.extend(power_rects(w, h));
+    if show_start_search() { v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); } // inside the search field, at its right end
+    if QUERY.with_borrow(|q| q.is_empty()) {
+        if let Some((og, _, members)) = open_group_snapshot() {
+            let vis_rows = group_visible_rows(h, members.len());
+            let card = group_card_rect(w, h, members.len());
+            v.push((r(0, 0, w, h), Act::PinGroupBackdrop));
+            v.push((card, Act::PinGroupCard));
+            v.push((group_title_rect(card), Act::PinGroupTitle));
+            for j in 0..members.len() {
+                if let Some(mrc) = group_member_rect(card, j, og.scroll_row, vis_rows) {
+                    v.push((mrc, Act::PinGroupMember(j)));
+                }
+            }
+        }
+    }
+    v
 }
 
 /// Slider row hit-test rect in `Kind::Quick` for `a` at logical row top `y`.
@@ -129,5 +130,9 @@ pub(super) fn slider_span(rc: RECT) -> crate::slider::Span {
 
 pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     if k == Kind::Cal { return calendar_hit(x, y); }
+    if k == Kind::Start {
+        let (w, h) = size(k);
+        return start_hits(w, h).iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).copied();
+    }
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }

@@ -81,6 +81,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         }
         WM_LBUTTONDOWN => {
             let hit = act_at(k, x, y);
+            if k == Kind::Start { cancel_start_press(); }
             if k == Kind::Cal && !matches!(hit, Some((_, Act::TodoInput))) {
                 cal_todo_input::set_focused(false);
             }
@@ -96,10 +97,14 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     SetCapture(hw);
                 } else if a == Act::StartScroll {
                     start_bar::press(hw, y);
+                } else if let Act::App(_) = a {
+                    if begin_start_press(a, false) { SetCapture(hw); }
                 } else if let Act::PinItem(idx) = a {
+                    if !begin_start_press(a, false) { return 0; }
                     PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
                 } else if let Act::PinGroupMember(member) = a {
                     commit_group_rename(hw);
+                    if !begin_start_press(a, false) { return 0; }
                     if let Some(og) = OPEN_PIN_GROUP.get() {
                         PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Member { group: og.idx, member }, down: (x, y), cur: (x, y), active: false, dirty: false }));
                     }
@@ -115,8 +120,23 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 InvalidateRect(hw, null(), 0);
             }
         }
+        WM_RBUTTONDOWN if k == Kind::Start => {
+            cancel_start_press();
+            if let Some((_, a @ (Act::App(_) | Act::PinItem(_) | Act::PinGroupMember(_)))) = act_at(k, x, y) {
+                begin_start_press(a, true);
+            }
+        }
         WM_RBUTTONUP => {
-            match (k, act_at(k, x, y)) {
+            let hit = act_at(k, x, y);
+            if k == Kind::Start {
+                let action = hit.map(|(_, a)| a);
+                let valid = finish_start_press(action, true);
+                if !valid && matches!(action, Some(Act::App(_) | Act::PinItem(_) | Act::PinGroupMember(_))) {
+                    InvalidateRect(hw, null(), 0);
+                    return 0;
+                }
+            }
+            match (k, hit) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
                     let path = lock_pins().items.get(idx).and_then(|it| match it {
@@ -173,7 +193,16 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
             end_group_rename_drag();
             if let Some(d) = PIN_DRAG.take() {
-                finish_pin_drag(hw, d, x, y);
+                if d.active || finish_start_press(act_at(k, x, y).map(|(_, a)| a), false) {
+                    finish_pin_drag(hw, d, x, y);
+                } else {
+                    InvalidateRect(hw, null(), 0);
+                }
+            } else if k == Kind::Start {
+                let hit = act_at(k, x, y);
+                let valid = finish_start_press(hit.map(|(_, a)| a), false);
+                if GetCapture() == hw { ReleaseCapture(); }
+                if valid && let Some((rc, a @ Act::App(_))) = hit { run_act(a, rc, x); }
             }
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();

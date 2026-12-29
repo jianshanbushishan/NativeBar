@@ -19,7 +19,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() { EndPaint(hwnd, &ps); return; }
     // Keep the other pixels and the animation timers from the last full frame.
+    if previous == FRAME.get().bmp && repaint_tray(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, false) { EndPaint(hwnd, &ps); return; }
     if previous == FRAME.get().bmp && !vert() && layer_matches(hwnd, per_pixel) && super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha) { EndPaint(hwnd, &ps); return; }
+    reset_tray(hwnd);
     BUSY.set(false); super::strip::note_frame(cr, alpha);
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
@@ -152,8 +154,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let (id, ti) = (k + 1, &t[ix]);
             let x = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
+            let r = tray::main_icon_bounds(cr, x);
+            remember_tray(hwnd, ix, r, hot == TAPP + id as i32, cr, alpha);
             if !ti.icon.is_null() {
-                let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
                 icon_contrast::draw_tray(dc, r.left, r.top, ti.icon, size);
                 tray_attention(dc, ix, r.left, r.top, size);

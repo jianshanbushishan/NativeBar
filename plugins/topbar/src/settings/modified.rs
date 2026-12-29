@@ -75,10 +75,6 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     out
 }
 
-pub(super) fn subtab_has_modified(tab: usize, sub: usize) -> bool {
-    collect_modified().iter().any(|e| e.tab == tab && e.sub == sub)
-}
-
 pub(super) unsafe fn revert_key(key: &str) {
     match key {
         "autoDark" => {
@@ -125,9 +121,8 @@ pub(super) unsafe fn revert_key(key: &str) {
     relook(true);
 }
 
-pub(super) fn draw_modified_view(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+pub(super) fn draw_modified_view(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, list: &[ModifiedEntry]) {
     let m = ctx.tok.metrics;
-    let list = collect_modified();
     if list.is_empty() {
         let card = col.next(m.px(88));
         draw_card_shell(ctx, card, false);
@@ -158,7 +153,7 @@ pub(super) fn draw_modified_view(state: &mut StudioState, ctx: &mut UiCtx<'_>, c
     state.bind(6000, StudioAction::ToggleModifiedOnly);
     draw_button(ctx, 6000, hr, t!("Назад", "Back", zh: "返回"), ButtonKind::Subtle, true);
 
-    for (idx, item) in list.into_iter().enumerate() {
+    for (idx, item) in list.iter().enumerate() {
         let row_r = inner.next(m.row_min_h);
         let (lbl_r, btn_area) = row_r.inset(m.px(8), m.px(2)).split_right(m.px(138), m.px(8));
         let mid = lbl_r.top + (lbl_r.h() * 54) / 100;

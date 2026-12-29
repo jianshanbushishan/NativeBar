@@ -39,7 +39,7 @@ pub(in crate::fly) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i3
         PinDragSrc::Top(from) => {
             let mut layout = lock_pins();
             let sy = SCROLL_Y.get();
-            let cw = (w - 24) / GRID_COLS as i32;
+            let cw = super::layout::pin_column_width(w);
             let slot_rect = |idx: usize| -> RECT {
                 let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
                 start_node_rect(12 + c * cw, START_HEADER_H + row * PIN_H, 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * PIN_H, sy)

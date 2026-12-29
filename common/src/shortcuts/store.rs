@@ -21,6 +21,7 @@ fn now_ms() -> u64 {
 }
 
 pub fn file() -> Option<PathBuf> {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join(r"user\WinRust\shortcuts.txt")); }
     if let Some(p) = std::env::var_os("WINRUST_SHORTCUTS") {
         return Some(p.into());
     }
@@ -163,7 +164,15 @@ fn save(edit: impl FnOnce(&mut Table)) -> Result<(), String> {
 }
 
 pub fn set(a: Action, s: Shortcut) -> Result<(), String> {
-    save(|t| t[a as usize] = s)
+    set_batch(&[(a, s)])
+}
+
+/// One read-modify-write and one notification for an entire profile or swap.
+pub fn set_batch(edits: &[(Action, Shortcut)]) -> Result<(), String> {
+    if edits.is_empty() { return Ok(()); }
+    save(|t| {
+        for &(action, key) in edits { t[action as usize] = key; }
+    })
 }
 
 pub fn reset_tool(tool: Tool) -> Result<(), String> {

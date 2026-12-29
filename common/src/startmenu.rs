@@ -50,7 +50,9 @@ pub fn encode(p: StartPrefs) -> String {
     format!("version=1\nlayout={}\ngroup_by_initial={}\n", if p.layout == StartLayout::Grid { "grid" } else { "list" }, u8::from(p.group_by_initial))
 }
 
-fn roaming() -> Option<PathBuf> { std::env::var_os("APPDATA").map(PathBuf::from) }
+fn roaming() -> Option<PathBuf> {
+    crate::ipc::sandbox_config_root().map(|root| root.join("user")).or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+}
 
 /// `%APPDATA%\WinRust\start-menu.txt`.
 pub fn path() -> Option<PathBuf> { roaming().map(|a| a.join("WinRust").join("start-menu.txt")) }

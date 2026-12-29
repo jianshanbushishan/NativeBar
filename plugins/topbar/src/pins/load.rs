@@ -33,8 +33,8 @@ pub(super) fn unique_by_key<T>(v: &mut Vec<T>, key_of: impl Fn(&T) -> (String, S
 
 /// The pins in bar order. `files` (the pin folder, most used first) loses a second shortcut of one app, the pins Windows
 /// lists without a file in the folder come after, the taskbar's own order goes first and the user's order (`order`) wins.
-/// `key_of` loads a shortcut twice through COM, so it is read once per file and never inside a sort comparison.
-pub(super) fn arrange_pins(files: Vec<PathBuf>, key_of: impl Fn(&PathBuf) -> (String, String), fav: &[((String, String), PathBuf)], order: &[String]) -> Vec<PathBuf> {
+/// `key_of` resolves once for each file. The sort comparisons never touch the shell.
+pub(super) fn arrange_pins(files: Vec<PathBuf>, mut key_of: impl FnMut(&PathBuf) -> (String, String), fav: &[((String, String), PathBuf)], order: &[String]) -> Vec<PathBuf> {
     // (file, key, key for the user's order): one key for a file of the folder, the listed one and the file's own for the rest
     let mut pins: Vec<_> = files.into_iter().map(|f| { let k = key_of(&f); (f, k, None) }).collect();
     // Windows' pin folder can keep two shortcuts of one app ("discord.lnk" and "discord (2).lnk"): one button, not two
@@ -78,10 +78,26 @@ fn copy_pin(source: &std::path::Path, dest: &std::path::Path) {
     }
 }
 
+/// Scoped to a single discovery pass. Registry links commonly name the very same
+/// TaskBar shortcut using lower-case spelling. Keep the original path for the button.
+#[derive(Default)]
+struct LinkCache(std::collections::HashMap<String, ShortcutInfo>);
+
+impl LinkCache {
+    fn get(&mut self, file: &std::path::Path, read: impl FnOnce(&[u16]) -> ShortcutInfo) -> &ShortcutInfo {
+        let path = file.to_string_lossy();
+        self.0.entry(path.to_lowercase()).or_insert_with(|| read(&wide(&path)))
+    }
+
+    unsafe fn read(&mut self, file: &std::path::Path) -> &ShortcutInfo {
+        self.get(file, |lnk| ShortcutInfo::read(lnk))
+    }
+}
+
 /// Windows keeps every taskbar pin, in order, as serialized shortcuts in `Taskband\FavoritesResolve` (also those with no
 /// .lnk in the TaskBar folder: Steam, Chrome app shortcuts, #93). Each one is written out as a .lnk of our own, named by
 /// target and arguments so the name stays the same between runs. Returns (key = target + args, file) in the taskbar's order.
-unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
+unsafe fn taskband_links(cache: &mut LinkCache) -> Vec<((String, String), PathBuf)> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
     let mut n = 0u32;
     let (key, val) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"), wide("FavoritesResolve"));
@@ -111,7 +127,9 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
         if std::fs::write(&tmp, &blob[a..b]).is_err() {
             continue;
         }
-        let key = pin_key(&wide(&tmp.to_string_lossy()));
+        // tmp is rewritten in the loop. Never cache that path.
+        let props = ShortcutInfo::read(&wide(&tmp.to_string_lossy()));
+        let key = props.key();
         if key.0.is_empty() || gone.contains(&key_line(&key)) {
             continue;
         }
@@ -126,7 +144,7 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
                     copy_pin(&bk, &real);
                 }
             }
-            let rk = pin_key(&wide(&real.to_string_lossy()));
+            let rk = cache.read(&real).key();
             if real.is_file() && !rk.0.is_empty() && !gone.contains(&key_line(&rk)) {
                 out.push((rk, real));
             }
@@ -138,6 +156,7 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
         let h = key_line(&key).bytes().fold(5381u32, |h, c| h.wrapping_mul(33) ^ c as u32);
         let file = dir.join(format!("{stem}-{h:08x}.lnk"));
         if std::fs::copy(&tmp, &file).is_ok() {
+            cache.0.insert(file.to_string_lossy().to_lowercase(), props);
             out.push((key, file));
         }
     }
@@ -162,26 +181,42 @@ pub(crate) unsafe fn load_pins() {
     }
     files.sort_by_cached_key(|f| std::cmp::Reverse(lnk_uses(f))); // most used first (stable: ties stay alphabetical)
     // the Windows taskbar's own order (#90) and the pins that have no file in the folder (#93)
-    let fav = taskband_links();
+    let mut cache = LinkCache::default();
+    let fav = taskband_links(&mut cache);
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
-    let files = arrange_pins(files, |f| pin_key(&wide(&f.to_string_lossy())), &fav, &order);
-    PINS.set(load_pin_files(files));
+    let files = arrange_pins(files, |f| cache.read(f).key(), &fav, &order);
+    PINS.set(materialize(files, &mut cache));
     note_icons_loaded();
-    // topbar-taskband\pins.log: one line per pin, problems marked, so a blank icon or a dead pin shows up without looking at the bar
-    let log: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}{} | {} {}\n", if x.icon.is_null() { "NO-ICON " } else { "" }, if !x.target.is_empty() && !std::path::Path::new(&x.target).exists() { "MISSING-TARGET" } else { "ok" }, x.target, x.args)).collect());
-    let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
+    // The existence probe can block on a disconnected network drive. Move only
+    // owned strings to the worker, never a thread-local pin or icon handle.
+    let rows: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.icon.is_null(), p.target.clone(), p.args.clone())).collect());
+    crate::shared::spawn(move || {
+        use std::fmt::Write;
+        let mut log = String::new();
+        for (missing_icon, target, args) in rows {
+            let icon = if missing_icon { "NO-ICON " } else { "" };
+            let status = if !target.is_empty() && !std::path::Path::new(&target).exists() { "MISSING-TARGET" } else { "ok" };
+            let _ = writeln!(log, "{icon}{status} | {target} {args}");
+        }
+        let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
+    });
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn load_pin_files(files: Vec<PathBuf>) -> Vec<Pin> {
+    materialize(files, &mut LinkCache::default())
+}
+
+unsafe fn materialize(files: Vec<PathBuf>, cache: &mut LinkCache) -> Vec<Pin> {
     let mut pins = Vec::new();
     for f in files {
         let lnk = wide(&f.to_string_lossy());
-        let target = lnk_target(&lnk);
-        let args = lnk_args(&lnk);
-        let aumid = lnk_aumid(&lnk).to_lowercase();
+        let ShortcutInfo { target, args, aumid } = cache.read(&f).clone();
+        // Only an actual package repair reopens the link for writing.
         let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
-        let icon = lnk_icon(&lnk, &target);
+        let icon = lnk_icon_known(&lnk, &target, || aumid.clone());
+        let aumid = aumid.to_lowercase();
         pins.push(Pin { lnk, target, args, aumid, icon });
     }
     pins
@@ -194,4 +229,47 @@ fn backup_requires_a_complete_shell_link_header() {
     header[..LINK_SIGNATURE.len()].copy_from_slice(&LINK_SIGNATURE);
     assert!(!has_link_header(&header[..header.len() - 1]));
     assert!(has_link_header(&header[..]));
+}
+
+#[test]
+fn one_link_read_serves_taskband_order_and_button_with_original_arguments() {
+    let mut reads = 0;
+    let mut read = |_: &[u16]| {
+        reads += 1;
+        ShortcutInfo { target: r"c:\app.exe".into(), args: "--Profile=Foo".into(), aumid: "Vendor.App".into() }
+    };
+    let file = PathBuf::from(r"C:\TaskBar\Mixed.LNK");
+    let mut cache = LinkCache::default();
+    let key = cache.get(std::path::Path::new(r"c:\taskbar\mixed.lnk"), &mut read).key();
+    let fav = [(key, file.clone())];
+    let files = arrange_pins(vec![file], |f| cache.get(f, &mut read).key(), &fav, &[]);
+    assert_eq!(files.len(), 1);
+    let link = cache.get(&files[0], &mut read);
+    assert_eq!(link.key(), (r"c:\app.exe".into(), "--profile=foo".into()));
+    assert_eq!(link.args, "--Profile=Foo");
+    assert_eq!(link.aumid, "Vendor.App");
+    assert_eq!(reads, 1);
+    let store = ShortcutInfo { aumid: "Vendor.App!Foo".into(), ..Default::default() };
+    assert_eq!(store.key(), ("aumid:vendor.app!foo".into(), String::new()));
+    assert_eq!(ShortcutInfo::default().key(), (String::new(), String::new()));
+}
+
+#[test]
+fn startup_link_reads_scale_with_distinct_files_only() {
+    for n in [0, 20, 100] {
+        let mut cache = LinkCache::default();
+        let mut reads = 0;
+        let mut read = |link: &[u16]| {
+            reads += 1;
+            ShortcutInfo { target: wstr_of(link).to_lowercase().replace(".lnk", ".exe"), ..Default::default() }
+        };
+        let files: Vec<_> = (0..n).map(|i| PathBuf::from(format!(r"C:\TaskBar\{i}.lnk"))).collect();
+        let fav: Vec<_> = files.iter().rev().map(|f| (cache.get(f, &mut read).key(), f.clone())).collect();
+        let sorted = arrange_pins(files, |f| cache.get(f, &mut read).key(), &fav, &[]);
+        assert_eq!(sorted.len(), n);
+        for (file, (key, _)) in sorted.into_iter().zip(fav) {
+            assert_eq!(cache.get(&file, &mut read).key(), key);
+        }
+        assert_eq!(reads, n);
+    }
 }

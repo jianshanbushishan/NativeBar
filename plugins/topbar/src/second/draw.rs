@@ -16,14 +16,18 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let alpha = bar_alpha();
     let per_pixel = alpha < 255;
     let dib = per_pixel || crate::dim::enabled();
-    let (dc, bits) = FRAMES.with_borrow_mut(|frames| {
+    let ((dc, bits), reused) = FRAMES.with_borrow_mut(|frames| {
         let slot = frames.entry(hwnd).or_insert_with(|| Cell::new(FrameBuf::EMPTY));
-        frame_buffer(slot, wdc, cr.right, cr.bottom, dib)
+        let previous = slot.get().bitmap();
+        let buffer = frame_buffer(slot, wdc, cr.right, cr.bottom, dib);
+        (buffer, previous == slot.get().bitmap())
     });
     if dc.is_null() {
         EndPaint(hwnd, &ps);
         return;
     }
+    if reused && paint::repaint_tray(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, true) { EndPaint(hwnd, &ps); return; }
+    paint::reset_tray(hwnd);
     let _pm = winrust_common::dwrite::premultiplied_scope(per_pixel); // as the main bar: `present` reads the alpha
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
@@ -136,6 +140,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                     fill(dc, cell(k + 1), tray::hover::color(), sc(8));
                 }
                 let bounds = tray_icon_bounds(cr, &side, k, size);
+                paint::remember_tray(hwnd, i, bounds, hot == TAPP + k as i32, cr, bar_alpha());
                 icon_contrast::draw_tray(dc, bounds.left, bounds.top, app.icon, size);
                 tray_attention(dc, i, bounds.left, bounds.top, size);
             }

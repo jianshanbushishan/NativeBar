@@ -4,8 +4,44 @@
 use super::*;
 
 thread_local! {
+    static PENDING: RefCell<Changes> = RefCell::new(Changes::default());
     static TASKBAR_SHOWS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     pub(super) static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
+}
+
+/// Timer 8 coalesces a burst. Structural changes always supersede incremental work,
+/// even when an earlier focus event has already posted the timer.
+#[derive(Default)]
+struct Changes {
+    full: bool,
+    focus: Option<HWND>,
+    titles: std::collections::HashSet<HWND>,
+}
+
+impl Changes {
+    fn queue(&mut self, ev: u32, w: HWND, known: bool) {
+        if self.full { return; }
+        match ev {
+            0x0003 if known => self.focus = Some(w),
+            0x800C if known => { self.titles.insert(w); }
+            _ => self.full = true,
+        }
+    }
+}
+
+pub(crate) unsafe fn schedule_full(hwnd: HWND) {
+    PENDING.with_borrow_mut(|pending| pending.full = true);
+    if !WIN_DIRTY.replace(true) { SetTimer(hwnd, 8, 30, None); }
+}
+
+pub(crate) unsafe fn apply_pending() {
+    let mut changes = PENDING.take();
+    if let Some(w) = changes.focus { changes.titles.insert(w); }
+    if changes.full || changes.titles.is_empty() || !changes.titles.into_iter().all(|w| {
+        buttons::update_known(w, changes.focus == Some(w))
+    }) {
+        refresh_windows();
+    }
 }
 
 /// The app window the user is typing in: the foreground window, or, while our own bar / panel / menu holds the
@@ -95,6 +131,10 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return; // only whole windows (not carets, cursors, parts of controls)
     }
     center_open_with_once(ev, w);
+    if ev == 0x8001 {
+        META.with_borrow_mut(|m| m.remove(&(w as usize)));
+        second::forget_window(w);
+    }
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
@@ -134,9 +174,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             }
             true
         }
-        // Timer 8 will enumerate the entire current list. Foreground changes and
-        // destroy/hide bookkeeping above still run for every event in the burst.
-        _ if WIN_DIRTY.get() => return,
+        _ if PENDING.with_borrow(|pending| pending.full) => return,
         _ => {
             let known = known();
             let top = if known { false } else { top() };
@@ -151,14 +189,15 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         }
     };
     // A taskbar can be a tool window with no button. Timer 8 also re-hides the bars we replace.
-    if needs_refresh(ev, relevant, WIN_DIRTY.get(), CLOSING.load(Relaxed), || {
+    if needs_refresh(ev, relevant, PENDING.with_borrow(|pending| pending.full), CLOSING.load(Relaxed), || {
         let mut cls = [0u16; 32];
         let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
         matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
             && ours_to_hide().contains(&w) && allow_taskbar_refresh(now_ms())
     }) {
-        WIN_DIRTY.set(true);
-        SetTimer(bar, 8, 30, None);
+        let incremental = matches!(ev, 0x0003 | 0x800C) && known();
+        PENDING.with_borrow_mut(|pending| pending.queue(ev, w, incremental));
+        if !WIN_DIRTY.replace(true) { SetTimer(bar, 8, 30, None); }
     }
 }
 
@@ -185,7 +224,8 @@ pub(super) unsafe fn view_sig() -> u64 {
     (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::FlatBar), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize).hash(&mut h)));
-    TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden).hash(&mut h)));
+    // Icon pixels are invalidated directly by the tray host, independently of layout.
+    TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.guid, x.hidden).hash(&mut h)));
     h.finish()
 }
 
@@ -210,6 +250,24 @@ pub(super) unsafe fn keys(vks: &[u16]) {
 mod tests {
     use super::*;
     use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn coalesced_focus_and_titles_yield_to_structural_changes() {
+        let mut changes = Changes::default();
+        for i in 1..=100 {
+            changes.queue(0x0003, i as HWND, true);
+            changes.queue(0x800C, 2usize as HWND, true);
+        }
+        assert_eq!(changes.focus, Some(100usize as HWND));
+        assert_eq!(changes.titles.len(), 1);
+        assert!(!changes.full);
+        changes.queue(0x8001, 2usize as HWND, true);
+        changes.queue(0x0003, 1usize as HWND, true);
+        assert!(changes.full);
+        let mut unknown = Changes::default();
+        unknown.queue(0x0003, 3usize as HWND, false);
+        assert!(unknown.full);
+    }
 
     #[test]
     fn streamed_windows_match_collected_signature() {

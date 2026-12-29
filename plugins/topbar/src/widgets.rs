@@ -76,6 +76,9 @@ fn mem_load() -> u32 {
     m.dwMemoryLoad
 }
 
+/// Main and secondary bars share the same edge. Neither vertical layout renders telemetry.
+pub(crate) fn visible() -> bool { enabled() && !vert() }
+
 pub(crate) fn enabled() -> bool {
     [Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget].into_iter().any(|o| opt(o) != 0)
 }
@@ -125,6 +128,7 @@ fn texts() -> Arc<[String]> {
 
 /// Once a second: true when a widget's text changed.
 pub(crate) fn poll() -> bool {
+    if vert() { return false; }
     let (new, meter_changed) = own();
     let mut current = OWN.lock().unwrap();
     if **current == new { return meter_changed; }

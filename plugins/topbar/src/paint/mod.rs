@@ -30,7 +30,7 @@ pub(crate) use icons::{
 };
 pub(crate) use logo::{ResolvedStartLogo, navigation_px, resolve_start_logo, start_logo};
 pub(crate) use side_clock::{NARROW_PAD_X, paint_vert_clock, side_clock_rect, vert_clock_h};
-pub(crate) use strip::{draw_widgets, invalidate_widgets};
+pub(crate) use strip::{draw_widgets, invalidate_widgets, invalidate_tray_frame, remember_tray, reset_tray, repaint_tray};
 pub(crate) use surface::{
     FrameBuf, back_buffer, bar_alpha, bar_btn_inset, bar_btn_rad,
     bar_compact_icon, bar_fonts, bar_label_pad, bar_mark_gap, frame_buffer, key_of, layer, present, take_background,

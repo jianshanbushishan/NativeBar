@@ -3,7 +3,7 @@
 
 use crate::{
     autodark::{self, AutoDarkConfig, AutoDarkMode, ScheduleKind},
-    shortcuts::{self, Action, Shortcut},
+    shortcuts::{self, Shortcut},
     style::{self, AutoHide, Side, Style},
     t,
 };
@@ -13,6 +13,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
+
+pub mod bar_options;
+mod workspace;
+pub use workspace::{install_with_profile, prepare_trial, trial_option_path};
 
 pub use crate::custom_presets::{
     CustomPreset, delete_custom_preset, is_default_sensitive_tray_key, is_tray_key_sensitive,
@@ -169,6 +173,7 @@ impl TrayRule {
 }
 
 fn user_winrust_dir() -> PathBuf {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return root.join(r"user\WinRust"); }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()))
@@ -180,6 +185,7 @@ pub fn tray_rules_path() -> PathBuf {
 }
 
 fn legacy_hide_tray_path() -> Option<PathBuf> {
+    if let Some(p) = trial_option_path("topbar-hide-tray-icons.txt") { return Some(p); }
     std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("topbar-hide-tray-icons.txt"))
 }
 
@@ -589,35 +595,44 @@ impl ProfileSnapshot {
     /// Applies shared `winrust-common` settings (`style`, `autodark`, `tray_rules`, `shortcuts`).
     /// Caller in `topbar` applies `self.bar_opts` to its local `Opt` table.
     pub fn apply_shared(&self) -> io::Result<()> {
-        style::set_bar_size(self.bar_size);
-        style::set_icon_size(self.icon_size);
-        style::set_bar_opacity(self.opacity);
-        style::set_side(self.side);
-        style::set_autohide_mode(self.autohide);
-        style::set_floating(self.floating);
-        style::set_align_left(self.align_left);
-        style::set_start_left(self.start_left);
-        style::set_tray_all(self.tray_all);
-        style::set_alttab_per_monitor(self.alttab_per_monitor);
-        let _ = style::try_set_style_quiet(self.style);
-        let _ = autodark::save_config_quiet(&self.autodark);
+        self.apply_values(true, false)
+    }
 
-        let map: HashMap<String, TrayRule> = self.tray_rules.iter().cloned().collect();
-        let _ = style::write_atomic_bytes(&tray_rules_path(), format_tray_rules(&map).as_bytes());
-        *TRAY_CACHE.lock().unwrap() = Some(map);
+    /// Undo uses a complete snapshot. Missing shortcuts were at their defaults.
+    pub fn restore_shared(&self) -> io::Result<()> {
+        self.apply_values(true, true)
+    }
 
-        if !self.shortcuts.is_empty() {
-            for (id, key_str) in &self.shortcuts {
-                if let Some(act) = shortcuts::ALL.into_iter().find(|a| a.id() == id) {
-                    if let Some(sc) = Shortcut::parse(key_str, act.global()) {
-                        let _ = shortcuts::set(act, sc);
-                    }
-                }
-            }
-        } else {
-            // Keep existing shortcuts untouched on preset switch unless explicitly present.
-            let _ = Action::BarRun;
+    /// A curated preset is a partial configuration, not a request to clear the tray.
+    pub fn apply_preset_style(&self) -> io::Result<()> {
+        self.apply_values(false, false)
+    }
+
+    fn apply_values(&self, include_personal: bool, restoring: bool) -> io::Result<()> {
+        if include_personal {
+            let mut edits = Vec::new();
+            if restoring { edits.extend(shortcuts::ALL.map(|a| (a, a.default()))); }
+            edits.extend(self.shortcuts.iter().filter_map(|(id, key)| {
+                let act = shortcuts::ALL.into_iter().find(|a| a.id() == id)?;
+                Shortcut::parse(key, act.global()).map(|sc| (act, sc))
+            }));
+            if !edits.is_empty() { shortcuts::set_batch(&edits).map_err(io::Error::other)?; }
+            let map: HashMap<String, TrayRule> = self.tray_rules.iter().cloned().collect();
+            style::write_atomic_bytes(&tray_rules_path(), format_tray_rules(&map).as_bytes())?;
+            *TRAY_CACHE.lock().unwrap() = Some(map);
         }
+        style::try_set_bar_size(self.bar_size)?;
+        style::try_set_icon_size(self.icon_size)?;
+        style::try_set_bar_opacity(self.opacity)?;
+        style::try_set_side(self.side)?;
+        style::try_set_autohide_mode(self.autohide)?;
+        style::try_set_floating(self.floating)?;
+        style::try_set_align_left(self.align_left)?;
+        style::try_set_start_left(self.start_left)?;
+        style::try_set_tray_all(self.tray_all)?;
+        style::try_set_alttab_per_monitor(self.alttab_per_monitor)?;
+        style::try_set_style_quiet(self.style)?;
+        autodark::save_config_quiet(&self.autodark)?;
         style::broadcast();
         Ok(())
     }

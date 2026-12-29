@@ -160,7 +160,9 @@ unsafe fn paint_notifs_card(
             let strip = r(18, top, w - 18, top + 22);
             fill(dc, strip, p.bg, sc(7));
             SelectObject(dc, f_small);
-            let msg = if other.is_some() {
+            let msg = if page.loading() {
+                t!("Загрузка уведомлений…", "Loading notifications…", zh: "正在加载通知…", tw: "正在載入通知…", ja: "通知を読み込み中…")
+            } else if other.is_some() {
                 if dnd {
                     t!("Режим «Не беспокоить», новых уведомлений нет", "DND on · No new notifications", zh: "已开启勿扰，没有新通知", tw: "已開啟勿擾，沒有新通知", ja: "集中モード · 新しい通知なし")
                 } else {

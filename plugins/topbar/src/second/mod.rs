@@ -16,9 +16,6 @@ thread_local! {
     // the scale the rest of the bar (and the shared icon caches) run at, noted while a bar is drawn at its own monitor's scale
     static BASE: Cell<f32> = const { Cell::new(1.0) };
     static DEPTH: Cell<u32> = const { Cell::new(0) };
-    // icon caches of the other scales (scale in percent): the shared ones hold icons rendered at the main bar's pixel size,
-    // and a 24 px icon stretched over 42 px is jagged, so each scale gets icons rendered at its own size
-    pub(super) static ICONS: RefCell<HashMap<i32, HashMap<String, HICON>>> = RefCell::new(HashMap::new());
     pub(super) static HOT: Cell<(HWND, i32)> = const { Cell::new((null_mut(), NONE)) };
 }
 
@@ -108,47 +105,16 @@ pub(super) unsafe fn crisp_icon(b: &Btn, fallback: HICON) -> HICON {
     if (scale - BASE.get()).abs() < 0.01 {
         return fallback;
     }
-    let key = (scale * 100.0).round() as i32;
-    let ic = match b.pin {
-        Some(p) => {
-            let pin = PINS.with_borrow(|pins| pins.get(p).map(|p| (p.lnk.clone(), p.target.clone())));
-            pin.map_or(null_mut(), |(lnk, target)| {
-                let name = format!("pin:{}", wstr_of(&lnk));
-                if let Some(ic) = ICONS.with_borrow(|m| m.get(&key).and_then(|m| m.get(&name)).copied()) {
-                    return ic;
-                }
-                let ic = lnk_icon(&lnk, &target);
-                ICONS.with_borrow_mut(|m| m.entry(key).or_default().insert(name, ic));
-                ic
-            })
-        }
-        None => match b.wins.first() {
-            Some(&w) => {
-                // win_icon fills EXE_ICONS: lend it this scale's cache for the call
-                let mut mine = ICONS.with_borrow_mut(|m| m.remove(&key)).unwrap_or_default();
-                EXE_ICONS.with_borrow_mut(|e| std::mem::swap(e, &mut mine));
-                let ic = win_icon(w, &win_aumid(w));
-                EXE_ICONS.with_borrow_mut(|e| std::mem::swap(e, &mut mine));
-                ICONS.with_borrow_mut(|m| m.insert(key, mine));
-                ic
-            }
-            None => null_mut(),
-        },
-    };
-    if ic.is_null() { fallback } else { ic }
+    icons::lookup(b, fallback, scale)
 }
 
-/// Drops the icons of the other scales (the size or the theme changed).
-pub(crate) unsafe fn clear_icons() {
+pub(crate) fn clear_icons() {
     clock_width::forget();
-    for (_, m) in ICONS.take() {
-        for (_, ic) in m {
-            if !ic.is_null() {
-                DestroyIcon(ic);
-            }
-        }
-    }
+    icons::reset();
 }
+
+mod icons;
+pub(crate) use icons::{READY, finish as icons_ready, forget_window, prune as prune_icons};
 
 /// The screen edge the bars currently stand on.
 pub(crate) fn current_edge() -> workarea::Edge {

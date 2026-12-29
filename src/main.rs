@@ -66,7 +66,6 @@ const PLUGINS: &[Plugin] = &[
     },
 ];
 
-static BUSY: AtomicBool = AtomicBool::new(false);
 static INSTALLED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 static STALE: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 fn refresh() {
@@ -78,7 +77,6 @@ fn refresh() {
     }
 }
 static SELECTED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
-static MSG: Mutex<(String, bool)> = Mutex::new((String::new(), true));
 
 fn main() {
     winrust_common::launch::trust_env();
@@ -87,8 +85,6 @@ fn main() {
         std::process::exit(cli(&args));
     }
     winrust_common::dpi::per_monitor_aware_v2();
-    refresh();
-    reset_selection();
     unsafe {
         run_hub_window();
     }

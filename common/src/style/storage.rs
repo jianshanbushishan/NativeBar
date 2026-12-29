@@ -15,6 +15,7 @@ pub const SHARED_FILES: &[&str] = &[
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("shared")); }
     Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
 }
 

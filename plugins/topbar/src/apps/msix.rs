@@ -62,10 +62,10 @@ pub(crate) unsafe fn exe_names(exe: &str) -> Vec<String> {
 /// ("Windows cannot find ...\Claude_5.11492.5.0_x64__...\claude.exe"). Re-points the .lnk to the installed version.
 /// Returns the new target (lower-case), None if the target exists or is not in a package.
 pub(crate) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
-    if target.is_empty() || std::path::Path::new(target).exists() {
+    let (family, rest) = msix_family(target)?;
+    if std::path::Path::new(target).exists() {
         return None;
     }
-    let (family, rest) = msix_family(target)?;
     let new = package_dir(&family)?.join(rest);
     if !new.exists() {
         return None;
@@ -114,23 +114,45 @@ pub(crate) unsafe fn save_pin_order() {
     let _ = std::fs::write(pin_order_file(), text);
 }
 
-/// What makes two pins the same app: the target exe and its arguments, or the app id of a Store app (no file target).
-/// ("", "") when neither is known.
-pub(crate) unsafe fn pin_key(lnk: &[u16]) -> (String, String) {
-    let target = lnk_target(lnk);
-    if !target.is_empty() {
-        return (target, lnk_args(lnk).to_lowercase());
+/// One shortcut read supplies both the pin's ordering key and the data for the final button.
+/// This is scoped to the load pass. No COM interface or stale path is kept across edits.
+#[derive(Clone, Default)]
+pub(crate) struct ShortcutInfo {
+    pub(crate) target: String,
+    pub(crate) args: String,
+    pub(crate) aumid: String,
+}
+
+impl ShortcutInfo {
+    pub(crate) unsafe fn read(lnk: &[u16]) -> Self {
+        let Some(sl) = load_shell_link(lnk, None) else { return Self::default() };
+        Self { target: super::exe::link_path(&sl).to_lowercase(), args: link_args(&sl), aumid: link_aumid(&sl) }
     }
-    let id = lnk_aumid(lnk).to_lowercase();
-    (if id.is_empty() { id } else { format!("aumid:{id}") }, String::new())
+
+    pub(crate) fn key(&self) -> (String, String) {
+        if !self.target.is_empty() { return (self.target.clone(), self.args.to_lowercase()); }
+        let id = if self.aumid.is_empty() { String::new() } else { format!("aumid:{}", self.aumid.to_lowercase()) };
+        (id, String::new())
+    }
+}
+
+pub(crate) unsafe fn pin_key(lnk: &[u16]) -> (String, String) {
+    ShortcutInfo::read(lnk).key()
+}
+
+pub(crate) unsafe fn link_args(sl: &IShellLinkW) -> String {
+    let mut b = [0u16; 2048];
+    if sl.GetArguments(&mut b).is_ok() { wstr_of(&b) } else { String::new() }
 }
 
 /// The AppUserModelID a shortcut carries (Store and web app pins), "" if none.
 pub(crate) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
+    load_shell_link(lnk, None).as_ref().map(|sl| link_aumid(sl)).unwrap_or_default()
+}
+
+unsafe fn link_aumid(sl: &IShellLinkW) -> String {
     use windows::{core::GUID, Win32::{Foundation::PROPERTYKEY, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::IPropertyStore}};
     (|| -> Option<String> {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
         let ps: IPropertyStore = sl.cast().ok()?;
         let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
         let v = ps.GetValue(&key).ok()?;

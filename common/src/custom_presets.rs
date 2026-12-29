@@ -21,6 +21,7 @@ pub struct CustomPreset {
 }
 
 fn user_winrust_dir() -> PathBuf {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return root.join(r"user\WinRust"); }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()))

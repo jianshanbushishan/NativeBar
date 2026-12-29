@@ -75,7 +75,7 @@ pub(super) fn all_list_column_bounds(w: i32, col: usize, cols: usize, indent: i3
 
 pub(super) struct AllListEntry<'a> {
     pub(super) idx: usize,
-    pub(super) name: &'a str,
+    pub(super) bucket: &'a str,
     pub(super) is_open_folder_child: bool,
 }
 
@@ -83,7 +83,6 @@ pub(super) struct AllListEntry<'a> {
 /// Returns `(next_y, columns_used)`.
 pub(super) fn layout_all_list(
     entries: &[AllListEntry<'_>],
-    profile: crate::start_index::Profile,
     w: i32,
     start_y: i32,
     indent: i32,
@@ -92,7 +91,7 @@ pub(super) fn layout_all_list(
     let cols = all_list_cols(w);
     let mut y = start_y;
     let mut col = 0usize;
-    let mut last_bucket: Option<String> = None;
+    let mut last_bucket: Option<&str> = None;
     let mut in_folder_children = false;
 
     let flush_row = |y: &mut i32, col: &mut usize| {
@@ -122,10 +121,10 @@ pub(super) fn layout_all_list(
             flush_row(&mut y, &mut col);
             in_folder_children = false;
         }
-        let bucket = profile.letter_bucket(entry.name);
-        if last_bucket.as_deref() != Some(bucket.as_str()) {
+        let bucket = entry.bucket;
+        if last_bucket != Some(bucket) {
             flush_row(&mut y, &mut col);
-            nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
+            nodes.push(StartNode::LetterHeader { label: bucket.to_owned(), top: y, bottom: y + LETTER_H });
             y += LETTER_H;
             last_bucket = Some(bucket);
         }
@@ -262,7 +261,6 @@ pub(super) fn scroll_target_for_sel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::start_index::profile_for;
 
     #[test]
     fn start_icon_sizes_are_decoupled_from_taskbar_and_scale_with_dpi() {
@@ -310,10 +308,10 @@ mod tests {
         let entries: Vec<_> = names
             .iter()
             .enumerate()
-            .map(|(i, &name)| AllListEntry { idx: i, name, is_open_folder_child: false })
+            .map(|(i, &name)| AllListEntry { idx: i, bucket: &name[..1], is_open_folder_child: false })
             .collect();
         let mut nodes = Vec::new();
-        let (end_y, cols) = layout_all_list(&entries, profile_for("en-US"), 560, 0, 12, &mut nodes);
+        let (end_y, cols) = layout_all_list(&entries, 560, 0, 12, &mut nodes);
         assert_eq!(cols, 2);
 
         // Expect 3 letter headers (A, B, C) and 8 app rows.
@@ -367,11 +365,11 @@ mod tests {
     #[test]
     fn narrow_width_falls_back_to_single_column() {
         let entries = [
-            AllListEntry { idx: 0, name: "Alpha", is_open_folder_child: false },
-            AllListEntry { idx: 1, name: "Ant", is_open_folder_child: false },
+            AllListEntry { idx: 0, bucket: "A", is_open_folder_child: false },
+            AllListEntry { idx: 1, bucket: "A", is_open_folder_child: false },
         ];
         let mut nodes = Vec::new();
-        let (end_y, cols) = layout_all_list(&entries, profile_for("en-US"), 320, 0, 12, &mut nodes);
+        let (end_y, cols) = layout_all_list(&entries, 320, 0, 12, &mut nodes);
         assert_eq!(cols, 1);
         assert_eq!(end_y, LETTER_H + 2 * LIST_H);
     }
@@ -382,10 +380,10 @@ mod tests {
         let entries: Vec<_> = names
             .iter()
             .enumerate()
-            .map(|(i, &name)| AllListEntry { idx: i, name, is_open_folder_child: false })
+            .map(|(i, &name)| AllListEntry { idx: i, bucket: &name[..1], is_open_folder_child: false })
             .collect();
         let mut nodes = Vec::new();
-        let (content_h, cols) = layout_all_list(&entries, profile_for("en-US"), 560, 0, 12, &mut nodes);
+        let (content_h, cols) = layout_all_list(&entries, 560, 0, 12, &mut nodes);
         let items = nav_items(&nodes, 0);
 
         let go = |cur, dir| next_start_sel(&items, cur, dir, 0, 0, false, cols);
@@ -421,13 +419,13 @@ mod tests {
     #[test]
     fn expanded_folder_children_stay_indented_under_their_folder_without_duplicate_headers() {
         let entries = [
-            AllListEntry { idx: 0, name: "Git", is_open_folder_child: false },
-            AllListEntry { idx: 1, name: "Git Bash", is_open_folder_child: true },
-            AllListEntry { idx: 2, name: "Git CMD", is_open_folder_child: true },
-            AllListEntry { idx: 3, name: "Google Chrome", is_open_folder_child: false },
+            AllListEntry { idx: 0, bucket: "G", is_open_folder_child: false },
+            AllListEntry { idx: 1, bucket: "G", is_open_folder_child: true },
+            AllListEntry { idx: 2, bucket: "G", is_open_folder_child: true },
+            AllListEntry { idx: 3, bucket: "G", is_open_folder_child: false },
         ];
         let mut nodes = Vec::new();
-        let (_, cols) = layout_all_list(&entries, profile_for("en-US"), 560, 0, 12, &mut nodes);
+        let (_, cols) = layout_all_list(&entries, 560, 0, 12, &mut nodes);
         assert_eq!(cols, 2);
         let headers: Vec<_> = nodes.iter().filter(|n| matches!(n, StartNode::LetterHeader { .. })).collect();
         assert_eq!(headers.len(), 1);
@@ -456,11 +454,11 @@ mod tests {
             StartNode::AppRow { idx: 1, left: 101, top: 174, right: 190, bottom: 238, tile: true },
         ];
         let entries = [
-            AllListEntry { idx: 2, name: "Alpha", is_open_folder_child: false },
-            AllListEntry { idx: 3, name: "Ant", is_open_folder_child: false },
-            AllListEntry { idx: 4, name: "Atom", is_open_folder_child: false },
+            AllListEntry { idx: 2, bucket: "A", is_open_folder_child: false },
+            AllListEntry { idx: 3, bucket: "A", is_open_folder_child: false },
+            AllListEntry { idx: 4, bucket: "A", is_open_folder_child: false },
         ];
-        let (_, cols) = layout_all_list(&entries, profile_for("en-US"), 560, 292, 12, &mut nodes);
+        let (_, cols) = layout_all_list(&entries, 560, 292, 12, &mut nodes);
         let items = nav_items(&nodes, 2);
 
         // Pin 0 -> Down -> Recent 0 (sel=2) -> Right -> Recent 1 (sel=3) -> Down -> Alpha (sel=4)

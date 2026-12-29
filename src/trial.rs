@@ -3,6 +3,40 @@
 
 pub(crate) const DEFAULT_TRIAL_MINS: u64 = 15;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    OtherInstance,
+    WaitForExit,
+    Restore,
+    Verified,
+}
+
+/// A lease describes the deadline only. It cannot attest to either process
+/// ownership or Explorer visibility, especially after a crash.
+pub(crate) fn recovery(trial: bool, other: bool, stock_visible: bool) -> Recovery {
+    match (trial, other, stock_visible) {
+        (_, true, _) => Recovery::OtherInstance,
+        (true, _, _) => Recovery::WaitForExit,
+        (_, _, false) => Recovery::Restore,
+        _ => Recovery::Verified,
+    }
+}
+
+/// Zero means a stopped/crashed or expired trial still needs attention.
+pub(crate) fn trial_countdown(lease: Option<u64>, trial: bool, has_files: bool) -> Option<u64> {
+    if trial {
+        Some(lease.unwrap_or(0))
+    } else {
+        (lease.is_some() || has_files).then_some(0)
+    }
+}
+
+/// A missing lease is not a verified expiry. Keep the files after a crash or
+/// another launcher's failed conversion so the final profile can be retried.
+pub(crate) fn discard_on_timer(lease: Option<u64>, saving: bool, failed: bool) -> bool {
+    lease == Some(0) && !saving && !failed
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrialCmd {
     Start(u64),
@@ -49,6 +83,33 @@ pub(crate) fn touch_audit_lines(program_files: &str, program_data: &str) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_automatic_tick_cannot_discard_uncommitted_settings() {
+        for lease in [None, Some(0), Some(100)] {
+            assert!(!discard_on_timer(lease, true, false));
+            assert!(!discard_on_timer(lease, false, true));
+            assert_eq!(discard_on_timer(lease, false, false), lease == Some(0));
+        }
+    }
+
+    #[test]
+    fn a_stale_lease_never_proves_the_trial_is_running_or_restored() {
+        assert_eq!(trial_countdown(Some(90), true, true), Some(90));
+        for lease in [None, Some(0), Some(90)] {
+            assert_eq!(trial_countdown(lease, false, true), Some(0));
+        }
+        assert_eq!(trial_countdown(None, false, false), None);
+        assert_eq!(trial_countdown(None, true, true), Some(0));
+        assert_eq!(recovery(true, false, true), Recovery::WaitForExit);
+        assert_eq!(recovery(false, false, false), Recovery::Restore);
+        assert_eq!(recovery(false, false, true), Recovery::Verified);
+        for trial in [false, true] {
+            for visible in [false, true] {
+                assert_eq!(recovery(trial, true, visible), Recovery::OtherInstance);
+            }
+        }
+    }
 
     #[test]
     fn parses_try_subcommands_and_clamps_duration() {

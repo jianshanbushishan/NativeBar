@@ -1,9 +1,9 @@
 use super::*;
 
 pub(in crate::fly) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    if let Some(&ai) = filtered().get(i) {
-        app_menu_of(hw, ai, x, y);
-    }
+    let Some(layout) = action_layout() else { return };
+    let Some(app) = layout.app(i).filter(|a| !a.is_group) else { return };
+    app_menu_path_inner(hw, &app.path_str, Some(app), x, y);
 }
 
 /// Validates a path before allowing elevated `runas` from topbar: only paths that topbar itself discovered in the
@@ -16,16 +16,6 @@ pub(in crate::fly) fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)
     None
 }
 
-/// The same menu for the app `ai` of APPS: a row of the list, or a tile of the favourites over it (macOS style).
-pub(in crate::fly) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
-    let Some(lnk) = lock_apps().get(ai).map(|a| a.path.clone()) else { return };
-    let path = wstr(&lnk);
-    if path.starts_with(GROUP) {
-        return;
-    }
-    app_menu_path_inner(hw, &path, Some(ai), x, y);
-}
-
 /// Right-click menu for any Start app path (Pinned Start Apps or Pinned Group members).
 pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
     if path.starts_with(GROUP) {
@@ -34,7 +24,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
     app_menu_path_inner(hw, path, None, x, y);
 }
 
-unsafe fn app_menu_path_inner(hw: HWND, path: &str, app_idx: Option<usize>, x: i32, y: i32) {
+unsafe fn app_menu_path_inner(hw: HWND, path: &str, app: Option<&AppEntry>, x: i32, y: i32) {
     let m = CreatePopupMenu();
     if m.is_null() {
         return;
@@ -63,9 +53,8 @@ unsafe fn app_menu_path_inner(hw: HWND, path: &str, app_idx: Option<usize>, x: i
     DestroyMenu(m);
     match cmd {
         1 => {
-            let app = app_idx.and_then(|_| lock_apps().iter().find(|a| a.path_str.eq_ignore_ascii_case(path)).cloned());
             if let Some(app) = app {
-                note_windows_recent_launch(&app);
+                note_windows_recent_launch(app);
                 if app.is_store { bump_name(&app.name); }
                 launch_from_start(&app.path);
             } else {

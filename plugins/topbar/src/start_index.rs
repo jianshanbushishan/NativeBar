@@ -6,6 +6,7 @@
 //! Anything without a reliable reading/transliteration is `#`, never a random letter. Native Cyrillic/Greek systems
 //! keep their own alphabet. Only `system_locale` asks Windows for the current user locale.
 
+#[cfg(test)]
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 use pinyin::ToPinyinMulti;
@@ -238,6 +239,7 @@ pub(crate) fn index_key_for(name: &str, locale: &str) -> IndexKey {
 #[cfg(test)]
 pub(crate) fn bucket_for(name: &str, locale: &str) -> String { index_key_for(name, locale).bucket }
 
+#[cfg(test)]
 fn compare_for(a: &str, b: &str, locale: &str) -> Ordering {
     let (ka, kb) = (index_key_for(a, locale), index_key_for(b, locale));
     ka.rank.cmp(&kb.rank).then_with(|| ka.sort_key.cmp(&kb.sort_key)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| a.cmp(b))
@@ -245,6 +247,7 @@ fn compare_for(a: &str, b: &str, locale: &str) -> Ordering {
 
 /// Orders two Start entries for the current Windows user locale. The bucket is primary, then a comparable romanised
 /// reading/folded name, then the display spelling for a stable tie-break.
+#[cfg(test)]
 pub(crate) fn compare_names(a: &str, b: &str) -> Ordering { compare_for(a, b, system_locale()) }
 
 #[cfg(test)]
@@ -255,6 +258,7 @@ mod tests {
 
     #[test]
     fn latin_bridge_folds_accents_and_specials() {
+        assert_eq!(compare_names("Alpha", "Alpha"), Ordering::Equal);
         for (name, want) in [("Edge", "E"), ("Éclair", "E"), ("Öl", "O"), ("Ångström", "A"), ("Ça va", "C"), ("Łódź", "L"), ("Øresund", "O"), ("Straße", "S"), ("ßeta", "S"), ("  Éclair", "E")] {
             assert_eq!(b(name, "en-US"), want, "{name}");
         }

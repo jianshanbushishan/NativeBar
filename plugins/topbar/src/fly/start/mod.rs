@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct AppEntry {
     pub(super) name: String,
     pub(super) lower: String,
+    pub(super) heading: String, // native heading, which may differ from the catalog sort key
     pub(super) initials: String,
     pub(super) pinyin: Vec<(String, String)>, // (full pinyin, initials) per reading of a name with Han characters: 音乐 -> yinle/yl, yinyue/yy
     pub(super) path: Vec<u16>,
@@ -69,7 +70,8 @@ impl AppEntry {
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
         let group = catalog::group_of(&path_str).map(str::to_string);
-        Self { name, lower, initials, pinyin, path, path_str, path_folded, is_store, is_group, loose, group }
+        let heading = crate::start_index::profile_for(crate::start_index::system_locale()).letter_bucket(&name);
+        Self { name, lower, heading, initials, pinyin, path, path_str, path_folded, is_store, is_group, loose, group }
     }
 
     /// Whether this entry's path is `folded`, a path lower-cased with `to_lowercase`, without allocating.
@@ -78,7 +80,9 @@ impl AppEntry {
     }
 }
 
-pub(super) static APPS: Mutex<Vec<AppEntry>> = Mutex::new(Vec::new()); // Start menu shortcuts + precomputed search keys
+// Publish one immutable catalog. A frame can hold its rows without locking out the loader.
+pub(super) static APPS: std::sync::LazyLock<Mutex<std::sync::Arc<Vec<AppEntry>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::sync::Arc::default()));
 pub(super) static APPS_GEN: AtomicU64 = AtomicU64::new(0);
 pub(super) static LAST_APPS_LOAD: AtomicU64 = AtomicU64::new(0);
 pub(super) static APPS_LOADING: AtomicBool = AtomicBool::new(false);
@@ -122,7 +126,7 @@ mod start_tests;
 pub use catalog::apps_folder;
 pub use loader::load_apps;
 pub use pins_io::{start_pin, start_pinned, start_toggle};
-pub(in crate::fly) use filter::{clear_windows_recent, filtered, note_windows_recent_launch};
+pub(in crate::fly) use filter::{clear_windows_recent, filtered, history_gen, note_windows_recent_launch};
 pub(in crate::fly) use layout::{Seg, foot, is_open_folder_child, list_y, show_start_search, start_h, start_top, start_w};
 pub(in crate::fly) use pins_io::{on_files, pinned_load, save_pins};
 #[cfg(test)]

@@ -148,18 +148,23 @@ pub fn load_apps() {
             }
         });
     }
-    v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
-    v.dedup_by(|a, b| a.lower == b.lower);
+    // A name is not an app identity. Keep same-name shortcuts to different paths.
+    let mut seen = HashSet::new();
+    v.retain(|a| seen.insert(a.path_str.to_lowercase()));
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
     v.iter().filter_map(|a| a.group.clone()).for_each(|g| *count.entry(g).or_default() += 1);
     v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
-    v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
+    // Compute each romanised reading once, including folder rows. Break title ties by path.
+    v.sort_by_cached_key(|a| {
+        let key = crate::start_index::index_key_for(&a.name, crate::start_index::system_locale());
+        (key.rank, key.sort_key, a.lower.clone(), a.name.clone(), a.path_str.clone())
+    });
     uninstall::refresh(&v);
     let mut apps = APPS.lock().unwrap();
-    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path);
+    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path && a.group == b.group && a.loose == b.loose);
     if !same {
-        *apps = v;
+        *apps = std::sync::Arc::new(v);
         APPS_GEN.fetch_add(1, Release);
     }
     drop(apps);

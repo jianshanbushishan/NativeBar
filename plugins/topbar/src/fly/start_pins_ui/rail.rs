@@ -50,12 +50,12 @@ fn rail_geometry_scrolled(w: i32, sections: &[(String, i32)], vp_top: i32, vp_h:
 
 /// Pure navigation geometry shared by painting and hit-testing. Items are viewport-fixed; the rail scrolls on its own
 /// when its sections are taller than the viewport and never drops a label.
-#[cfg(test)]
 pub(in crate::fly) fn rail_geometry(w: i32, sections: &[(String, i32)], vp_top: i32, vp_h: i32) -> Vec<StartRailItem> {
     rail_geometry_scrolled(w, sections, vp_top, vp_h, 0)
 }
 
 /// The scrolling rail geometry: the list's SCROLL_Y does not move it; the wheel applies this offset.
+#[cfg(test)]
 pub(in crate::fly) fn rail_geometry_at_scroll(w: i32, sections: &[(String, i32)], vp_top: i32, vp_h: i32) -> Vec<StartRailItem> {
     rail_geometry_scrolled(w, sections, vp_top, vp_h, rail_scroll())
 }

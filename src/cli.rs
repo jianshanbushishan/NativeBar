@@ -52,6 +52,22 @@ fn install_preview(args: Result<preview::PreviewArgs<'_>, preview::PreviewError>
 }
 
 pub(crate) fn cli(args: &[String]) -> i32 {
+    // Explorer handles UAC and returns immediately to update-plugin.ps1. Keep
+    // the machine-readable verdict independent of the localized human log.
+    if let [verb, name, arg] = args && verb == "update" && name == "topbar"
+        && let Some(id) = arg.strip_prefix("--operation-id=")
+    {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return 2;
+        }
+        let code = run_cli(&args[..2]);
+        log(&format!("WINRUST_UPDATE_RESULT id={id} plugin=topbar code={code}"));
+        return code;
+    }
+    run_cli(args)
+}
+
+fn run_cli(args: &[String]) -> i32 {
     let stdout_available = || {
         let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
         !output.is_null() && output != INVALID_HANDLE_VALUE

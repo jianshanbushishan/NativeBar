@@ -120,11 +120,6 @@ pub(crate) fn task_sid() -> String {
     env::var(i18n::reg::SID_ENV).ok().filter(|s| i18n::reg::valid_sid(s)).or_else(|| process_sid(std::process::id())).unwrap_or_default()
 }
 
-/// Logon task (Limited) for the signed-in user: unlike a HKCU Run value it cannot land in an MSIX package's private registry copy.
-pub(crate) fn logon_task(name: &str, exe: &Path) -> bool {
-    user_task(name, exe, "", false, crate::task::When::Logon).is_ok()
-}
-
 /// A task for the desktop user (their interactive token).
 pub(crate) fn user_task(name: &str, exe: &Path, args: &str, highest: bool, when: crate::task::When) -> Result<(), String> {
     let sid = task_sid();

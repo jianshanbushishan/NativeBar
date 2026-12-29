@@ -20,6 +20,7 @@ thread_local! {
 }
 
 fn path() -> Option<PathBuf> {
+    if let Some(p) = winrust_common::profile::trial_option_path(FILE) { return Some(p); }
     std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join(FILE))
 }
 

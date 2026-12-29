@@ -34,7 +34,11 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
-    let ic = msix_exe_icon(target, || lnk_aumid(lnk));
+    lnk_icon_known(lnk, target, || lnk_aumid(lnk))
+}
+
+pub(crate) unsafe fn lnk_icon_known(lnk: &[u16], target: &str, aumid: impl FnOnce() -> String) -> HICON {
+    let ic = msix_exe_icon(target, aumid);
     if !ic.is_null() {
         return ic;
     }

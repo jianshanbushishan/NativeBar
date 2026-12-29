@@ -62,18 +62,27 @@ fn balloon(d: &[u8], name: &str) -> Option<notif::Note> {
 /// show (#545). Accepted is false for a request the bar cannot carry out, above all NIM_MODIFY of an icon that was never
 /// added: a tray library that first tries to modify and only then adds trusts Shell_NotifyIcon's answer and would
 /// otherwise never add its icon.
+#[cfg(test)]
 pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
+    let (ok, changed, _) = tray_update(d);
+    (ok, changed)
+}
+
+/// The third component names a frame-only change. Keep the original CopyIcon, blink,
+/// GUID ownership and notification behavior for all update types.
+pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
     if d.len() < TRAY_DATA {
-        return (false, false);
+        return (false, false, None);
     }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
     let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
     if op == 0 && h.is_null() {
-        return (false, false); // NIM_ADD without a callback window: a click would post to topbar's own message queue
+        return (false, false, None); // NIM_ADD without a callback window
     }
     let (mut changed, mut tip_changed, mut said) = (false, None, None);
+    let mut frame = None;
     let ok = TAPPS.with_borrow_mut(|t| {
         // A GUID icon is identified by its GUID alone: H.NotifyIcon (Wave Link) sends modify, set version and delete
         // with hWnd = 0 and uID = 0. Without a GUID, window and id identify the icon.
@@ -133,6 +142,8 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     }
                 };
                 let x = &mut t[i];
+                let same_owner = h.is_null() || (x.hwnd == h && x.uid == uid);
+                let was_hidden = x.hidden;
                 if !h.is_null() {
                     // the owner recreated its window: NIM_ADD or NIM_MODIFY carries the new handle
                     x.hwnd = h;
@@ -181,6 +192,7 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                         changed = true;
                     }
                 }
+                if op == 1 && same_owner && was_hidden == x.hidden && changed { frame = Some(i); }
                 true
             }
             _ => true,
@@ -195,5 +207,5 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
         });
     }
     if changed || tip_changed.is_some() || op == 4 { hover::refresh(tip_changed); }
-    (ok, changed)
+    (ok, changed, frame)
 }

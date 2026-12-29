@@ -129,10 +129,16 @@ fn classify(highest: bool, source: &str) -> TopbarMode {
 /// Only a single interactive action for the installed binary and this user is ours.
 /// Never copy an existing action or arguments into a newly elevated task.
 pub fn topbar_mode(exe: &Path, sid: &str) -> Option<TopbarMode> {
-    use windows::Win32::System::TaskScheduler::{IExecAction, TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_LUA};
     let folder = root().ok()?;
+    let task = unsafe { folder.GetTask(&BSTR::from("topbar")).ok()?.Definition().ok()? };
+    action_mode(&task, exe, sid)
+}
+
+use windows::Win32::System::TaskScheduler::{ITaskDefinition, TASK_IGNORE_REGISTRATION_TRIGGERS};
+
+fn action_mode(task: &ITaskDefinition, exe: &Path, sid: &str) -> Option<TopbarMode> {
+    use windows::Win32::System::TaskScheduler::{IExecAction, TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_LUA};
     unsafe {
-        let task = folder.GetTask(&BSTR::from("topbar")).ok()?.Definition().ok()?;
         let principal = task.Principal().ok()?;
         let (mut logon, mut level, mut user) = (Default::default(), Default::default(), BSTR::default());
         principal.LogonType(&mut logon).ok()?;
@@ -158,6 +164,48 @@ pub fn topbar_mode(exe: &Path, sid: &str) -> Option<TopbarMode> {
         }
         task.RegistrationInfo().ok()?.Source(&mut source).ok()?;
         Some(classify(level == TASK_RUNLEVEL_HIGHEST, &source.to_string()))
+    }
+}
+
+/// Installer-only rollback state. Keep the validated definition in the same apartment, never in
+/// a file. A task inaccessible to the installer is not equivalent to a missing task.
+pub struct LogonSnapshot {
+    name: String,
+    previous: Option<ITaskDefinition>,
+    folder: Folder,
+}
+
+impl LogonSnapshot {
+    /// No scheduler connection means the caller may use Run but must not write any task.
+    pub fn capture(name: &str, exe: &Path, sid: &str) -> Result<Option<Self>, String> {
+        let Ok(folder) = root() else { return Ok(None) };
+        let previous = match unsafe { folder.GetTask(&BSTR::from(name)) } {
+            Ok(task) => {
+                let definition = unsafe { task.Definition() }.map_err(|e| format!("task {name}: {e}"))?;
+                if action_mode(&definition, exe, sid).is_none() {
+                    return Err(format!("task {name}: {}", crate::t!("другая учётная запись или команда", "different user or command", zh: "用户或启动命令不匹配")));
+                }
+                Some(definition)
+            }
+            Err(e) if matches!(e.code().0 as u32, 0x80070002 | 0x80070003) => None,
+            Err(e) => return Err(format!("task {name}: {e}")),
+        };
+        Ok(Some(Self { name: name.into(), previous, folder }))
+    }
+
+    pub fn existed(&self) -> bool { self.previous.is_some() }
+
+    /// Only call after our own successful registration. Avoid firing registration triggers on undo.
+    pub fn restore(&self) -> Result<(), String> {
+        let name = BSTR::from(self.name.as_str());
+        let result = if let Some(definition) = &self.previous {
+            let v = VARIANT::default();
+            let flags = TASK_CREATE_OR_UPDATE.0 | TASK_IGNORE_REGISTRATION_TRIGGERS.0;
+            unsafe { self.folder.RegisterTaskDefinition(&name, definition, flags, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v) }.map(|_| ())
+        } else {
+            unsafe { self.folder.DeleteTask(&name, 0) }
+        };
+        result.map_err(|e| format!("task {}: {e}", self.name))
     }
 }
 

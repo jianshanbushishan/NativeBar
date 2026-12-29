@@ -18,6 +18,7 @@ mod themes;
 mod windows_looks;
 
 pub use bar::{
+    try_set_floating, try_set_tray_all, try_set_alttab_per_monitor,
     AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, OPACITIES, SIDES, Side, align_left,
     alttab_per_monitor, autohide, autohide_mode, bar_opacity, bar_size, floating, icon_size,
     preview_bar_opacity, reset_side, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, set_bar_size,

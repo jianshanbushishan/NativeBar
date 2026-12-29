@@ -1,7 +1,6 @@
 //! Start menu geometry and scroll math.
 
 use super::*;
-use super::catalog::group_of;
 
 pub(in crate::fly) fn list_y() -> i32 { start_top() }
 
@@ -39,7 +38,7 @@ pub(in crate::fly) fn start_h() -> i32 {
 
 /// Whether `app` is listed under the expanded Start folder `open`.
 pub(in crate::fly) fn is_open_folder_child(app: &AppEntry, open: &str) -> bool {
-    !app.is_group && !open.is_empty() && group_of(&app.path_str) == Some(open)
+    !app.is_group && !open.is_empty() && app.group.as_deref() == Some(open)
 }
 
 #[cfg(test)]

@@ -10,7 +10,26 @@ if (-not $Package -and -not (Test-Path "$root\payload\*.exe")) { & "$PSScriptRoo
 if ($Package) { $sel = @('-p', $Package) } else { $sel = @('--workspace') }
 Push-Location $root
 cargo clippy --locked @sel --all-targets -- -D warnings; $c = $LASTEXITCODE
-if (-not $c) { cargo test --locked @sel; $c = $LASTEXITCODE }
-Pop-Location
+try {
+    if (-not $c) {
+        # Keep every test process, including integration tests, away from live user preferences.
+        $previousAppData = $env:APPDATA
+        $previousLocal = $env:LOCALAPPDATA
+        $previousShortcuts = $env:WINRUST_SHORTCUTS
+        try {
+            $scratch = Join-Path $root ("target\test-user-" + [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path (Join-Path $scratch 'WinRust') -Force | Out-Null
+            $env:APPDATA = $scratch
+            $env:LOCALAPPDATA = $scratch
+            $env:WINRUST_SHORTCUTS = $null
+            cargo test --locked @sel
+            $c = $LASTEXITCODE
+        } finally {
+            $env:APPDATA = $previousAppData
+            $env:LOCALAPPDATA = $previousLocal
+            $env:WINRUST_SHORTCUTS = $previousShortcuts
+        }
+    }
+} finally { Pop-Location }
 if ($c) { Write-Host "check: FAILED in $root" -ForegroundColor Red; exit 1 }
 Write-Host 'check: OK' -ForegroundColor Green

@@ -17,6 +17,10 @@ thread_local! {
     static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::default());
 }
 
+pub(crate) fn defer_trial_stop() -> bool {
+    STUDIO.with_borrow_mut(save::defer_trial_stop)
+}
+
 pub(crate) unsafe fn is_open() -> bool {
     let w = STUDIO.with_borrow(|s| s.hwnd);
     !w.is_null() && IsWindow(w) != 0 && IsWindowVisible(w) != 0 && IsIconic(w) == 0
@@ -25,7 +29,8 @@ pub(crate) unsafe fn is_open() -> bool {
 pub(crate) unsafe fn invalidate() {
     let w = STUDIO.with_borrow(|s| s.hwnd);
     if !w.is_null() && IsWindow(w) != 0 {
-        STUDIO.with_borrow_mut(|s| s.locked = bar_settings_locked());
+        preferences::invalidate();
+        STUDIO.with_borrow_mut(|s| { s.modified = None; s.locked = bar_settings_locked(); });
         InvalidateRect(w, null(), 0);
     }
 }
@@ -205,6 +210,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match msg {
         WM_PAINT => paint_studio(h),
+        WM_CLOSE if STUDIO.with_borrow_mut(save::defer_close) => return 0,
+        WM_SETTINGCHANGE | WM_SETFOCUS => {
+            preferences::invalidate();
+            STUDIO.with_borrow_mut(|s| s.modified = None);
+            InvalidateRect(h, null(), 0);
+        }
+        WM_TIMER if wp == save::TIMER => STUDIO.with(|s| save::check(s, h)),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
             InvalidateRect(h, null(), 0);
@@ -261,7 +273,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             TrackMouseEvent(&mut te);
             let handled_drag = STUDIO.with_borrow_mut(|s| {
                 if let Some((_id, track)) = s.dragging_slider {
-                    if !s.locked {
+                    if !s.locked && s.pending_save.is_none() {
                         let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
                         let pct = (frac * 100.0).round() as u8;
                         if s.drag_opacity_pct != Some(pct) {
@@ -311,7 +323,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     return Press::Scroll(y, s.scroll.offset);
                 }
                 if let Some(&(id, track)) = s.slider_tracks.iter().find(|(_, tr)| tr.contains(x, y)) {
-                    if !s.locked {
+                    if !s.locked && s.pending_save.is_none() {
                         let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
                         return Press::Slider(id, track, (frac * 100.0).round() as u8);
                     }
@@ -359,6 +371,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 s.drag_opacity_pct.take()
             });
             if let Some(pct) = commit_opacity {
+                STUDIO.with_borrow_mut(|s| s.modified = None);
                 actions::apply_opacity_pct(pct);
             }
             if msg == WM_LBUTTONUP {
@@ -377,8 +390,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 InvalidateRect(h, null(), 0);
             }
         }
+        WM_KILLFOCUS => {
+            if STUDIO.with_borrow_mut(|s| s.armed_confirm.take().is_some()) {
+                InvalidateRect(h, null(), 0);
+            }
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
+            if matches!(vk, 0x20 | 0x0D) && !winrust_ui::focus::first_key_press(lp) {
+                return 0;
+            }
             if let Some(act) = STUDIO.with_borrow(|s| s.recording_action) {
                 handle_shortcut_key(h, act, vk);
                 return 0;
@@ -386,6 +407,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
             if ctrl && (vk == b'F' as u32 || vk == b'K' as u32) {
                 STUDIO.with_borrow_mut(|s| {
+                    s.armed_confirm = None;
                     s.active_input = ActiveInput::GlobalSearch;
                     s.focus.set_focus(Some(1), true);
                 });
@@ -435,7 +457,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
             match vk {
                 0x1B => {
-                    DestroyWindow(h);
+                    PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 0x09 => {
                     let shift = GetKeyState(VK_SHIFT as i32) < 0;
@@ -492,6 +514,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
         }
         WM_DESTROY => {
+            D2dCanvas::release_cached_target();
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
             KillTimer(h, LOGIN_TASK_TIMER);
@@ -508,14 +531,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 
 unsafe fn step_and_reveal(forward: bool) {
     STUDIO.with_borrow_mut(|s| {
-        if let Some(id) = s.focus.step_focus(forward) {
-            if let Some(node) = s.focus.nodes().iter().find(|n| n.id == id) {
-                if node.id >= 1000 {
-                    let rel_top = s.scroll.offset + (node.rect.top - 120);
-                    s.scroll.ensure_visible(rel_top, rel_top + node.rect.h(), 24);
-                }
-            }
-        }
+        s.armed_confirm = None;
+        s.focus.step_and_reveal(forward, &mut s.scroll);
     });
 }
 
@@ -540,18 +557,7 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
         InvalidateRect(h, null(), 0);
         return;
     }
-    let prev = shortcuts::snapshot()[act as usize];
-    let _ = shortcuts::set(act, next);
-    let table = shortcuts::snapshot();
-    let conflict = shortcuts::conflict_for(act, next, &table, false);
-    STUDIO.with_borrow_mut(|s| {
-        s.recording_action = None;
-        s.last_overwritten_shortcut = Some((act, prev));
-        if let Some(other) = conflict {
-            s.set_status(tf!("Конфликт с «{}»", "Conflicts with {}", zh: "警告：与「{}」冲突", other.label()), false);
-        } else {
-            s.set_status(tf!("Сохранено: {}", "Saved: {}", zh: "已保存快捷键：{}", next.display()), true);
-        }
-    });
+    let prev = shortcuts::cached_table()[act as usize];
+    STUDIO.with(|s| save::start(s, h, save::Request::Bind(act, next, prev), false));
     InvalidateRect(h, null(), 0);
 }

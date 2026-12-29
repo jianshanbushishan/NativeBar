@@ -6,6 +6,33 @@ use winrust_common::{ipc::StudioAnchor, style::ALL};
 use winrust_ui::{Tokens, headless::audit_scene};
 
 #[test]
+fn studio_batch_preserves_scrolled_pixels_and_hit_targets() {
+    for scale in [1.0, 1.5] {
+        let tok = Tokens::for_style(Style::Win11Dark, false, scale, 100);
+        let w = tok.metrics.px(960);
+        let h = tok.metrics.px(680);
+        let frame = |batched: bool, offset: i32| {
+            let mut state = StudioState { active_pillar: 6, dpi_scale: scale, ..Default::default() };
+            state.scroll.offset = offset;
+            winrust_ui::render_offscreen(&tok, w, h, Some(16), None, |ctx| {
+                if batched { render_studio(&mut state, ctx); } else { draw_contents(&mut state, ctx); }
+            })
+        };
+        for scroll in [0, 47] {
+            let old = frame(false, scroll);
+            let new = frame(true, scroll);
+            assert_eq!(old.focus.nodes(), new.focus.nodes());
+            // The live status footer includes changing memory usage. Compare the stable
+            // content above it, ignoring unused alpha and subpixel rounding.
+            let pixels = (w * (h - tok.metrics.px(44))) as usize;
+            let differs = old.bgra.chunks_exact(4).zip(new.bgra.chunks_exact(4)).take(pixels)
+                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 3)).count();
+            assert!(differs * 1000 < pixels, "{scale}x scroll={scroll}: {differs}/{pixels} changed");
+        }
+    }
+}
+
+#[test]
 fn studio_all_nine_tabs_and_subtabs_pass_wcag_and_non_overlap() {
     for st in ALL {
         for hc in [false, true] {

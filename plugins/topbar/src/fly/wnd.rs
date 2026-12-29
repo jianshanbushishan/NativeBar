@@ -158,6 +158,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             return 0;
         }
         READS_READY => deliver_reads(hw, k),
+        CAL_NOTES_READY if k == Kind::Cal => calendar_read_event(hw),
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => {
             crate::read_wifi();
             networks_changed();
@@ -282,13 +283,14 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_MOUSELEAVE if k == Kind::Start => start_bar::left(hw),
         WM_CAPTURECHANGED => {
+            cancel_start_press();
             end_group_rename_drag();
             cancel_pin_drag(false);
             start_bar::forget();
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
             InvalidateRect(hw, null(), 0);
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
             | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE => {
             if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) {
                 crate::here::pressed(hw);

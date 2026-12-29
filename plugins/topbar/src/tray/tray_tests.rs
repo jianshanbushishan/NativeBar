@@ -208,12 +208,14 @@ mod tray_cases {
             assert_eq!(TAPPS.with_borrow(|t| t[0].tip.clone()), "X");
             assert_eq!(tray_msg(&message(1, 1, 0)), (true, false), "a callback-only modify changes nothing drawn");
             let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
-            assert_eq!(tray_msg(&message(1, 2, icon)), (true, true), "a new icon must reach the bar at once");
+            assert_eq!(tray_update(&message(1, 2, icon)), (true, true, Some(0)), "a new icon must reach the bar at once");
+            assert_eq!(tray_update(&message(1, 2, 0)), (true, true, Some(0)), "the off frame also clears the same slot");
+            assert_eq!(tray_update(&message(1, 2, icon)), (true, true, Some(0)));
             assert!(!TAPPS.with_borrow(|t| t[0].icon).is_null());
             let mut hidden = message(1, 9, 0);
             hidden[288..292].copy_from_slice(&1u32.to_le_bytes()); // NIS_HIDDEN
             hidden[292..296].copy_from_slice(&1u32.to_le_bytes()); // NIF_STATE
-            assert_eq!(tray_msg(&hidden), (true, true), "showing or hiding an icon must reach the bar at once");
+            assert_eq!(tray_update(&hidden), (true, true, None), "hiding an icon changes layout");
             assert!(TAPPS.with_borrow(|t| t[0].hidden));
             assert_eq!(tray_msg(&message(2, 0, 0)), (true, true), "removing an icon must reach the bar at once");
             assert!(TAPPS.with_borrow(|t| t.is_empty()));

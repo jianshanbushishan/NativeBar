@@ -1,27 +1,57 @@
-﻿# Rebuilds the plugins (cargo only recompiles what changed), refreshes payload\ and runs `plugin-launcher update`: no launcher rebuild.
-#   scripts\update-plugin.ps1 topbar
-# Build + copy need no admin. The update step does: from a normal shell this script asks for it via a UAC prompt (the user clicks Yes),
-# then prints the last lines of %ProgramData%\plugin-launcher\install.log (the elevated window's own output is lost).
+# Rebuild the plugins and refresh payload. Explorer owns the UAC prompt so the
+# installer uses the desktop session even when this script runs inside MSIX.
 param([Parameter(Mandatory)][ValidateSet('topbar')][string]$name)
 $ErrorActionPreference = 'Stop'
+
+function Read-WinRustUpdateResult {
+    param([string]$LogPath, [long]$Offset, [string]$OperationId)
+    if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { return }
+    $stream = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        if ($stream.Length -ge $Offset) { $stream.Position = $Offset }
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+        try {
+            $appended = $reader.ReadToEnd()
+            $pattern = '(?m)^\[\d+\] WINRUST_UPDATE_RESULT id=' + [regex]::Escape($OperationId) + ' plugin=topbar code=(\d+)\r?\n'
+            if ($appended -cmatch $pattern) { return [int]$Matches[1] }
+        } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 $root = Split-Path $PSScriptRoot
-& "$PSScriptRoot\build-plugins.ps1" # rebuilds what changed (and what ships with the plugin), refreshes payload\
+& "$PSScriptRoot\build-plugins.ps1"
 $exe = "$root\target\release\plugin-launcher.exe"
-if (-not (Test-Path $exe)) { throw "build the launcher once first: cargo build --release in $root" }
-# Started through explorer.exe, never as our child: from a packaged app (the Claude desktop app is MSIX) every child process,
-# the elevated launcher included, writes HKCU into the package's private copy of the registry, which the real session
-# never sees (Run keys, ReplaceExplorer, folder verbs were silently lost that way). Explorer asks for admin (UAC) itself.
+# Older launchers cannot report an operation ID. Never start an unobservable
+# update or mistake its missing response for a declined UAC prompt.
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
+    -not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('WINRUST_UPDATE_RESULT')) {
+    Push-Location $root
+    try {
+        & cargo build --release --locked -p plugin-launcher
+        if ($LASTEXITCODE) { throw "Failed to build the update launcher in $root" }
+    } finally { Pop-Location }
+}
+
 $log = "$env:ProgramData\plugin-launcher\install.log"
-$before = if (Test-Path $log) { @(Get-Content $log -Encoding UTF8).Count } else { 0 }
-$lnk = "$root\target\update-$name.lnk"
-$s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath = $exe; $s.Arguments = "update $name"; $s.Save()
-Start-Process explorer.exe -ArgumentList "`"$lnk`""
-# explorer returns at once: wait for the launcher's verdict in the log (the user may take a while to answer UAC)
-$deadline = (Get-Date).AddMinutes(5)
-do {
-    Start-Sleep 2
-    $new = if (Test-Path $log) { @(Get-Content $log -Encoding UTF8 | Select-Object -Skip $before) } else { @() }
-} until (($new -match "^\[\d+\] ${name}: ") -or (Get-Date) -gt $deadline)
-Remove-Item $lnk -ErrorAction SilentlyContinue
-if (-not ($new -match "^\[\d+\] ${name}: ")) { Write-Warning "no result in $log after 5 minutes (UAC declined?)" }
-$new | Select-Object -Last 4
+$before = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0L }
+$id = [Guid]::NewGuid().ToString('N')
+$lnk = "$root\target\update-$name-$id.lnk"
+try {
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $shortcut.TargetPath = $exe
+    $shortcut.Arguments = "update $name --operation-id=$id"
+    $shortcut.Save()
+    Start-Process explorer.exe -ArgumentList ('"' + $lnk + '"') -WindowStyle Hidden
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 2
+        $code = Read-WinRustUpdateResult $log $before $id
+    } until ($null -ne $code -or $elapsed.Elapsed.TotalMinutes -ge 5)
+    if ($null -eq $code) {
+        throw "No result after 5 minutes for update $id. UAC may have been cancelled, or the update may still be running. Check $log"
+    }
+    if ($code -ne 0) { throw "Update $id failed with exit code $code. Check $log" }
+    Write-Host "Updated $name. Operation $id. Details in $log"
+} finally {
+    Remove-Item -LiteralPath $lnk -ErrorAction SilentlyContinue
+}

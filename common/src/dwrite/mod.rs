@@ -13,6 +13,21 @@ pub use engine::{PremultipliedGuard, premultiplied_scope};
 pub use glyphs::missing_glyphs;
 pub use render::{Run, begin_text_frame, draw_runs, finish_text_frame, flush_text_frame, draw_text, draw_text_batch, draw_text_clipped, measure_text};
 
+/// Create a layout for a software canvas that owns its own Direct2D draw pass.
+/// Share the same font fallback, optical sizes, alignment and trimming as draw_text.
+pub fn canvas_layout(
+    text: &str, face: &str, px: i32, weight: i32, flags: u32, width: i32, height: i32,
+) -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout> {
+    let spec = FontSpec { face: face.into(), px: px.max(8), weight, italic: false };
+    let key = FormatKey::new(spec, parse_flags(flags));
+    engine::with_engine(|slot| {
+        let eng = slot.as_mut()?;
+        let fmt = unsafe { eng.format(key) }?.clone();
+        let utf16: Vec<_> = text.encode_utf16().collect();
+        unsafe { eng.dw.CreateTextLayout(&utf16, &fmt, width as f32, height as f32) }.ok()
+    })
+}
+
 // Win32 DT_* bit values used for flag parsing (kept as constants so pure tests stay platform-neutral).
 const FLAG_CENTER: u32 = 0x0001;
 const FLAG_RIGHT: u32 = 0x0002;

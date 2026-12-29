@@ -168,13 +168,14 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             }
             WIN_DIRTY.set(false);
             hide_taskbar_if_shown();
-            refresh_windows();
+            events::apply_pending();
             keep_in_place(hwnd);
             repaint_if_changed(hwnd, false);
         }
         _ => {
             autodark_rt::tick(hwnd);
             poll_style_change(hwnd);
+            if fly::is_open(fly::Kind::Start) { fly::poll_start_preferences(); }
             outside_click::sweep();
             fly::sweep_ghost();
             let now_cal = display_now();
@@ -223,7 +224,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             }
             refresh_status();
             let (bat_pct, bat_ac) = BAT.get();
-            let poll_ok = widgets::enabled() && should_poll_widgets(
+            let poll_ok = widgets::visible() && should_poll_widgets(
                 opt(Opt::NoGameSilent) == 0,
                 || FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
                 opt(Opt::BatterySaver) != 0,

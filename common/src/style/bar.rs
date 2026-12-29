@@ -52,8 +52,12 @@ pub fn floating() -> bool {
     FLOATING.get(|| false)
 }
 
+pub fn try_set_floating(on: bool) -> io::Result<()> {
+    FLOATING.set(on)
+}
+
 pub fn set_floating(on: bool) {
-    let _ = FLOATING.set(on);
+    let _ = try_set_floating(on);
 }
 
 static ALIGN_LEFT: Flag = Flag::new("align-left.txt");
@@ -78,8 +82,12 @@ pub fn tray_all() -> bool {
     TRAY_ALL.get(|| !crate::win11() && crate::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", "EnableAutoTray") == Some(0))
 }
 
+pub fn try_set_tray_all(on: bool) -> io::Result<()> {
+    TRAY_ALL.set(on)
+}
+
 pub fn set_tray_all(on: bool) {
-    let _ = TRAY_ALL.set(on);
+    let _ = try_set_tray_all(on);
 }
 
 static START_LEFT: Flag = Flag::new("start-left.txt");
@@ -234,8 +242,12 @@ pub fn alttab_per_monitor() -> bool {
     ALTTAB_MON.get(|| false)
 }
 
+pub fn try_set_alttab_per_monitor(on: bool) -> io::Result<()> {
+    ALTTAB_MON.set(on)
+}
+
 pub fn set_alttab_per_monitor(on: bool) {
-    let _ = ALTTAB_MON.set(on);
+    let _ = try_set_alttab_per_monitor(on);
 }
 
 pub(super) fn invalidate_all() {

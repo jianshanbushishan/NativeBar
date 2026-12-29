@@ -5,7 +5,7 @@
 //! dying is given up after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar
 //! then stays. What each try did goes to `%LOCALAPPDATA%\reshell\log.txt`.
 use std::{io::{self, Write}, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
-use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
+use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
 
 const MAX_RESTARTS: u32 = 3;
 const STABLE_CHECKS: u32 = 12; // ~60 s of a running bar: it was a one-off crash, the tries start over
@@ -45,12 +45,32 @@ fn end_of(code: Option<u32>) -> End {
 struct BarProcess {
     pid: u32,
     handle: HANDLE,
+    waitable: bool,
 }
 
 impl BarProcess {
     fn open(pid: u32) -> Option<Self> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() { return Some(Self { pid, handle, waitable: true }); }
+        // A higher-integrity task may only grant query access. Keep the original fallback.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        (!handle.is_null()).then_some(Self { pid, handle })
+        (!handle.is_null()).then_some(Self { pid, handle, waitable: false })
+    }
+
+    fn wait_for_exit(&mut self) -> bool {
+        if self.waitable {
+            match unsafe { WaitForSingleObject(self.handle, 5000) } {
+                WAIT_TIMEOUT => return false,
+                WAIT_OBJECT_0 => {
+                    self.waitable = false; // a signalled handle stays signalled
+                    return true;
+                }
+                _ => self.waitable = false,
+            }
+        }
+        thread::sleep(Duration::from_secs(5));
+        false
     }
 
     fn exit_code(&self) -> Option<u32> {
@@ -109,8 +129,19 @@ impl Guard {
 pub fn run() {
     let mut g = Guard::default();
     let mut seen: Option<BarProcess> = None;
+    let mut confirmation = false;
     loop {
-        thread::sleep(Duration::from_secs(5));
+        // Only shorten the second check for a known
+        // exited process. Missing windows during startup keep their original grace.
+        let exited = if confirmation {
+            thread::sleep(Duration::from_millis(350));
+            false
+        } else if let Some(process) = &mut seen {
+            process.wait_for_exit()
+        } else {
+            thread::sleep(Duration::from_secs(5));
+            false
+        };
         let (bar, tray) = unsafe { (FindWindowW(wide("topbar").as_ptr(), std::ptr::null()), FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null())) };
         if !bar.is_null() {
             let mut pid = 0;
@@ -120,11 +151,13 @@ pub fn run() {
             }
         }
         let broke = broken(!bar.is_null(), !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
+        confirmation = exited && broke;
         let end = if broke { end_of(seen.as_ref().and_then(BarProcess::exit_code)) } else { End::Unknown };
         let act = g.step(!bar.is_null(), broke, matches!(end, End::Stopped(_)));
         if act != Act::Nothing {
             // a bar started now is a new process. If --restore fails after a Stop, the next looks have no exit code, so the bar
             // is handled like a crashed one and comes back: better than no taskbar at all
+            confirmation = false;
             seen = None;
             if let Ok(exe) = std::env::current_exe() {
                 log(&recover(&exe.with_file_name("topbar.exe"), end, act == Act::Recover));

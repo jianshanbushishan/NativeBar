@@ -230,6 +230,7 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
                     fill(dc, cell(k + 1), tray::hover::color(), sc(8));
                 }
                 let bounds = tray_icon_bounds(cr, &side, k, size);
+                paint::remember_tray(hwnd, i, bounds, hot == TAPP + k as i32, cr, bar_alpha());
                 icon_contrast::draw_tray(dc, bounds.left, bounds.top, app.icon, size);
                 tray_attention(dc, i, bounds.left, bounds.top, size);
             }

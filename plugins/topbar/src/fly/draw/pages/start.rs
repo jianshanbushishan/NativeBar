@@ -30,7 +30,6 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
-    // Before APPS is locked: paint_start_letters lays out the list and acquires APPS.
     if start_letters_active() {
         let saved = SaveDC(dc);
         IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
@@ -44,11 +43,10 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     let drag_on = active_drag.is_some();
     let sy = SCROLL_Y.get();
     let layout = start_layout(w);
-    let f = &layout.filtered;
     let pin_items = lock_pins().items.clone();
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
     warm_pin_names(&pin_items);
-    let apps = lock_apps();
+    let apps = layout.apps.as_slice();
     let chosen = CHOSEN.get();
     let saved = SaveDC(dc);
     IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
@@ -64,7 +62,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     }
 
     let now = std::time::Instant::now();
-    for (node_idx, node) in layout.nodes.iter().enumerate() {
+    for (node_idx, node) in layout.visible_nodes(sy) {
         match node {
             StartNode::SectionHeader { text: heading, top, bottom } => {
                 let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
@@ -111,7 +109,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
                 row_glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, icons.pin);
+                draw_pin_tile(dc, rc, item, apps, card, f_small, f_txt, icons.pin);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
                 // The layout is in unscaled list coordinates. Skip distant rows before
@@ -119,7 +117,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 let height = vp_bot - vp_top;
                 if *bottom <= sy || *top >= sy + height {
                     if *bottom > sy - height && *top < sy + height * 2
-                        && let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)).filter(|a| !a.is_group) {
+                        && let Some(app) = layout.app(*idx).filter(|a| !a.is_group) {
                         prefetch_missing(&app.path, icons.pin);
                     }
                     continue;
@@ -128,7 +126,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 if RectVisible(dc, &rc) == 0 {
                     continue; // scrolled away, or not part of this frame
                 }
-                let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)) else { continue };
+                let Some(app) = layout.app(*idx) else { continue };
                 let box_rc = if *tile { tile_inset(rc) } else { rc };
                 let pulse = JUST.with_borrow(|j| {
                     let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
@@ -187,11 +185,12 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     }
 
     if q.is_empty() {
-        paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, icons.pin, active_drag);
+        paint_open_group(dc, w, h, apps, card, f_small, f_txt, f_title, icons.pin, active_drag);
         if let Some(d) = active_drag {
-            draw_drag_ghost(dc, d, &pin_items, &apps, card, f_small, f_txt, icons.pin);
+            draw_drag_ghost(dc, d, &pin_items, apps, card, f_small, f_txt, icons.pin);
         }
     }
+    note_start_paint(layout);
 }
 
 #[cfg(test)]

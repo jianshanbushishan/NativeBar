@@ -16,6 +16,9 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
+        if !down0 && k.flags & LLKHF_INJECTED == 0 && matches!(k.vkCode as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) {
+            crate::lang::shift_released();
+        }
         if k.vkCode == VK_F1 as u32 {
             let modified = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&v| GetAsyncKeyState(v as i32) < 0);
             if suppress_help(w == WM_KEYDOWN as usize, modified, HELP_ENABLED.load(Relaxed), BLOCK_F1.load(Relaxed)) {

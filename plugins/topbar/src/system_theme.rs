@@ -61,6 +61,7 @@ pub(crate) fn broadcast_theme_change() {
 /// Updates `SystemUsesLightTheme` when `topbar`'s light/dark background changes, leaving
 /// `AppsUseLightTheme` untouched. Saves the pre-topbar value once so exit/`--restore` can revert it.
 pub(crate) fn sync() {
+    if winrust_common::ipc::sandbox_config_root().is_some() { return; }
     if i18n::style::high_contrast() {
         LAST_LIGHT.set(None);
         return;
@@ -91,6 +92,7 @@ pub(crate) fn sync() {
 
 /// Restores the user's pre-topbar `SystemUsesLightTheme` value on clean exit or `--restore`.
 pub(crate) fn restore() {
+    if winrust_common::ipc::sandbox_config_root().is_some() { return; }
     LAST_LIGHT.set(None);
     let path = backup_file();
     let Ok(text) = std::fs::read_to_string(&path) else {

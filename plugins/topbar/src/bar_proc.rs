@@ -89,10 +89,12 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_TIMER => bar_timer::on_timer(hwnd, wp),
+        second::READY => second::icons_ready(),
         EXPLORER_GONE => explorer_gone(hwnd),
         CLOSE_HOST => if wp == 0 { release_host(hwnd); } else { restore_host(); },
         ATTENTION_CHANGED => sync_attention(hwnd),
         DIM_CHANGED => dim::sync(hwnd),
+        LANG_READY if wp == 1 => refresh_lang(),
         LANG_READY => lang_ready(hwnd),
         START_CHANGED => {
             fs_update(hwnd);
@@ -175,7 +177,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
             place(hwnd);
         }
-        0x0219 if wp == 0x8004 || wp == 0x8003 => { SetTimer(hwnd, EJECT_TIMER, 2000, None); }
+        WM_DEVICECHANGE if matches!(wp, 7 | 0x8000 | 0x8003 | 0x8004) => {
+            buttons::note_device_change();
+            SetTimer(hwnd, EJECT_TIMER, 2000, None);
+        }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }

@@ -97,7 +97,12 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
     if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetPillar(_) | StudioAction::ResetAll) {
         studio.borrow_mut().armed_confirm = None;
     }
-    if bar_settings_locked() && is_mutating(&act) {
+    if is_mutating(&act) || matches!(act, StudioAction::PauseAndRestore) {
+        let mut state = studio.borrow_mut();
+        if state.pending_save.is_some() { return; }
+        state.modified = None;
+    }
+    if is_mutating(&act) && bar_settings_locked() {
         studio.borrow_mut().set_status(
             t!(
                 "Параметры панели заблокированы политикой Windows",
@@ -164,14 +169,9 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             studio.borrow_mut().set_status(t!("Настройка сброшена", "Reverted to default", zh: "已还原为默认值"), true);
         }
         StudioAction::UndoLast => {
-            let prev = studio.borrow_mut().undo_stack.pop();
+            let prev = studio.borrow().undo_stack.last().cloned();
             if let Some(snap) = prev {
-                let _ = snap.apply_shared();
-                apply_bar_opts(&snap.bar_opts);
-                apply_window_frame(h);
-                second::invalidate();
-                relook(true);
-                studio.borrow_mut().set_status(t!("Отменено", "Undid last change", zh: "已撤销上一步更改"), true);
+                save::start(studio, h, save::Request::Profile(Box::new(snap), false), true);
             }
         }
         StudioAction::FocusSearch => studio.borrow_mut().active_input = ActiveInput::GlobalSearch,
@@ -194,14 +194,8 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
         StudioAction::ApplyPreset(preset) => {
-            studio.borrow_mut().push_undo();
             let snap = ProfileSnapshot::for_preset(preset);
-            let _ = snap.apply_shared();
-            apply_bar_opts(&snap.bar_opts);
-            apply_window_frame(h);
-            second::invalidate();
-            relook(true);
-            studio.borrow_mut().set_status(tf!("Применён пресет: {}", "Applied preset: {}", zh: "已应用预设：{}", preset.title()), true);
+            save::start(studio, h, save::Request::Profile(Box::new(snap), true), false);
         }
         StudioAction::SaveCustomPreset => {
             let n = profile::list_custom_presets().len() + 1;
@@ -215,13 +209,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::ApplyCustomPreset(pid) => {
             if let Some(cp) = profile::list_custom_presets().into_iter().find(|p| p.id == pid) {
-                studio.borrow_mut().push_undo();
-                let _ = cp.snapshot.apply_shared();
-                apply_bar_opts(&cp.snapshot.bar_opts);
-                apply_window_frame(h);
-                second::invalidate();
-                relook(true);
-                studio.borrow_mut().set_status(tf!("Применён пресет: {}", "Applied preset: {}", zh: "已应用方案：{}", cp.name), true);
+                save::start(studio, h, save::Request::Profile(Box::new(cp.snapshot), false), false);
             }
         }
         StudioAction::DeleteCustomPreset(pid) => {
@@ -283,18 +271,9 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
         }
         StudioAction::ConfirmImportProfile => {
-            let pending = studio.borrow_mut().pending_import.take();
+            let pending = studio.borrow().pending_import.clone();
             if let Some((_, snap)) = pending {
-                studio.borrow_mut().push_undo();
-                let _ = snap.apply_shared();
-                apply_bar_opts(&snap.bar_opts);
-                apply_window_frame(h);
-                second::invalidate();
-                relook(true);
-                let mut s = studio.borrow_mut();
-                s.share_drawer_open = false;
-                s.share_error = None;
-                s.set_status(t!("Профиль применён", "Profile applied successfully", zh: "配置快照已应用"), true);
+                save::start(studio, h, save::Request::Profile(Box::new(snap), false), false);
             }
         }
         StudioAction::CancelImportProfile => {
@@ -453,6 +432,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::SetSide(side) => {
             st::set_side(side);
+            if crate::widgets::visible() { crate::widgets::poll(); }
             refresh_buttons();
             second::invalidate();
             relook(true);
@@ -579,35 +559,17 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             s.recording_action = if s.recording_action == Some(act) { None } else { Some(act) };
         }
         StudioAction::ResetShortcut(act) => {
-            let _ = shortcuts::set(act, act.default());
-            studio.borrow_mut().recording_action = None;
+            save::start(studio, h, save::Request::Resolve(act, act.default()), false);
         }
         StudioAction::ResetAllShortcuts => {
-            studio.borrow_mut().push_undo();
-            let _ = shortcuts::reset_all();
-            studio.borrow_mut().recording_action = None;
-            studio.borrow_mut().set_status(t!("Клавиши сброшены", "All shortcuts reset to defaults", zh: "全部快捷键已恢复默认"), true);
+            save::start(studio, h, save::Request::Reset, false);
         }
         StudioAction::ResolveShortcutConflict(target, other, swap) => {
-            let prev_opt = {
-                let mut s = studio.borrow_mut();
-                s.push_undo();
-                s.last_overwritten_shortcut.take()
-            };
-            let new_other = if swap {
-                prev_opt
-                    .filter(|(a, _)| *a == target)
-                    .map(|(_, sc)| sc)
-                    .unwrap_or_else(|| target.default())
-            } else {
-                shortcuts::NONE
-            };
-            let _ = shortcuts::set(other, new_other);
-            studio.borrow_mut().set_status(
-                if swap { t!("Клавиши поменяны местами", "Shortcuts swapped", zh: "已互换冲突快捷键") }
-                else { t!("Конфликт устранён", "Conflict resolved", zh: "已替换原快捷键绑定") },
-                true,
-            );
+            let previous = studio.borrow().last_overwritten_shortcut;
+            let key = if swap {
+                previous.filter(|(a, _)| *a == target).map(|(_, sc)| sc).unwrap_or_else(|| target.default())
+            } else { shortcuts::NONE };
+            save::start(studio, h, save::Request::Resolve(other, key), false);
         }
         StudioAction::ToggleBarMenuItem(item) => {
             let mut entries = crate::barmenu::order();
@@ -697,7 +659,10 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                     false
                 }
             };
-            if armed {
+            if armed && p >= 7 {
+                let job = if p == 7 { save::Request::Reset } else { save::Request::Factory };
+                save::start(studio, h, job, false);
+            } else if armed {
                 studio.borrow_mut().push_undo();
                 reset::reset_pillar(p);
                 apply_window_frame(h);
@@ -716,10 +681,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 }
             };
             if armed {
-                studio.borrow_mut().push_undo();
-                reset::reset_everything();
-                apply_window_frame(h);
-                studio.borrow_mut().set_status(t!("Все настройки сброшены", "All settings reset to defaults", zh: "全部设置已恢复出厂默认"), true);
+                save::start(studio, h, save::Request::Factory, false);
             }
         }
     }

@@ -239,12 +239,20 @@ pub(crate) unsafe fn lnk_path(lnk: &[u16]) -> String {
 
 /// A Start scan reuses a shell-link factory within each worker's apartment.
 pub(crate) unsafe fn read_link(lnk: &[u16], factory: Option<&windows::Win32::System::Com::IClassFactory>) -> String {
+    load_shell_link(lnk, factory).as_ref().map(|sl| link_path(sl)).unwrap_or_default()
+}
+
+pub(crate) unsafe fn load_shell_link(lnk: &[u16], factory: Option<&windows::Win32::System::Com::IClassFactory>) -> Option<IShellLinkW> {
+    let sl: IShellLinkW = match factory {
+        Some(f) => f.CreateInstance(None),
+        None => CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER),
+    }.ok()?;
+    sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+    Some(sl)
+}
+
+pub(super) unsafe fn link_path(sl: &IShellLinkW) -> String {
     (|| -> Option<String> {
-        let sl: IShellLinkW = match factory {
-            Some(f) => f.CreateInstance(None),
-            None => CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER),
-        }.ok()?;
-        sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
         let mut b = [0u16; 520];
         sl.GetPath(&mut b, null_mut(), 0).ok()?;
         let path = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);

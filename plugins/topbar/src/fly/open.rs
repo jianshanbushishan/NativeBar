@@ -101,12 +101,12 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 reset_notes();
                 cal_todo_input::reset_on_open();
                 crate::todo::load_once();
-                if cal_notifs_on() { crate::notif::opened(); }
             }
             Kind::Start => {
                 pinned_load();
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
+                crate::start_prefs::poll_disk();
                 let empty = lock_apps().is_empty();
                 let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
                 if catalog.is_none() && (empty || stale) {
@@ -185,7 +185,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             FH.set(hw);
             FLY.set(Some(k));
             FLY_HW.store(hw as isize, Release);
-            if k == Kind::Cal { refresh_calendar(); }
+            if k == Kind::Cal { begin_calendar(hw); }
             if k == Kind::Start {
                 start_changed();
             }

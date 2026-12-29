@@ -251,6 +251,16 @@ pub(super) unsafe fn invalidate() {
     if !h.is_null() { InvalidateRect(h, null(), 0); }
 }
 
+/// Direct edits and missed broadcasts share the bar's existing tick.
+pub(crate) unsafe fn poll_start_preferences() {
+    if crate::start_prefs::poll_disk() | start_language_changed() {
+        clear_tile_glide();
+        OVER.set(None);
+        clamp_start_scroll(size(Kind::Start).0);
+        invalidate();
+    }
+}
+
 /// Shared Start prefs changed: reload, clamp the open panel's scroll range, repaint in place.
 pub(super) unsafe fn start_preferences_changed() {
     crate::start_prefs::reload();

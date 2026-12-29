@@ -8,14 +8,18 @@ const STRIP_W: i32 = 14; // what takes the press, logical px
 
 thread_local!(static GRAB: Cell<Option<i32>> = const { Cell::new(None) }); // the thumb is held: px below its top
 
-/// The bar and the logical x of its strip's right end. Takes the app list's lock: never call it with that held.
+/// Use the same document as the rows when building hit targets.
 fn bar() -> Option<(Bar, i32)> {
+    let w = size(Kind::Start).0;
+    bar_for(w, start_layout(w).content_h)
+}
+
+fn bar_for(w: i32, content_h: i32) -> Option<(Bar, i32)> {
     if OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty()) {
         return None;
     }
-    let (w, _) = size(Kind::Start);
     let view = start_vp_bottom() - list_y();
-    let max = max_scroll_y(start_layout(w).content_h);
+    let max = max_scroll_y(content_h);
     let bar = Bar { top: sc(list_y() + 2), len: sc(view - 4), page: view, max, min_thumb: sc(32) };
     bar.thumb(0).map(|_| (bar, w))
 }
@@ -34,8 +38,8 @@ unsafe fn go(hw: HWND, to: i32) {
 }
 
 /// Where a press scrolls; None when everything fits.
-pub(super) fn strip() -> Option<RECT> {
-    bar().map(|(b, right)| RECT { left: sc(right - STRIP_W), top: b.top, right: sc(right), bottom: b.top + b.len })
+pub(super) fn strip(w: i32, content_h: i32) -> Option<RECT> {
+    bar_for(w, content_h).map(|(b, right)| RECT { left: sc(right - STRIP_W), top: b.top, right: sc(right), bottom: b.top + b.len })
 }
 
 /// The thumb: thin at rest, wider while it is pointed at or held.

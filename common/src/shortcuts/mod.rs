@@ -23,7 +23,7 @@ pub use catalog::{
 };
 pub use store::{
     allow_broadcast, cached, cached_table, current_mods, file, get, msg, reload, reset_all,
-    reset_tool, set, snapshot,
+    reset_tool, set, set_batch, snapshot,
 };
 
 /// RegisterHotKey modifier bits.

@@ -10,6 +10,7 @@ pub(crate) fn refresh_buttons() {
     }));
     progress::forget_closed();
     BTNS.set(build_buttons(wins));
+    second::prune_icons();
 }
 
 thread_local! {

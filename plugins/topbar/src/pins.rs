@@ -111,14 +111,7 @@ pub(super) unsafe fn unpin(i: usize) {
 
 /// Arguments of a shortcut ("" if none).
 pub(super) unsafe fn lnk_args(lnk: &[u16]) -> String {
-    (|| -> Option<String> {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
-        let mut b = [0u16; 2048];
-        sl.GetArguments(&mut b).ok()?;
-        Some(wstr_of(&b))
-    })()
-    .unwrap_or_default()
+    load_shell_link(lnk, None).as_ref().map(|sl| link_args(sl)).unwrap_or_default()
 }
 
 /// The pin of a shortcut just put in the pin folder, with the app id it carries, as `load_pin_files` reads it at the next start.

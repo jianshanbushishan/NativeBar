@@ -22,7 +22,8 @@ pub(super) unsafe fn hover_changed(hw: HWND, k: Kind, old: Option<Act>, new: Opt
         InvalidateRect(hw, null(), 0);
         return;
     }
-    for (rc, a) in rects(k) {
+    let (w, h) = size(k);
+    for &(rc, a) in start_hits(w, h).iter() {
         if Some(a) == old || Some(a) == new {
             InvalidateRect(hw, &rc, 0);
         }

@@ -15,7 +15,7 @@ pub(super) unsafe fn draw_start_letter_rail(dc: HDC, w: i32, layout: &StartLayou
     let max_y = max_scroll_y(layout.content_h);
     if let Some(active) = active_rail(&layout.rail, sy, max_y) {
         for (i, item) in layout.rail.iter().enumerate() {
-            let rc = r(item.left, item.top, item.right, item.bottom);
+            let rc = layout.rail_rect(item);
             if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) { continue; }
             let is_active = i == active;
             let is_hot = over == Some(Act::StartLetter(i));

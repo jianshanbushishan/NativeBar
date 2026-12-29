@@ -184,6 +184,34 @@ pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
     v
 }
 
+pub(super) const CAL_NOTES_READY: u32 = WM_APP + 6;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NoteLoad {
+    #[default]
+    Ready,
+    Loading, // slow read: show the calendar with room for the incoming rows
+    Reserved, // keep the loading height while the list is populated
+}
+
+impl NoteLoad {
+    fn initial(started: bool, collapsed: bool, count: usize) -> Self {
+        if started && !collapsed && count == 0 { Self::Loading } else { Self::Ready }
+    }
+
+    fn completed(self) -> Self {
+        if self == Self::Loading { Self::Reserved } else { self }
+    }
+
+    fn layout(self, total: usize) -> (Self, usize) {
+        match (self, total) {
+            // Release the reservation both on an empty read and after the last dismissal.
+            (Self::Reserved, 0) => (Self::Ready, 0),
+            (Self::Loading | Self::Reserved, _) => (self, crate::notif::ROWS),
+            _ => (self, total),
+        }
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub(super) struct CalendarPage {
     month: (i32, i32),
@@ -192,6 +220,7 @@ pub(super) struct CalendarPage {
     pub(super) metrics: Option<CalMetrics>,
     scale: i32,
     pub(super) notes: Option<Vec<crate::notif::Note>>,
+    note_load: NoteLoad,
     pub(super) first: usize,
     pub(super) total: usize,
     reading: Option<u32>,
@@ -207,6 +236,10 @@ pub(super) struct CalendarPage {
     todo_edit_rem: Option<(u64, u8, u8)>,
     pomo_gen: u64,
     pomo_remaining: u32,
+}
+
+impl CalendarPage {
+    pub(super) fn loading(&self) -> bool { self.note_load == NoteLoad::Loading }
 }
 
 thread_local! {
@@ -230,26 +263,30 @@ pub(super) fn active_cal_metrics() -> CalMetrics {
 }
 
 pub(super) fn reset_notes() {
-    PAGE.take(); // An empty card starts compact on the next opening.
+    PAGE.take();
     FIRST.set(0);
     WHEEL.set((0, 0));
     READING.set(None);
 }
 
-/// Resizing the layered flyout discards the calendar pixels. Keep the empty card at
-/// its previous height until the panel reopens or the rest of the layout changes.
-fn stable_card_metrics(cm: CalMetrics, prev: Option<CalMetrics>, room: i32) -> CalMetrics {
-    let Some(old) = prev else { return cm };
-    if !cm.show_notifs || cm.notif_collapsed || cm.notif_rows != 0 || old.notif_h <= cm.notif_h {
-        return cm;
-    }
-    // On small screens extra To-Do rows may only fit after shrinking the notification card.
-    let same_rows = old.todo_vis_rows == cm.todo_vis_rows
-        || (old.todo_vis_rows < cm.todo_vis_rows && old.total_h + TODO_ROW_H > room);
-    if same_rows && old.total_h <= room && old.cal_h == cm.cal_h && old.rem_bar_h == cm.rem_bar_h {
-        CalMetrics { notif_rows: 0, ..old }
-    } else {
-        cm
+/// The worker only signals its own window. The UI takes the latest merged snapshot,
+/// so a dismissal or a local reminder during the read cannot be overwritten here.
+pub(super) unsafe fn begin_calendar(hw: HWND) {
+    let target = hw as isize;
+    let started = cal_notifs_on() && crate::notif::opened(move || {
+        if active_hwnd() as isize == target {
+            unsafe { PostMessageW(target as HWND, CAL_NOTES_READY, 0, 0); }
+        }
+    });
+    refresh_calendar_with(|count| NoteLoad::initial(started, cal_todo_input::notif_collapsed(), count));
+    // The date and todos can paint immediately. Only the notification card is pending.
+}
+
+pub(super) unsafe fn calendar_read_event(hw: HWND) {
+    let load = calendar_page().note_load;
+    if refresh_calendar_with(|_| load.completed()) {
+        hover_calendar(hw);
+        InvalidateRect(hw, null(), 0);
     }
 }
 
@@ -307,15 +344,25 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
 }
 
 pub(super) fn refresh_calendar() -> bool {
+    refresh_calendar_with(|_| calendar_page().note_load)
+}
+
+fn refresh_calendar_with(load: impl FnOnce(usize) -> NoteLoad) -> bool {
+    let show_notifs = cal_notifs_on();
+    let raw_notes = if show_notifs { crate::notif::merged_snapshot() } else { None };
+    apply_calendar_snapshot(show_notifs, raw_notes, load)
+}
+
+fn apply_calendar_snapshot(show_notifs: bool, raw_notes: Option<Vec<crate::notif::Note>>, load: impl FnOnce(usize) -> NoteLoad) -> bool {
     let today = local_ymd();
     let picked = pick_day();
     let month = CAL.get();
-    let raw_notes = if cal_notifs_on() { crate::notif::merged_snapshot() } else { None };
     let open = READING.get().and_then(|id| raw_notes.as_ref()?.iter().find(|n| n.id == id));
     READING.set(open.map(|n| n.id));
     let prev = calendar_page();
     let total = raw_notes.as_ref().map_or(0, Vec::len);
-    let cm = stable_card_metrics(cal_metrics_with_count(total), prev.metrics, logical_room());
+    let (note_load, layout_count) = load(total).layout(total);
+    let cm = cal_metrics_with_count(show_notifs, layout_count);
     let mut first = 0;
     let notes = if !cm.show_notifs {
         None
@@ -338,6 +385,7 @@ pub(super) fn refresh_calendar() -> bool {
         metrics: Some(cm),
         scale: sc(96),
         notes,
+        note_load,
         first,
         total,
         reading: READING.get(),
@@ -393,6 +441,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opening_read_never_hides_the_calendar() {
+        assert_eq!(NoteLoad::initial(true, false, 2), NoteLoad::Ready);
+        assert_eq!(NoteLoad::initial(true, true, 0), NoteLoad::Ready);
+        assert_eq!(NoteLoad::initial(false, false, 0), NoteLoad::Ready);
+        let pending = NoteLoad::initial(true, false, 0);
+        assert_eq!(pending, NoteLoad::Loading);
+        assert_eq!(pending.completed().layout(0), (NoteLoad::Ready, 0));
+    }
+
+    #[test]
+    fn calendar_paints_before_read_completion_and_handles_duplicate_events() {
+        unsafe {
+            let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, wide("STATIC").as_ptr(),
+                null(), WS_POPUP, -32000, -32000, 100, 100, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hw.is_null());
+            FH.set(hw);
+            FLY.set(Some(Kind::Cal));
+            refresh_calendar_with(|_| NoteLoad::Loading);
+            proc(hw, WM_PAINT, 0, 0);
+            assert!(!draw::cached_canvas_dc().is_null());
+            proc(hw, CAL_NOTES_READY, 0, 0);
+            assert!(!calendar_page().loading());
+            proc(hw, CAL_NOTES_READY, 0, 0);
+            assert!(!calendar_page().loading());
+            draw::release_canvas();
+            FH.set(null_mut());
+            FLY.set(None);
+            reset_notes();
+            DestroyWindow(hw);
+        }
+    }
+
+    #[test]
+    fn slow_read_keeps_reserved_space_only_for_a_populated_list() {
+        let slow = NoteLoad::initial(true, false, 0);
+        assert_eq!(slow, NoteLoad::Loading);
+        let done = slow.completed();
+        assert_eq!(done, NoteLoad::Reserved);
+        for room in [653, 960] {
+            let metrics = |load: NoteLoad, count| cal_metrics_for(false, false, load.layout(count).1, false, false, false, 3, room);
+            let loading = metrics(slow, 0);
+            for count in [1, 2, 8] {
+                assert_eq!(metrics(done, count), loading);
+            }
+            assert!(loading.notif_rows > 0);
+            assert_eq!(done.layout(0), (NoteLoad::Ready, 0));
+            assert_eq!(metrics(done, 0).notif_h, 62);
+        }
+    }
+
+    #[test]
     fn calendar_distance_counts_civil_days_in_both_directions() {
         let leap = (2024, 2, 29);
         assert_eq!(day_distance(leap, leap), None);
@@ -403,27 +502,41 @@ mod tests {
     }
 
     #[test]
-    fn clearing_notifications_keeps_calendar_and_todos_still_until_reopened() {
-        for (room, count, reading) in [(960, 1, false), (960, 3, false), (960, 2, true), (653, 3, false)] {
-            let before = cal_metrics_for(false, false, count, reading, false, false, 3, room);
-            let compact = cal_metrics_for(false, false, 0, false, false, false, 3, room);
-            let cleared = stable_card_metrics(compact, Some(before), room);
-            assert_eq!(cleared, CalMetrics { notif_rows: 0, ..before });
-            assert_eq!(stable_card_metrics(compact, Some(cleared), room), cleared);
-            assert_eq!(stable_card_metrics(before, Some(cleared), room), before);
-
-            let changed = cal_metrics_for(false, false, 0, false, true, true, 1, room);
-            assert_eq!(stable_card_metrics(changed, Some(cleared), room), changed);
-            let collapsed = cal_metrics_for(false, true, 0, false, false, false, 3, room);
-            assert_eq!(stable_card_metrics(collapsed, Some(cleared), room), collapsed);
-
-            PAGE.set(std::rc::Rc::new(CalendarPage { metrics: Some(cleared), ..Default::default() }));
-            let old = FLY.replace(Some(Kind::Cal));
-            assert_eq!(size(Kind::Cal), (CAL_W, before.total_h));
-            reset_notes();
-            assert_eq!(stable_card_metrics(compact, calendar_page().metrics, room), compact);
-            FLY.set(old);
+    fn clearing_notifications_immediately_restores_compact_layout_and_hit_targets() {
+        let old = FLY.replace(Some(Kind::Cal));
+        let prev_scale = SCALE.replace(2.0);
+        let prev_room = BAR_ROOM.get();
+        for (room, count, reading, load) in [
+            (960, 1, false, NoteLoad::Ready),
+            (960, 3, false, NoteLoad::Ready),
+            (960, 2, true, NoteLoad::Ready),
+            (653, 3, false, NoteLoad::Reserved),
+        ] {
+            BAR_ROOM.set(sc(room));
+            let notes = (1..=count).map(|id| crate::notif::Note {
+                id, aumid: String::new(), app: String::new(), text: String::new(),
+            }).collect();
+            READING.set(reading.then_some(1));
+            apply_calendar_snapshot(true, Some(notes), |_| load);
+            let before = active_cal_metrics();
+            let clear = || apply_calendar_snapshot(true, Some(Vec::new()), |_| calendar_page().note_load);
+            assert!(clear());
+            let empty = active_cal_metrics();
+            assert_eq!(empty.notif_h, 62);
+            assert_eq!(empty.notif_rows, 0);
+            assert!(empty.cal_y < before.cal_y);
+            assert_eq!(size(Kind::Cal), (CAL_W, empty.total_h));
+            assert_eq!(calendar_page().note_load, NoteLoad::Ready);
+            assert_eq!(READING.get(), None);
+            assert_eq!(calendar_hit(sc(CAL_W - 36), sc(empty.cal_y + 75)).map(|h| h.1), Some(Act::CalNext));
+            assert!(calendar_hit(sc(CAL_W - 36), sc(empty.notif_y + 18)).is_none());
+            clear();
+            assert_eq!(active_cal_metrics(), empty);
         }
+        reset_notes();
+        BAR_ROOM.set(prev_room);
+        SCALE.set(prev_scale);
+        FLY.set(old);
     }
 
     #[test]

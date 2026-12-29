@@ -220,24 +220,40 @@ fn refresh_list(force: bool, expected_epoch: Option<u64>) -> bool {
     true
 }
 
+enum Job {
+    Tick,
+    Open(Box<dyn FnOnce() + Send>),
+    Dismiss(u64, Box<dyn FnOnce(&UserNotificationListener) + Send>),
+}
+
 /// Timer ticks share a cache. Opening the calendar and user actions force a read.
-fn run(f: Option<Box<dyn FnOnce(&UserNotificationListener) + Send>>, force: bool, expected_epoch: Option<u64>) {
-    let Some(guard) = (if force { Some(BUSY.enter()) } else { BUSY.try_enter() }) else { return };
+fn run(job: Job) -> bool {
+    let force = !matches!(job, Job::Tick);
+    let Some(guard) = (if force { Some(BUSY.enter()) } else { BUSY.try_enter() }) else { return false };
     crate::shared::spawn(move || {
         let _busy = guard;
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-        if let Some(f) = f && let Ok(l) = UserNotificationListener::Current() { f(&l); }
+        let (expected_epoch, on_opened) = match job {
+            Job::Tick => (None, None),
+            Job::Open(done) => (None, Some(done)),
+            Job::Dismiss(epoch, f) => {
+                if let Ok(l) = UserNotificationListener::Current() { f(&l); }
+                (Some(epoch), None)
+            }
+        };
         if refresh_list(force, expected_epoch) {
             remember_list();
         }
-    });
+        // Release the first frame even on access denial or a failed read.
+        if let Some(done) = on_opened { done(); }
+    })
 }
 
-pub fn refresh() { run(None, false, None); }
+pub fn refresh() { run(Job::Tick); }
 
-pub fn opened() {
+pub fn opened(done: impl FnOnce() + Send + 'static) -> bool {
     remember_list();
-    run(None, true, None);
+    run(Job::Open(Box::new(done)))
 }
 
 const MAX_SEEN: usize = 1024;
@@ -335,8 +351,10 @@ pub fn welcome() -> bool {
 /// or with "Do not disturb" on: the list has it all the same.
 // shortcut: asked every 4 s; Windows gives its own event only to packaged apps
 pub fn poll(pop: bool) {
-    if !poll_due() { return; } // skip spawning a COM worker thread when wpndatabase.db has not changed
+    // The opening read holds LAST_SNAP across WinRT. Skip a busy tick before
+    // poll_due takes that lock on the UI thread, so the calendar can still paint.
     let Some(guard) = BUSY.try_enter() else { return };
+    if !poll_due() { return; } // skip spawning a COM worker thread when wpndatabase.db has not changed
     crate::shared::spawn(move || {
         let _busy = guard;
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
@@ -387,7 +405,7 @@ pub fn dismiss(id: u32) {
         DISMISS_GUARD.lock().unwrap().record_dismissed(&[id], Instant::now())
     };
     record_seen(&mut SEEN.lock().unwrap(), &[id]);
-    run(Some(Box::new(move |l| _ = l.RemoveNotification(id))), true, Some(epoch));
+    run(Job::Dismiss(epoch, Box::new(move |l| _ = l.RemoveNotification(id))));
 }
 
 pub fn clear() {
@@ -405,12 +423,12 @@ pub fn clear() {
         (ids, epoch)
     };
     record_seen(&mut SEEN.lock().unwrap(), &ids);
-    run(Some(Box::new(move |l| {
+    run(Job::Dismiss(epoch, Box::new(move |l| {
         let _ = l.ClearNotifications(); // fails for an unpackaged app like this one: they came back on the next look (#315)
         for id in ids {
             let _ = l.RemoveNotification(id);
         }
-    })), true, Some(epoch));
+    })));
 }
 
 #[cfg(test)]

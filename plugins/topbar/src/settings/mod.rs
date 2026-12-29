@@ -34,15 +34,16 @@ mod pillar_interaction;
 mod pillar_layout;
 mod pillar_modules;
 mod pillar_system;
-mod preferences;
+pub(crate) mod preferences;
 mod reset;
+mod save;
 mod stage;
 mod wnd;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dialogs::{ask_color, pick_file};
-pub(crate) use wnd::{bar_settings, invalidate, is_open, open_studio_at};
+pub(crate) use wnd::{bar_settings, defer_trial_stop, invalidate, is_open, open_studio_at};
 
 pub(crate) fn style_name(s: Style) -> &'static str {
     s.title()
@@ -119,29 +120,7 @@ pub(super) fn flip(o: Opt) {
     crate::set_opt(o, u32::from(!on));
 }
 
-pub(super) fn opt_name(o: Opt) -> &'static str {
-    match o {
-        Opt::AppIconPx => "AppIconPx",
-        Opt::BatterySaver => "BatterySaver",
-        Opt::CompactStats => "CompactStats",
-        Opt::CpuWidget => "CpuWidget",
-        Opt::DimIdle => "DimIdle",
-        Opt::FitContent => "FitContent",
-        Opt::FlatBar => "FlatBar",
-        Opt::GpuWidget => "GpuWidget",
-        Opt::IndicatorStyle => "IndicatorStyle",
-        Opt::MemWidget => "MemWidget",
-        Opt::NetWidget => "NetWidget",
-        Opt::NeverCombine => "NeverCombine",
-        Opt::NoGameSilent => "NoGameSilent",
-        Opt::PomoPill => "PomoPill",
-        Opt::PrivacyMode => "PrivacyMode",
-        Opt::ShowLunar => "ShowLunar",
-        Opt::Spacing => "Spacing",
-        Opt::TodoPill => "TodoPill",
-        _ => "",
-    }
-}
+pub(super) use winrust_common::profile::bar_options::opt_name;
 
 pub(super) fn capture_bar_opts() -> Vec<(String, u32)> {
     let mut out = Vec::new();
@@ -157,16 +136,18 @@ pub(super) fn capture_bar_opts() -> Vec<(String, u32)> {
     out
 }
 
-pub(super) fn apply_bar_opts(pairs: &[(String, u32)]) {
-    for &(o, _) in &crate::OPTS {
-        if !opt_name(o).is_empty() {
-            crate::set_opt(o, 0);
-        }
-    }
-    for (k, v) in pairs {
-        if let Some(&(o, _)) = crate::OPTS.iter().find(|&&(opt, _)| opt_name(opt) == k) {
-            crate::set_opt(o, *v);
-        }
+fn profile_opts(pairs: &[(String, u32)]) -> impl Iterator<Item = (Opt, u32)> + '_ {
+    crate::OPTS.into_iter().filter_map(move |(o, _)| {
+        let name = opt_name(o);
+        if name.is_empty() { return None; }
+        let value = pairs.iter().rev().find(|(k, _)| k == name).map_or(0, |(_, v)| *v);
+        Some((o, value))
+    })
+}
+
+fn apply_bar_opts(pairs: &[(String, u32)]) {
+    for (o, v) in profile_opts(pairs) {
+        if crate::opt(o) != v { crate::options::set_opt_memory(o, v); }
     }
     crate::widgets::poll();
 }
@@ -333,6 +314,8 @@ pub(super) struct StudioState {
     pub(super) shortcut_search: String,
     pub(super) reset_target: usize,
     login_task: pillar_system::LoginTask,
+    pending_save: Option<save::Pending>,
+    modified: Option<std::rc::Rc<[modified::ModifiedEntry]>>,
     pub(super) undo_stack: Vec<ProfileSnapshot>,
     pub(super) pending_import: Option<(String, ProfileSnapshot)>,
     pub(super) share_error: Option<String>,
@@ -375,6 +358,8 @@ impl Default for StudioState {
             shortcut_search: String::new(),
             reset_target: 0,
             login_task: pillar_system::LoginTask::default(),
+            pending_save: None,
+            modified: None,
             undo_stack: Vec::new(),
             pending_import: None,
             share_error: None,
@@ -466,6 +451,21 @@ fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
 
 /// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene`.
 pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
+    let ok = ctx.cv.paint_batch(|cv| {
+        let mut pass = UiCtx {
+            cv, tok: ctx.tok, focus: ctx.focus, hover_id: ctx.hover_id, pressed_id: ctx.pressed_id,
+        };
+        draw_contents(state, &mut pass);
+    });
+    if !ok {
+        // A lost target invalidates the whole pass. Rebuild hits only once for the fallback frame.
+        ctx.focus.begin_frame();
+        ctx.cv.fill_rect(ctx.cv.bounds(), ctx.tok.bg_window);
+        draw_contents(state, ctx);
+    }
+}
+
+fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     state.actions.clear();
     state.slider_tracks.clear();
     state.anchor_tops.clear();
@@ -498,7 +498,8 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         state.active_input == ActiveInput::GlobalSearch,
     );
 
-    let mod_count = modified::collect_modified().len();
+    let changes = state.modified.get_or_insert_with(|| modified::collect_modified().into()).clone();
+    let mod_count = changes.len();
     if mod_count > 0 || state.show_modified_only {
         let mr = nav.next(m.px(28));
         state.bind(3, StudioAction::ToggleModifiedOnly);
@@ -621,7 +622,7 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     if !sub_labels.is_empty() {
         let (sub_r, after_r) = area.split_top(m.px(36), m.px(8));
         let cur_sub = state.sub_tabs[state.active_pillar].min(sub_labels.len() - 1);
-        let dirty_flags: Vec<bool> = (0..sub_labels.len()).map(|si| modified::subtab_has_modified(state.active_pillar, si)).collect();
+        let dirty_flags: Vec<bool> = (0..sub_labels.len()).map(|si| changes.iter().any(|e| e.tab == state.active_pillar && e.sub == si)).collect();
         for i in 0..sub_labels.len() {
             state.bind(40 + i as u32, StudioAction::SelectSubTab(i));
         }
@@ -651,7 +652,7 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             if !query.is_empty() {
                 draw_search_results(state, &mut sub_ctx, &mut col, &query);
             } else if state.show_modified_only {
-                modified::draw_modified_view(state, &mut sub_ctx, &mut col);
+                modified::draw_modified_view(state, &mut sub_ctx, &mut col, &changes);
             } else {
                 match pillar {
                     0 => pillar_appearance::draw(state, &mut sub_ctx, &mut col, sub),

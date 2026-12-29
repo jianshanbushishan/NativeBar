@@ -8,11 +8,16 @@ const WINDOWS_RECENT_MAX: usize = 6;
 
 thread_local! {
     // Explicit Start launches only. In-memory so switching off or restarting the bar clears this history.
+    static HISTORY_GEN: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_RECENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(in crate::fly) fn history_gen() -> u64 { HISTORY_GEN.get() }
+fn bump_history() { HISTORY_GEN.set(history_gen().wrapping_add(1)); }
+
 pub(in crate::fly) fn clear_windows_recent() {
     WINDOWS_RECENT.with_borrow_mut(Vec::clear);
+    bump_history();
 }
 
 fn note_windows_recent(path: &str) {
@@ -20,6 +25,7 @@ fn note_windows_recent(path: &str) {
         return;
     }
     WINDOWS_RECENT.with_borrow_mut(|recent| push_windows_recent(recent, path));
+    bump_history();
 }
 
 pub(super) fn push_windows_recent(recent: &mut Vec<String>, path: &str) {
@@ -53,7 +59,7 @@ pub(super) fn select_windows_recent(history: &[String], eligible: impl Fn(&str) 
 }
 
 /// Prepend Recent to the visible list while keeping All complete, so all row actions share the same indices.
-fn windows_recent(all: Vec<usize>) -> (Vec<usize>, Seg) {
+fn windows_recent(all: Vec<usize>, apps: &[AppEntry]) -> (Vec<usize>, Seg) {
     if crate::start_recent_layout() == crate::StartRecentLayout::Off || !QUERY.with_borrow(|q| q.is_empty()) {
         return (all, Seg { at: 0, n: 0, new: 0 });
     }
@@ -72,7 +78,6 @@ fn windows_recent(all: Vec<usize>) -> (Vec<usize>, Seg) {
     } else {
         Vec::new()
     };
-    let apps = lock_apps();
     let mut head = WINDOWS_RECENT.with_borrow(|history| select_windows_recent(history, |path| {
         apps.iter().position(|app| {
             !app.loose && app.path_is(path)
@@ -85,22 +90,21 @@ fn windows_recent(all: Vec<usize>) -> (Vec<usize>, Seg) {
     (head, seg)
 }
 
-pub(in crate::fly) fn filtered() -> Vec<usize> {
-    let (all, _) = filtered_all();
-    let (all, seg) = windows_recent(all);
+pub(in crate::fly) fn filtered(apps: &[AppEntry], generation: u64) -> Vec<usize> {
+    let (all, _) = filtered_all(apps, generation);
+    let (all, seg) = windows_recent(all, apps);
     SEG.set(seg);
     all
 }
 
 /// The list as WinRust shows it: what matches the typed text, or all apps grouped by Start folder.
-fn filtered_all() -> (Vec<usize>, Seg) {
-    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed), crate::start_prefs::generation());
+fn filtered_all(apps: &[AppEntry], generation: u64) -> (Vec<usize>, Seg) {
+    let key = (QUERY_GEN.get(), generation, PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed), crate::start_prefs::generation());
     if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, ..)| *k == key).map(|(_, v, seg)| (v.clone(), *seg))) {
         return cached;
     }
     let q = QUERY.with_borrow(|q| q.trim().to_lowercase());
     let seg = Seg { at: 0, n: 0, new: 0 };
-    let apps = lock_apps();
     let res: Vec<usize> = if q.is_empty() {
         let keys: Vec<(Option<&str>, Option<&str>)> = apps.iter().map(|a| (a.group.as_deref(), a.path_str.strip_prefix(GROUP))).collect();
         grouped(&keys, Vec::new(), &lock_open_group()).into_iter().filter(|&i| !apps[i].loose).collect()

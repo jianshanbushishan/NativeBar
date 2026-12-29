@@ -21,9 +21,10 @@ pub(super) unsafe fn slide(a: Act, x: i32, rect: RECT) -> bool {
     false
 }
 
-/// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
+/// Resolve the row against the last painted frame, then count and launch that application.
 pub(super) unsafe fn launch(i: usize) -> bool {
-    let Some(app) = filtered().get(i).and_then(|&ai| lock_apps().get(ai).cloned()) else { return false };
+    let Some(layout) = action_layout() else { return false };
+    let Some(app) = layout.app(i) else { return false };
     if let Some(g) = app.path_str.strip_prefix(GROUP) {
         let mut open = lock_open_group();
         *open = if *open == g { String::new() } else { g.to_string() };
@@ -33,7 +34,7 @@ pub(super) unsafe fn launch(i: usize) -> bool {
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays
     }
-    note_windows_recent_launch(&app);
+    note_windows_recent_launch(app);
     if app.is_store {
         bump_name(&app.name); // open() counts only .lnk files
     }
