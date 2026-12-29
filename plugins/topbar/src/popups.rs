@@ -51,9 +51,14 @@ pub(crate) unsafe fn say(bar: HWND, msg: String) {
 pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
         POMO => pomodoro::bar_tip(),
+        TODO_PILL => {
+            let now = display_now();
+            let items = todo::list_for((now.wYear as i32, now.wMonth as i32, now.wDay as i32), false);
+            let done = items.iter().filter(|t| t.done).count();
+            tf!("Задачи на сегодня: {done}/{}", "Today's tasks: {done}/{}", zh: "今日待办：{done}/{}", items.len())
+        }
         TRASH => t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(),
         TASKVIEW => t!("Представление задач", "Task View", ar: "عرض المهام", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기", zh: "任务视图", uk: "Подання завдань", pl: "Widok zadań").into(),
-        POW_R | POW_S | POW_H => crate::power_name(h).into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ar: "لوحة مفاتيح اللمس", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드", uk: "Сенсорна клавіатура", pl: "Klawiatura dotykowa").into(),
         0 => t!("Пуск", "Start", ar: "ابدأ", ja: "スタート", pt: "Iniciar", de: "Start", fr: "Démarrer", tr: "Başlat", ko: "시작", tw: "開始", zh: "开始", es: "Iniciar", uk: "Пуск", pl: "Start").into(),
         TAPP => t!("Скрытые значки", "Hidden icons", ar: "الأيقونات المخفية", ja: "隠れているアイコン", pt: "Ícones ocultos", de: "Ausgeblendete Symbole", fr: "Icônes cachées", tr: "Gizli simgeler", ko: "숨겨진 아이콘", tw: "隱藏的圖示", zh: "隐藏的图标", es: "Iconos ocultos", uk: "Приховані значки", pl: "Ukryte ikony").into(),

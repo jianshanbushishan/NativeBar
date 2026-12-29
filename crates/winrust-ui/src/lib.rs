@@ -10,6 +10,7 @@ pub mod focus;
 pub mod headless;
 pub mod layout;
 pub mod motion;
+pub mod studio_widgets;
 pub mod tokens;
 pub mod widgets;
 

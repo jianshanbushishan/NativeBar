@@ -14,6 +14,11 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+pub use crate::custom_presets::{
+    CustomPreset, delete_custom_preset, is_default_sensitive_tray_key, is_tray_key_sensitive,
+    list_custom_presets, reload_tray_privacy, save_custom_preset, toggle_tray_key_sensitive,
+};
+
 /// Curated commercial workspace presets selectable from Setup and WinRust Studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspacePreset {
@@ -120,8 +125,8 @@ impl WorkspacePreset {
             Self::DevTopbar => t!(
                 "Сверху (значки стола смещаются) · CPU/RAM/GPU/Сеть",
                 "Top edge (desktop icon avoidance) · CPU/RAM/GPU/Net",
-                zh: "顶部常驻（桌面图标自动避让）· CPU波形/内存/GPU/网速全开",
-                tw: "頂部常駐（桌面圖示自動避讓）· CPU波形/記憶體/GPU/網速全開",
+                zh: "顶部常驻·桌面图标避让·CPU波形/内存/GPU/网速",
+                tw: "頂部常駐·桌面圖示避讓·CPU波形/記憶體/GPU/網速",
                 ja: "上端配置 (デスクトップアイコン自動回避) · CPU/RAM/GPU/通信速度"
             ),
             Self::OledStealth => t!(

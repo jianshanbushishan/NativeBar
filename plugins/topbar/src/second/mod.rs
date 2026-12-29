@@ -56,12 +56,12 @@ pub(crate) fn set_enabled(on: bool) {
     }
 }
 
-/// The two switches that are files of their own, not in `OPTS`: the other monitors' bars and the power buttons. True when
-/// WinRust Settings changed one; explorer's taskbars come back where our bars go, as in the bar's own settings.
+/// Tracks the secondary-monitor switch (`topbar-primary-only.txt`), which lives outside `OPTS`. True when
+/// WinRust Settings changed it; explorer's taskbars come back where our bars go.
 pub(crate) fn follow_settings() -> bool {
     static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
     let on = enabled();
-    let now = u32::from(on) | u32::from(power_shown()) << 1;
+    let now = u32::from(on);
     let old = LAST.swap(now, Relaxed);
     if !on && old & 1 != 0 {
         set_enabled(false);

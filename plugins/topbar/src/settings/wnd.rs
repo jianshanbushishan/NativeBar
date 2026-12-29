@@ -10,7 +10,7 @@ use winrust_common::{
 use winrust_ui::D2dCanvas;
 
 const ANIM_TIMER: usize = 1;
-const SANDBOX_TIMER: usize = 2;
+const LIVE_TIMER: usize = 2;
 
 thread_local! {
     static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::default());
@@ -43,7 +43,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.pending_scroll_anchor = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.search_query.clear();
-            s.search_focused = false;
+            s.active_input = ActiveInput::None;
             s.recording_action = None;
             s.armed_confirm = None;
             s.locked = bar_settings_locked();
@@ -79,7 +79,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let dpi_scale = (dx.max(72) as f32 / 96.0).clamp(0.75, 4.0);
     let a = mi.rcWork;
     let ww = ((960.0 * dpi_scale).round() as i32).min(a.right - a.left);
-    let wh = ((680.0 * dpi_scale).round() as i32).min(a.bottom - a.top);
+    let wh = ((720.0 * dpi_scale).round() as i32).min(a.bottom - a.top);
 
     let h = CreateWindowExW(
         0,
@@ -117,11 +117,23 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
 
     actions::apply_window_frame(h);
     winrust_common::icons::apply(h, 1);
-    if ipc::sandbox_remaining_secs().is_some() {
-        SetTimer(h, SANDBOX_TIMER, 1000, None);
-    }
+    sync_live_timer(h);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
+}
+
+unsafe fn needs_live_timer() -> bool {
+    ipc::sandbox_remaining_secs().is_some()
+        || crate::pomodoro::snapshot().running
+        || clock_format::seconds()
+}
+
+unsafe fn sync_live_timer(h: HWND) {
+    if needs_live_timer() {
+        SetTimer(h, LIVE_TIMER, 1000, None);
+    } else {
+        KillTimer(h, LIVE_TIMER);
+    }
 }
 
 unsafe fn paint_studio(h: HWND) {
@@ -170,6 +182,7 @@ unsafe fn paint_studio(h: HWND) {
         } else {
             KillTimer(h, ANIM_TIMER);
         }
+        sync_live_timer(h);
     } else {
         if !bmp.is_null() { DeleteObject(bmp as HGDIOBJ); }
         if !mem.is_null() { DeleteDC(mem); }
@@ -211,9 +224,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     KillTimer(h, ANIM_TIMER);
                 }
                 InvalidateRect(h, null(), 0);
-            } else if wp == SANDBOX_TIMER {
-                if ipc::sandbox_remaining_secs().is_none() {
-                    KillTimer(h, SANDBOX_TIMER);
+            } else if wp == LIVE_TIMER {
+                if !needs_live_timer() {
+                    KillTimer(h, LIVE_TIMER);
                 }
                 InvalidateRect(h, null(), 0);
             }
@@ -281,12 +294,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
                 if let Some(id) = s.focus.hit_test(x, y).map(|n| n.id) {
                     s.pressed_id = Some(id);
-                    if id != 1 {
-                        s.search_focused = false;
+                    if !matches!(id, 1 | 3206 | 4096) {
+                        s.active_input = ActiveInput::None;
                     }
                     return Press::Node(id);
                 }
-                s.search_focused = false;
+                s.active_input = ActiveInput::None;
                 s.recording_action = None;
                 s.armed_confirm = None;
                 Press::None
@@ -343,38 +356,49 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
             if ctrl && (vk == b'F' as u32 || vk == b'K' as u32) {
                 STUDIO.with_borrow_mut(|s| {
-                    s.search_focused = true;
+                    s.active_input = ActiveInput::GlobalSearch;
                     s.focus.set_focus(Some(1), true);
                 });
                 InvalidateRect(h, null(), 0);
                 return 0;
             }
-            if ctrl && vk == b'Z' as u32 && !STUDIO.with_borrow(|s| s.search_focused) {
+            if ctrl && vk == b'Z' as u32 && STUDIO.with_borrow(|s| s.active_input == ActiveInput::None) {
                 STUDIO.with(|studio| actions::dispatch_action(studio, h, 32, StudioAction::UndoLast));
                 InvalidateRect(h, null(), 0);
                 return 0;
             }
-            let search_on = STUDIO.with_borrow(|s| s.search_focused);
-            if search_on {
+            let input_mode = STUDIO.with_borrow(|s| s.active_input);
+            if input_mode != ActiveInput::None {
                 match vk {
                     0x1B => {
                         STUDIO.with_borrow_mut(|s| {
-                            if s.search_query.is_empty() {
-                                s.search_focused = false;
+                            let buf = match s.active_input {
+                                ActiveInput::GlobalSearch => &mut s.search_query,
+                                ActiveInput::TraySearch => &mut s.tray_search,
+                                ActiveInput::ShortcutSearch => &mut s.shortcut_search,
+                                ActiveInput::None => unreachable!(),
+                            };
+                            if buf.is_empty() {
+                                s.active_input = ActiveInput::None;
                             } else {
-                                s.search_query.clear();
+                                buf.clear();
                             }
                         });
                         InvalidateRect(h, null(), 0);
                         return 0;
                     }
                     0x08 => {
-                        STUDIO.with_borrow_mut(|s| { s.search_query.pop(); });
+                        STUDIO.with_borrow_mut(|s| match s.active_input {
+                            ActiveInput::GlobalSearch => { s.search_query.pop(); }
+                            ActiveInput::TraySearch => { s.tray_search.pop(); }
+                            ActiveInput::ShortcutSearch => { s.shortcut_search.pop(); }
+                            ActiveInput::None => {}
+                        });
                         InvalidateRect(h, null(), 0);
                         return 0;
                     }
                     0x0D | 0x09 => {
-                        STUDIO.with_borrow_mut(|s| s.search_focused = false);
+                        STUDIO.with_borrow_mut(|s| s.active_input = ActiveInput::None);
                     }
                     _ => return 0,
                 }
@@ -412,14 +436,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_CHAR => {
             let ch = char::from_u32(wp as u32);
             let typing = STUDIO.with_borrow_mut(|s| {
-                if !s.search_focused || s.recording_action.is_some() {
+                if s.active_input == ActiveInput::None || s.recording_action.is_some() {
                     return false;
                 }
                 if let Some(c) = ch {
-                    if !c.is_control() && s.search_query.len() < 80 {
-                        s.search_query.push(c);
-                        s.scroll.offset = 0;
-                        return true;
+                    if !c.is_control() {
+                        let buf = match s.active_input {
+                            ActiveInput::GlobalSearch => &mut s.search_query,
+                            ActiveInput::TraySearch => &mut s.tray_search,
+                            ActiveInput::ShortcutSearch => &mut s.shortcut_search,
+                            ActiveInput::None => unreachable!(),
+                        };
+                        if buf.len() < 80 {
+                            buf.push(c);
+                            s.scroll.offset = 0;
+                            return true;
+                        }
                     }
                 }
                 false
@@ -431,7 +463,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_DESTROY => {
             KillTimer(h, ANIM_TIMER);
-            KillTimer(h, SANDBOX_TIMER);
+            KillTimer(h, LIVE_TIMER);
             STUDIO.with_borrow_mut(|s| {
                 s.hwnd = null_mut();
                 s.recording_action = None;

@@ -8,7 +8,13 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         clear_toggle();
     }
     match h {
-        POMO if left => fly::toggle_click(fly::Kind::Cal),
+        POMO if left => if opt(Opt::PomoPill) != 0 && !crate::pomodoro::snapshot().active() {
+            crate::pomodoro::toggle_run();
+            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        } else {
+            fly::toggle_click(fly::Kind::Cal);
+        },
+        TODO_PILL if left => fly::toggle_click(fly::Kind::Cal),
         TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         TASKVIEW if left => toggle_task_grid(),

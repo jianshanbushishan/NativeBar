@@ -42,6 +42,7 @@ pub(crate) struct Layout {
     pub(crate) lead: i32, // how many slots the row gives to Task View / Recycle Bin
     pub(crate) wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
     pub(crate) pomo: (i32, i32), // live Pomodoro countdown pill between system/power and clock
+    pub(crate) todo: (i32, i32), // live To-Do progress pill left of Pomodoro/clock
     pub(crate) clock: (i32, i32),
     pub(crate) showdesk_x: i32, // the corner stays at the edge even when a player sits after the clock
     pub(crate) btn_x: Vec<i32>,
@@ -199,9 +200,10 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
         TRASH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         POMO => (l.pomo.0 + l.pomo.1) / 2,
+        TODO_PILL => (l.todo.0 + l.todo.1) / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.showdesk_x + sc(3),
-        POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
+        KEYB => l.power.0 + sc(16),
         CPU_METER => l.wid.0 + widgets::meter_width() / 2,
         LANG => l.sys.0 + sc(lang_slot()) / 2,
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) / 2,

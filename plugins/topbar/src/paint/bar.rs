@@ -201,7 +201,22 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
-    // live Pomodoro mini-pill (visible only when running or paused mid-session)
+    // compact To-Do progress mini-pill (visible when enabled in Studio)
+    if l.todo.1 > l.todo.0 {
+        let now = display_now();
+        let items = todo::list_for((now.wYear as i32, now.wMonth as i32, now.wDay as i32), false);
+        let done = items.iter().filter(|t| t.done).count();
+        let accent = pal().accent;
+        let tr = RECT { left: l.todo.0, top: top + sc(4), right: l.todo.1, bottom: bot - sc(4) };
+        let tint = mix(pal().bg, accent, if hot == TODO_PILL { 0.24 } else { 0.12 });
+        let edge = mix(tint, accent, 0.45);
+        fill(dc, tr, edge, sc(8));
+        fill(dc, RECT { left: tr.left + 1, top: tr.top + 1, right: tr.right - 1, bottom: tr.bottom - 1 }, tint, sc(7));
+        SelectObject(dc, f_bold);
+        text(dc, &format!("✓ {done}/{}", items.len()), tr, pal().text, DT_CENTER);
+    }
+
+    // live Pomodoro mini-pill (visible when running, paused mid-session, or pinned)
     if l.pomo.1 > l.pomo.0 {
         let snap = pomodoro::snapshot();
         let accent = if snap.mode == pomodoro::PomoMode::Break { GOOD } else { rgb(255, 107, 87) };

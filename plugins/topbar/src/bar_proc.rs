@@ -15,10 +15,6 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         quiet::reload();
         return 0;
     }
-    if msg != 0 && msg == i18n::style::bar_settings_msg() {
-        settings::open_studio_at(winrust_common::ipc::StudioAnchor::from_wparam(wp));
-        return 0;
-    }
     if msg == WM_SETTINGCHANGE {
         clear_clock_date();
         clear_clock_prefs();

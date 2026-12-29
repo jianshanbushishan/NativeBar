@@ -12,8 +12,13 @@ use crate::layout::{FlexRow, RectI, ScrollViewport, grid_cells};
 use crate::tokens::Tokens;
 
 pub use crate::compact::{
-    draw_chip_button, draw_edge_picker, draw_hotkey_recorder_row_ex, draw_preset_card_ex,
-    draw_sidebar_tab_badge, draw_studio_live_stage, draw_subtab_bar, draw_switch_tile, row_cells,
+    LiveStageConfig, draw_chip_button, draw_edge_picker, draw_hotkey_recorder_row_ex,
+    draw_preset_card_ex, draw_sidebar_tab_badge, draw_studio_live_stage, draw_subtab_bar,
+    draw_switch_tile, row_cells,
+};
+pub use crate::studio_widgets::{
+    draw_color_swatch_card, draw_diff_row, draw_monitor_card, draw_progress_bar,
+    draw_timeline_bar, draw_tray_row_ex, monogram_color,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,50 +75,6 @@ impl<'a> UiCtx<'a> {
 
     pub fn is_pressed(&self, id: u32) -> bool {
         self.pressed_id == Some(id)
-    }
-}
-
-pub fn draw_sidebar_tab(
-    ctx: &mut UiCtx<'_>,
-    id: u32,
-    r: RectI,
-    glyph: char,
-    label: &str,
-    active: bool,
-) {
-    let focused = ctx.register(id, UiRole::Tab, label, r, true, Some(active));
-    let hovered = ctx.is_hovered(id);
-    let m = ctx.tok.metrics;
-
-    let fill = if active {
-        Some(ctx.tok.bg_card_active)
-    } else if hovered {
-        Some(ctx.tok.bg_card_hover)
-    } else {
-        None
-    };
-    let border = if active {
-        Some((mix(ctx.tok.border_subtle, ctx.tok.accent, 0.45), 1.0))
-    } else {
-        None
-    };
-    if fill.is_some() || border.is_some() {
-        ctx.cv.round_box(r, m.radius_ctrl, fill, border);
-    }
-    if active {
-        let pill_h = (r.h() / 2).max(m.px(14));
-        let pill_top = r.top + (r.h() - pill_h) / 2;
-        let pill = RectI::new(r.left + m.px(3), pill_top, r.left + m.px(6), pill_top + pill_h);
-        ctx.cv.round_box(pill, m.radius_pill, Some(ctx.tok.accent), None);
-    }
-    let icon_w = m.px(34);
-    let (icon_r, text_r) = r.inset(m.px(8), 0).split_left(icon_w, m.px(4));
-    let fg = if active { ctx.tok.ink_primary } else { ctx.tok.ink_secondary };
-    ctx.cv.glyph(glyph, icon_r, m.font_section, if active { ctx.tok.accent } else { fg });
-    ctx.cv.text(label, text_r, m.font_body, if active { 600 } else { 450 }, fg, TextAlign::Left, false);
-
-    if focused {
-        ctx.cv.focus_ring(r, m.radius_ctrl, ctx.tok.focus_ring, m.focus_ring_w);
     }
 }
 
@@ -581,63 +542,6 @@ pub fn draw_tray_rule_row(
     slot_labels: [&str; 3],
 ) {
     draw_segmented_row(ctx, base_id, r, app_title, exe_name, &slot_labels, selected_slot.min(2));
-}
-
-/// Inline Visual Keyboard Shortcut Recorder Row (zero external editor popups).
-pub fn draw_hotkey_recorder_row(
-    ctx: &mut UiCtx<'_>,
-    record_id: u32,
-    clear_id: u32,
-    r: RectI,
-    action_title: &str,
-    binding_label: &str,
-    recording: bool,
-    conflict: Option<&str>,
-    clear_label: &str,
-) {
-    let m = ctx.tok.metrics;
-    let inner = r.inset(m.px(12), m.px(4));
-    let right_w = m.px(230).min(inner.w() * 56 / 100);
-    let (label_r, right_r) = inner.split_right(right_w, m.px(10));
-    let subtitle = conflict.unwrap_or("");
-    if conflict.is_some() {
-        let mid = label_r.top + (label_r.h() * 54) / 100;
-        ctx.cv.text(action_title, RectI::new(label_r.left, label_r.top, label_r.right, mid), m.font_body, 550, ctx.tok.ink_primary, TextAlign::Left, false);
-        ctx.cv.text(subtitle, RectI::new(label_r.left, mid, label_r.right, label_r.bottom), m.font_caption, 600, ctx.tok.warn, TextAlign::Left, false);
-    } else {
-        draw_row_labels(ctx, label_r, action_title, "");
-    }
-
-    let ch = m.ctrl_h.min(r.h() - m.px(6));
-    let cy = r.top + (r.h() - ch) / 2;
-    let mut row = FlexRow::new(RectI::from_xywh(right_r.left, cy, right_r.w(), ch), m.px(6));
-    let clr_r = row.take_right(m.px(56));
-    let rec_r = row.remaining();
-
-    let focused = ctx.register(record_id, UiRole::HotkeyRecorder, action_title, rec_r, true, Some(recording));
-    let rec_bg = if recording { ctx.tok.accent_soft } else { ctx.tok.bg_input };
-    let rec_border = if recording {
-        (ctx.tok.accent, 1.8 * m.scale)
-    } else if conflict.is_some() {
-        (ctx.tok.warn, 1.4 * m.scale)
-    } else {
-        (ctx.tok.border_strong, 1.0 * m.scale)
-    };
-    ctx.cv.round_box(rec_r, m.radius_ctrl, Some(rec_bg), Some(rec_border));
-    ctx.cv.text(
-        binding_label,
-        rec_r.inset(m.px(8), 0),
-        m.font_caption,
-        650,
-        if recording { ctx.tok.accent } else { ctx.tok.ink_primary },
-        TextAlign::Center,
-        false,
-    );
-    if focused {
-        ctx.cv.focus_ring(rec_r, m.radius_ctrl, ctx.tok.focus_ring, m.focus_ring_w);
-    }
-
-    draw_button(ctx, clear_id, clr_r, clear_label, ButtonKind::Subtle, true);
 }
 
 pub fn draw_scrollbar(cv: &mut D2dCanvas, tok: &Tokens, track: RectI, sv: ScrollViewport) {

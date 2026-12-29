@@ -71,7 +71,7 @@ pub(crate) const TF_KEY: i32 = -42;
 
 #[test]
 fn the_chevrons_turn_has_a_fade_of_its_own() {
-    let ids = [POMO, SYS_GRP, GEAR, SHOWDESK, TASKVIEW, POW_R, POW_S, KEYB, CPU_METER, POW_H, TRASH, CLOCK, LANG, WIFI_I, VOL_I, BAT_I];
+    let ids = [POMO, TODO_PILL, SYS_GRP, GEAR, SHOWDESK, TASKVIEW, KEYB, CPU_METER, TRASH, CLOCK, LANG, WIFI_I, VOL_I, BAT_I];
     assert!(!ids.contains(&TF_KEY));
 }
 

@@ -9,12 +9,10 @@ mod dialog;
 mod close;
 mod paint;
 
-pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, power_confirm, power_question, power_verb, power_cancel, ask_power, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
+pub(crate) use actions::{power_keys, hibernate_glyph, power_confirm, power_question, power_verb, power_cancel, ask_power, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
 pub(crate) use close::{close_bar, close_bar_confirmed};
 pub(crate) use dialog::confirm;
 pub(crate) use paint::{paint_power, symbol_font, lead_keys, paint_lead};
-#[cfg(test)]
-use actions::{pill_keys};
 #[cfg(test)]
 use close::{CloseEnv, CloseOutcome, SavedProc, close_bar_with};
 
@@ -86,7 +84,7 @@ mod tests {
             assert_eq!(auto, reset);
             assert!(fixed.into_iter().zip(auto).all(|(new, old)| new > old));
             assert_eq!(tray, [22, 22]);
-            assert!(!power_shown() && power_keys().iter().all(|&k| k == KEYB));
+            assert!(power_keys().iter().all(|&k| k == KEYB));
 
             // Network, volume and battery stand next to the tray icons and have their size, whatever "Icons" says.
             assert_eq!(status_sc(16), 22);
@@ -224,40 +222,12 @@ mod tests {
     }
 
     #[test]
-    fn pill_keys_follow_keyboard_shown_and_hibernate() {
-        assert_eq!(pill_keys(true, true, true, 0), [KEYB, POW_R, POW_H, POW_S]);
-        assert_eq!(pill_keys(true, true, false, 0), [KEYB, POW_R, POW_S]);
-        assert_eq!(pill_keys(true, false, true, 0), [KEYB]);
-        assert_eq!(pill_keys(true, false, false, 0), [KEYB]);
-        assert_eq!(pill_keys(false, true, true, 0), [POW_R, POW_H, POW_S]);
-        assert_eq!(pill_keys(false, true, false, 0), [POW_R, POW_S]);
-        assert!(pill_keys(false, false, true, 0).is_empty());
-        assert!(pill_keys(false, false, false, 0).is_empty());
-    }
-
-    #[test]
-    fn pill_keys_follow_power_order() {
-        let all = [
-            [POW_R, POW_H, POW_S],
-            [POW_R, POW_S, POW_H],
-            [POW_H, POW_R, POW_S],
-            [POW_H, POW_S, POW_R],
-            [POW_S, POW_H, POW_R],
-            [POW_S, POW_R, POW_H],
-        ];
-        for (i, want) in all.iter().enumerate() {
-            let order = i as u32;
-            assert_eq!(pill_keys(false, true, true, order), *want);
-            assert_eq!(pill_keys(true, true, true, order), [KEYB, want[0], want[1], want[2]]);
-            // with hibernation off the two left keep the preset's relative order
-            let two = if i < 3 { [POW_R, POW_S] } else { [POW_S, POW_R] };
-            assert_eq!(pill_keys(false, true, false, order), two);
-            assert_eq!(pill_keys(true, true, false, order), [KEYB, two[0], two[1]]);
-            assert_eq!(pill_keys(false, false, true, order), [] as [i32; 0]);
-        }
-        assert_eq!(pill_keys(false, true, true, 99), [POW_R, POW_H, POW_S]);
-        assert_eq!(pill_keys(true, true, false, 99), [KEYB, POW_R, POW_S]);
-        assert_eq!(pill_keys(true, true, true, u32::MAX), [KEYB, POW_R, POW_H, POW_S]);
+    fn power_keys_only_exposes_touch_keyboard() {
+        let prev = opt_vals()[Opt::Keyboard as usize].swap(0, Relaxed);
+        assert!(power_keys().is_empty());
+        opt_vals()[Opt::Keyboard as usize].store(1, Relaxed);
+        assert_eq!(power_keys(), [KEYB]);
+        opt_vals()[Opt::Keyboard as usize].store(prev, Relaxed);
     }
 
     #[test]

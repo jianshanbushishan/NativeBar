@@ -20,21 +20,8 @@ fn parse(line: &str) -> Option<(String, String)> {
     (!exe.trim().is_empty()).then(|| (exe.trim().to_string(), args.trim().to_string()))
 }
 
-/// The command line for the picked `exe`. Open-Shell's StartMenu.exe only shows its menu when it is told to.
-fn line_for(exe: &str) -> String {
-    let open_shell = exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("StartMenu.exe"));
-    format!("\"{exe}\"{}", if open_shell { " -toggle" } else { "" })
-}
-
 pub(crate) fn chosen() -> Option<(String, String)> {
     CHOSEN.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|s| parse(&s))).clone()
-}
-
-#[allow(dead_code)]
-pub(crate) fn choose(exe: &str) {
-    let line = line_for(exe);
-    let _ = std::fs::write(file(), &line);
-    *CHOSEN.lock().unwrap() = Some(parse(&line));
 }
 
 /// The file is gone (`set_opt`): Start is ours again.
@@ -72,12 +59,5 @@ mod tests {
         for none in ["", "  \r\n", "\"\"", "\"C:\\a.exe"] {
             assert_eq!(parse(none), None, "{none:?}");
         }
-    }
-
-    #[test]
-    fn a_picked_program_is_read_back_and_open_shell_gets_its_toggle() {
-        assert_eq!(parse(&line_for(r"C:\My Tools\menu.exe")), Some((r"C:\My Tools\menu.exe".into(), String::new())));
-        assert_eq!(parse(&line_for(r"C:\Program Files\Open-Shell\startmenu.EXE")).unwrap().1, "-toggle");
-        assert_eq!(parse(&line_for(r"C:\MyStartMenu.exe")).unwrap().1, "");
     }
 }

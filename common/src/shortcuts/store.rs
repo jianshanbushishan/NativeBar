@@ -1,7 +1,7 @@
-//! Shortcut file storage, 1-second cached reads, cross-process broadcast, and editor helpers.
+//! Shortcut file storage, 1-second cached reads, and cross-process broadcast.
 use super::{
     ALL, Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut, Table, Tool, defaults,
-    format_table, parse_table, template_text,
+    format_table, parse_table,
 };
 use std::{
     path::PathBuf,
@@ -181,21 +181,5 @@ pub fn current_mods() -> u32 {
         | (if down(VK_CONTROL) { MOD_CONTROL } else { 0 })
         | (if down(VK_SHIFT) { MOD_SHIFT } else { 0 })
         | (if down(VK_LWIN) || down(VK_RWIN) { MOD_WIN } else { 0 })
-}
-
-/// Missing or empty. A file that cannot be read is the user's: Notepad opens it as it is.
-pub(super) fn needs_seed(path: &std::path::Path) -> bool {
-    crate::style::read_or_missing(path).is_ok_and(|s| s.trim().is_empty())
-}
-
-/// Opens `shortcuts.txt` in Notepad with normal user rights, seeding a commented reference if missing or empty.
-pub fn open_file_in_notepad() -> bool {
-    let Some(f) = file() else { return false };
-    if needs_seed(&f) && write_atomic(&f, &template_text(&snapshot())).is_err() {
-        return false;
-    }
-    let notepad = PathBuf::from(crate::launch::windows_dir()).join(r"System32\notepad.exe");
-    let arg = f.to_string_lossy();
-    crate::launch::executable_args(&notepad, &[&arg])
 }
 

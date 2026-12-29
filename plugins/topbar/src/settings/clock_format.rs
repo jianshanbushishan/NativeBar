@@ -26,7 +26,7 @@ fn path() -> Option<PathBuf> {
 fn load() -> Format {
     let raw = path().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
     match raw.as_slice() {
-        [1, hour @ (0 | 12 | 24), date @ 0..=3, flags @ 0..=31] => Format {
+        [1, hour @ (0 | 12 | 24), date @ 0..=4, flags @ 0..=31] => Format {
             hour: *hour,
             date: *date,
             seconds: flags & 1 != 0,
@@ -92,6 +92,7 @@ impl Format {
             1 => format!("{y:04}-{m:02}-{d:02}"),
             2 => format!("{d:02}/{m:02}/{y:04}"),
             3 => format!("{}/{m:02}/{d:02}", if y > 1911 { y - 1911 } else { y }),
+            4 => format!("{m:02}/{d:02}/{y:04}"),
             _ => date,
         };
         if self.weekday {
@@ -108,7 +109,25 @@ impl Format {
 }
 
 pub(crate) fn render(t: &SYSTEMTIME, original: (String, String), _side: bool) -> (String, String) {
-    CURRENT.get().render(t, original)
+    render_with_lunar(t, original, crate::opt(Opt::ShowLunar) != 0)
+}
+
+pub(crate) fn render_with_lunar(t: &SYSTEMTIME, original: (String, String), show_lunar: bool) -> (String, String) {
+    let (time, mut date) = CURRENT.get().render(t, original);
+    if show_lunar {
+        if let Some(ld) = crate::lunar::from_solar(t.wYear as i32, t.wMonth as i32, t.wDay as i32) {
+            let tag = ld.solar_term.or(ld.festival).map(str::to_string).unwrap_or_else(|| format!("{}{}", ld.month_short, ld.day_name));
+            if CURRENT.get().inline {
+                return (format!("{time} · {tag}"), String::new());
+            }
+            if date.is_empty() {
+                date = tag;
+            } else {
+                date.push_str(&format!(" · {tag}"));
+            }
+        }
+    }
+    (time, date)
 }
 
 pub(crate) fn one_line() -> bool {
@@ -167,5 +186,20 @@ mod tests {
         assert_eq!(Format::default().render(&t, old.clone()), old);
         let f = Format { inline: true, ..Format::default() };
         assert_eq!(f.render(&t, old), ("08:12  date".into(), String::new()));
+    }
+
+    #[test]
+    fn mdy_and_lunar_suffix_format_cleanly() {
+        let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        t.wYear = 2026;
+        t.wMonth = 12;
+        t.wDay = 22;
+        CURRENT.set(Format { date: 4, ..Format::default() });
+        let (_, d_plain) = render_with_lunar(&t, ("09:00".into(), "old".into()), false);
+        assert_eq!(d_plain, "12/22/2026");
+        let (_, d_lunar) = render_with_lunar(&t, ("09:00".into(), "old".into()), true);
+        assert!(d_lunar.starts_with("12/22/2026 · "), "got {d_lunar}");
+        assert!(d_lunar.contains("冬至"), "got {d_lunar}");
+        CURRENT.set(Format::default());
     }
 }

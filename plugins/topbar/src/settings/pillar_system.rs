@@ -1,5 +1,5 @@
 //! Studio Tab 8 — System & Safety (`sub 0`: Accessibility, Font & 15 Languages;
-//! `sub 1`: Crash Recovery Status, Explicit Target-Tab Reset & Factory Reset).
+//! `sub 1`: Crash Recovery Status with live RAM & Enable CTA, Explicit Target-Tab Reset & Factory Reset).
 
 use super::*;
 use winrust_common::{
@@ -9,7 +9,7 @@ use winrust_common::{
 };
 use winrust_ui::{
     TextAlign,
-    layout::{FlexCol, grid_cells, grid_total_height},
+    layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
     widgets::{
         ButtonKind, UiCtx, draw_button, draw_chip_button, draw_segmented_row, draw_switch_tile,
         row_cells,
@@ -76,18 +76,18 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
             for (i, &v) in pcts.iter().enumerate() {
                 state.bind(5010 + i as u32, StudioAction::SetOpt(Opt::FontPct, if v == 100 { 0 } else { v }));
             }
-            draw_segmented_row(ctx, 5010, inner.next(row_h), t!("Масштаб текста", "Font Scale", zh: "字体缩放"), "", &["85%", "100%", "110%", "125%"], p_idx);
+            draw_segmented_row(ctx, 5010, inner.next(row_h), t!("Масштаб текста", "Font Scale", zh: "界面字体缩放"), "", &["85%", "100%", "110%", "125%"], p_idx);
 
             for (i, &(name, _)) in fonts.iter().enumerate() {
                 state.bind(5020 + i as u32, StudioAction::SetCustomFont(name.to_string()));
             }
             let f_refs: Vec<&str> = fonts.iter().map(|&(_, l)| l).collect();
-            draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体"), "", &f_refs, f_idx);
+            draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体族"), "", &f_refs, f_idx);
 
             let ic = crate::opt(Opt::NoIconContrast) == 0;
             let ic_t = state.switch_val(5000, ic);
             state.bind(5000, StudioAction::ToggleOpt(Opt::NoIconContrast));
-            draw_switch_tile(ctx, 5000, inner.next(tile_h), t!("Коррекция контраста иконок", "Icon Contrast Boost", zh: "单色图标对比度增强"), "", ic, ic_t, !state.locked);
+            draw_switch_tile(ctx, 5000, inner.next(tile_h), t!("Коррекция контраста иконок", "Icon Contrast Boost", zh: "单色图标对比度自动增强"), t!("Автоинверсия под фон", "Adapts to bar surface", zh: "随深浅背景自动反色提亮"), ic, ic_t, !state.locked);
 
             let gr = inner.next(lang_grid_h);
             let cells = grid_cells(gr, 3, m.ctrl_h, m.px(6), m.px(6), langs.len());
@@ -104,28 +104,44 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
 fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let alive = ipc::reshell_is_alive();
-    let badge = if alive {
-        (t!("Работает", "Active", zh: "运行中"), ctx.tok.good)
+    let mem_mb = winrust_common::proc::current_working_set_mb();
+    let badge_txt = if alive {
+        if mem_mb > 0.1 {
+            tf!("Работает · {mem_mb:.1} MB", "Active · {mem_mb:.1} MB", zh: "运行中 · {mem_mb:.1} MB")
+        } else {
+            t!("Работает", "Active", zh: "运行中").to_string()
+        }
     } else {
-        (t!("Ожидание", "Paused", zh: "未运行"), ctx.tok.warn)
+        t!("Защита на паузе", "Paused", zh: "保护已暂停").to_string()
     };
+    let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
     let chip_grid_h = grid_total_height(4, m.ctrl_h, m.px(6), 8);
 
     let card = draw_card_block(
         ctx,
         col,
         state.is_highlighted(StudioAnchor::SystemSafety),
-        ('\u{E777}', t!("Защита и сброс", "Safety & Resets", zh: "保护与重置"), Some(badge)),
-        &[m.px(32), chip_grid_h, m.ctrl_h],
+        ('\u{E777}', t!("Защита и сброс", "Safety & Resets", zh: "崩溃自动保护与重置"), Some((badge_txt.as_str(), badge_col))),
+        &[m.px(40), chip_grid_h, m.ctrl_h],
         |ctx, inner| {
+            let desc_r = inner.next(m.px(40));
+            ctx.cv.round_box(desc_r, m.radius_ctrl, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
+            let mut row = FlexRow::new(desc_r.inset(m.px(10), m.px(6)), m.px(10));
+            if !alive {
+                let en_lbl = t!("Включить защиту", "Enable Recovery", zh: "一键开启保护");
+                let (ew, _) = ctx.cv.measure(en_lbl, m.font_caption, 600, 0, false);
+                let btn_w = (ew + m.px(24)).max(m.px(116)).min(row.remaining().w() / 2);
+                let btn_r = row.take_right(btn_w);
+                state.bind(5180, StudioAction::StartWatchdog);
+                draw_button(ctx, 5180, btn_r, en_lbl, ButtonKind::Primary, true);
+            }
             let desc = if alive {
                 t!("При сбое процесса панель автоматически перезапустится или вернёт панель Windows.", "If topbar crashes, recovery automatically restarts it or restores Windows' taskbar.", zh: "进程异常退出时将在 5 秒内自动拉起或恢复 Windows 原生任务栏。")
             } else {
-                t!("Вы можете безопасно приостановить панель и вернуть панель Windows в любой момент.", "You can safely pause and restore the stock Windows taskbar at any time.", zh: "可随时通过底部按钮安全暂停并恢复原生任务栏。")
+                t!("Служба защиты не запущена. Включите её для автоматического восстановления.", "Recovery service is currently paused. Enable it to protect your taskbar.", zh: "保护服务当前未运行，建议立即开启确保桌面稳定。")
             };
-            ctx.cv.text(desc, inner.next(m.px(32)).inset(m.px(8), 0), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
+            ctx.cv.text(desc, row.remaining(), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
 
-            // Explicit target tab selector chips fixing the legacy bug where Reset only reset System tab
             let gr = inner.next(chip_grid_h);
             let cells = grid_cells(gr, 4, m.ctrl_h, m.px(6), m.px(6), 8);
             for (idx, &cell) in cells.iter().enumerate() {

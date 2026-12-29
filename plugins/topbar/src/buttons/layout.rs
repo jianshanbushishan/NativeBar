@@ -10,12 +10,14 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     let showdesk_x = w - sc(6);
     let end = showdesk_x - inset;
     let clock = (end - clock_w(), end);
-    let pomo_w = if crate::pomodoro::snapshot().active() && !vert() { sc(68) } else { 0 };
+    let pomo_w = if (opt(Opt::PomoPill) != 0 || crate::pomodoro::snapshot().active()) && !vert() { sc(68) } else { 0 };
     let pomo = if pomo_w > 0 { (clock.0 - sc(4) - pomo_w, clock.0 - sc(4)) } else { (clock.0, clock.0) };
+    let todo_w = if opt(Opt::TodoPill) != 0 && !vert() { sc(56) } else { 0 };
+    let todo = if todo_w > 0 { (pomo.0 - sc(4) - todo_w, pomo.0 - sc(4)) } else { (pomo.0, pomo.0) };
     let power = if power_keys().is_empty() {
-        (pomo.0, pomo.0)
+        (todo.0, todo.0)
     } else {
-        (pomo.0 - sc(4) - sc(32) * power_keys().len() as i32, pomo.0 - sc(4))
+        (todo.0 - sc(4) - sc(32) * power_keys().len() as i32, todo.0 - sc(4))
     };
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width(), sys.0);
@@ -60,7 +62,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
             btn_w.push(w_i);
             cur += w_i + gap;
         }
-        return Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, clock, showdesk_x, btn_x, btn_w, edge };
+        return Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, todo, clock, showdesk_x, btn_x, btn_w, edge };
     }
     // A Win 11 taskbar button has one fixed width: the icon plus the same air on both sides. Deriving it from "whatever is
     // left" made the whole row breathe with the tray, the clock and the widgets, so one digit more in "CPU 100%" shrank
@@ -82,7 +84,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     let gear_x = if sl { sc(GEAR_X.0) + bw + gap } else { sc(GEAR_X.0) };
     let x0 = if i18n::style::align_left() { left_min } else { ((w - group_w) / 2).clamp(left_min, right_limit) };
     let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
-    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, clock, showdesk_x, btn_x: Vec::new(), btn_w: Vec::new(), edge: x0 == left_min }
+    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, todo, clock, showdesk_x, btn_x: Vec::new(), btn_w: Vec::new(), edge: x0 == left_min }
 }
 
 pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -117,6 +119,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.pomo.0 && l.pomo.1 > l.pomo.0 {
         return POMO;
+    }
+    if x >= l.todo.0 && l.todo.1 > l.todo.0 {
+        return TODO_PILL;
     }
     if x >= l.power.0 {
         return power_keys().get(((x - l.power.0) / sc(32).max(1)) as usize).copied().unwrap_or(NONE);

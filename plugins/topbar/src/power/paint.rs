@@ -8,7 +8,7 @@ pub(crate) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         // No resting pill: every other bar button stays clear at rest, so translucent bars never show an opaque backdrop or dark AA corners (#2637).
         glow(dc, k, hot == k, rc, pal().bg, mix(pal().hover, pal().accent, 0.35), sc(8));
-        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, icon_ink(), DT_CENTER);
+        text(dc, "\u{E765}", rc, icon_ink(), DT_CENTER);
     }
     SelectObject(dc, f_glyph);
 }

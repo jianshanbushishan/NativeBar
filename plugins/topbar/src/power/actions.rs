@@ -1,59 +1,14 @@
 use super::*;
 
-/// Whether the taskbar power pill includes Hibernate: Windows must support hibernation
-/// and `Opt::NoBarHibernate` must be 0 (default = shown).
-#[cfg(test)]
-pub(crate) fn show_pill_hibernate(can_hibernate: bool, hide_opt: u32) -> bool {
-    can_hibernate && hide_opt == 0
-}
-
-/// The buttons of the pill: only the touch keyboard when enabled. Bare power buttons (`POW_R`, `POW_S`, `POW_H`)
+/// The buttons of the pill: only the touch keyboard when enabled. Bare power buttons
 /// are retired from the main taskbar to prevent accidental shutdowns; power actions live in the Start menu with inline confirmation.
 pub(crate) fn power_keys() -> Vec<i32> {
-    pill_keys(opt(Opt::Keyboard) != 0, false, false, 0)
+    if opt(Opt::Keyboard) != 0 { vec![KEYB] } else { Vec::new() }
 }
 
-/// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button,
-/// `order` the chosen power button order (see `OPTS`: 0 Restart, Hibernate, Shut down; 1 Restart, Shut down,
-/// Hibernate; 2 Hibernate, Restart, Shut down; 3 Hibernate, Shut down, Restart; 4 Shut down, Hibernate, Restart;
-/// 5 Shut down, Restart, Hibernate; unknown falls back to 0).
-pub(super) fn pill_keys(keyboard: bool, shown: bool, hibernate: bool, order: u32) -> Vec<i32> {
-    let mut keys = Vec::new();
-    if keyboard {
-        keys.push(KEYB);
-    }
-    if shown {
-        let preset: [i32; 3] = match order {
-            1 => [POW_R, POW_S, POW_H],
-            2 => [POW_H, POW_R, POW_S],
-            3 => [POW_H, POW_S, POW_R],
-            4 => [POW_S, POW_H, POW_R],
-            5 => [POW_S, POW_R, POW_H],
-            _ => [POW_R, POW_H, POW_S],
-        };
-        keys.extend(preset.into_iter().filter(|&k| hibernate || k != POW_H));
-    }
-    keys
-}
-
-/// The localized word on a power button, shared by the tooltip and the settings' "Power button order" choice.
-pub(crate) fn power_name(key: i32) -> &'static str {
-    match key {
-        POW_R => t!("Перезагрузка", "Restart", ar: "إعادة التشغيل", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動", uk: "Перезавантаження", pl: "Uruchom ponownie"),
-        POW_S => t!("Завершение работы", "Shut down", ar: "إيقاف التشغيل", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Bilgisayarı kapat", tw: "關機", uk: "Завершити роботу", pl: "Zamknij system"),
-        POW_H => t!("Гибернация", "Hibernate", ar: "الإسبات", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Veille prolongée", tr: "Hazırda beklet", tw: "休眠", uk: "Гібернація", pl: "Hibernuj"),
-        _ => "",
-    }
-}
-
-/// Hibernate's glyph, shared by the pill and Start's power row: the clock (Segoe Fluent's power ring is half drawn).
+/// Hibernate's glyph, shared by Start's power row: the clock (Segoe Fluent's power ring is half drawn).
 pub(crate) fn hibernate_glyph() -> &'static str {
     "\u{E823}"
-}
-
-/// Bare power buttons are permanently retired from the main taskbar (Start menu and Win+X own power actions).
-pub(crate) fn power_shown() -> bool {
-    false
 }
 
 /// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
@@ -145,29 +100,6 @@ pub(crate) unsafe fn ask_power(p: u8) -> bool {
         return true;
     }
     dialog::confirm(fly::power_face(p).0, power_question(p).to_string(), power_verb(p), matches!(p, 2 | 3))
-}
-
-/// Restart, shut down or hibernate only when the selected key is still available.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) unsafe fn power_click(key: i32) {
-    if !power_keys().contains(&key) {
-        return;
-    }
-    if key == POW_H {
-        if winrust_common::power::can_hibernate() && ask_power(4) {
-            let _ = winrust_common::power::shutdown_exe(&["/h"]);
-        }
-        return;
-    }
-    let (p, action) = match key {
-        POW_R => (2, winrust_common::power::Action::Restart),
-        POW_S => (3, winrust_common::power::Action::ShutDown),
-        _ => return,
-    };
-    if ask_power(p) {
-        let _ = action.run();
-    }
 }
 
 /// Right click on Restart (#270): Windows' own startup options hold Safe Mode (three kinds) and "disable driver signature
@@ -266,40 +198,5 @@ mod tests {
     fn should_ask_power_follows_confirmation_setting() {
         assert!(super::should_ask_power(true));
         assert!(!super::should_ask_power(false));
-    }
-
-    #[test]
-    fn hide_bar_hibernate_omits_only_hibernate_across_all_power_orders() {
-        assert!(show_pill_hibernate(true, 0));
-        assert!(!show_pill_hibernate(true, 1));
-        assert!(!show_pill_hibernate(true, 42));
-        assert!(!show_pill_hibernate(false, 0));
-        assert!(!show_pill_hibernate(false, 1));
-
-        let with_hib = [
-            [POW_R, POW_H, POW_S],
-            [POW_R, POW_S, POW_H],
-            [POW_H, POW_R, POW_S],
-            [POW_H, POW_S, POW_R],
-            [POW_S, POW_H, POW_R],
-            [POW_S, POW_R, POW_H],
-        ];
-        for (i, want) in with_hib.iter().enumerate() {
-            let order = i as u32;
-            assert_eq!(pill_keys(false, true, show_pill_hibernate(true, 0), order), *want);
-            let expected_no_hib = if i < 3 { [POW_R, POW_S] } else { [POW_S, POW_R] };
-            assert_eq!(pill_keys(false, true, show_pill_hibernate(true, 1), order), expected_no_hib);
-            assert_eq!(pill_keys(true, true, show_pill_hibernate(true, 1), order), [KEYB, expected_no_hib[0], expected_no_hib[1]]);
-            assert_eq!(pill_keys(false, true, show_pill_hibernate(false, 0), order), expected_no_hib);
-            assert_eq!(pill_keys(false, true, show_pill_hibernate(false, 1), order), expected_no_hib);
-            // Independent of hiding the entire power pill.
-            assert!(pill_keys(false, false, show_pill_hibernate(true, 1), order).is_empty());
-            assert_eq!(pill_keys(true, false, show_pill_hibernate(true, 1), order), [KEYB]);
-        }
-        // Completely independent of Start menu's HideStartPower bitmask (bit 4 = Hibernate).
-        let start_full = start_power(true, true);
-        assert!(visible_start_power(&start_full, 0).contains(&4));
-        assert!(!visible_start_power(&start_full, 1u32 << 4).contains(&4));
-        assert!(pill_keys(false, true, show_pill_hibernate(true, 0), 0).contains(&POW_H));
     }
 }

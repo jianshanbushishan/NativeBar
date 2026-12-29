@@ -93,10 +93,6 @@ pub(super) fn active() -> Option<Look> {
     STATE.lock().unwrap().active()
 }
 
-pub fn following_windows() -> bool {
-    active().is_some()
-}
-
 pub(super) fn reload() -> bool {
     let next = Selection::read();
     let mut state = STATE.lock().unwrap();
@@ -121,13 +117,6 @@ fn refresh_shared() -> bool {
 
 fn save(names: &WindowsLooks) -> io::Result<()> {
     super::write_file("windows-looks.txt", &format!("light={}\ndark={}\n", names.light, names.dark))
-}
-
-pub fn set_windows_looks(names: &WindowsLooks) -> io::Result<()> {
-    save(names)?;
-    reload();
-    super::broadcast();
-    Ok(())
 }
 
 pub(super) fn clear() {

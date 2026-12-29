@@ -18,8 +18,8 @@ use winrust_ui::{
     FocusTree, RectI, ScrollViewport, SpringBank, TextAlign, Tokens,
     layout::FlexCol,
     widgets::{
-        ButtonKind, UiCtx, draw_button, draw_card_shell, draw_scrollbar, draw_search_input,
-        draw_sidebar_tab_badge, draw_subtab_bar,
+        ButtonKind, UiCtx, draw_button, draw_card_shell, draw_progress_bar, draw_scrollbar,
+        draw_search_input, draw_sidebar_tab_badge, draw_subtab_bar,
     },
 };
 
@@ -28,6 +28,7 @@ const CLASS: &str = "WinRustBarSettings";
 pub(crate) mod clock_format;
 mod actions;
 mod dialogs;
+mod modified;
 mod pillar_appearance;
 mod pillar_interaction;
 mod pillar_layout;
@@ -96,6 +97,7 @@ pub(super) fn flip(o: Opt) {
 
 pub(super) fn opt_name(o: Opt) -> &'static str {
     match o {
+        Opt::BatterySaver => "BatterySaver",
         Opt::CompactStats => "CompactStats",
         Opt::CpuWidget => "CpuWidget",
         Opt::DimIdle => "DimIdle",
@@ -106,7 +108,12 @@ pub(super) fn opt_name(o: Opt) -> &'static str {
         Opt::MemWidget => "MemWidget",
         Opt::NetWidget => "NetWidget",
         Opt::NeverCombine => "NeverCombine",
+        Opt::NoGameSilent => "NoGameSilent",
+        Opt::PomoPill => "PomoPill",
+        Opt::PrivacyMode => "PrivacyMode",
+        Opt::ShowLunar => "ShowLunar",
         Opt::Spacing => "Spacing",
+        Opt::TodoPill => "TodoPill",
         _ => "",
     }
 }
@@ -175,6 +182,7 @@ pub(super) fn tab_sub_labels(tab: usize) -> Vec<&'static str> {
         ],
         6 => vec![
             t!("Жесты и окна", "Behavior", zh: "行为与手势", tw: "行為與手勢"),
+            t!("Умные сцены", "Smart Scenes", zh: "智能场景", tw: "智慧場景"),
             t!("Меню и прочее", "Menu & Extra", zh: "右键与进阶", tw: "右鍵與進階"),
         ],
         8 => vec![
@@ -185,6 +193,14 @@ pub(super) fn tab_sub_labels(tab: usize) -> Vec<&'static str> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActiveInput {
+    None,
+    GlobalSearch,
+    TraySearch,
+    ShortcutSearch,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum StudioAction {
     SelectPillar(usize),
@@ -192,16 +208,28 @@ pub(super) enum StudioAction {
     JumpAnchor(StudioAnchor),
     TogglePreviewCollapse,
     ToggleShareDrawer,
+    ToggleModifiedOnly,
+    RevertModified(&'static str),
     FocusSearch,
     ClearSearch,
+    FocusTraySearch,
+    ClearTraySearch,
+    FocusShortcutSearch,
+    ClearShortcutSearch,
     UndoLast,
     ApplyPreset(WorkspacePreset),
+    SaveCustomPreset,
+    ApplyCustomPreset(String),
+    DeleteCustomPreset(String),
     ExportProfile,
     ImportProfile,
     CopyShareCode,
     PasteShareCode,
+    ConfirmImportProfile,
+    CancelImportProfile,
     SetAutoDarkMode(AutoDarkMode),
     SetScheduleKind(ScheduleKind),
+    SetSunLat(i16),
     CycleDayStyle,
     CycleNightStyle,
     StepLightMins(i16),
@@ -233,6 +261,7 @@ pub(super) enum StudioAction {
     ToggleTrayAll,
     SetTrayFilter(u8),
     CollapseAllTrayToOverflow,
+    ToggleTraySensitive(String),
     ToggleStartPowerBit(u8),
     SetTrayRule(String, TrayRule),
     TogglePomodoro,
@@ -256,6 +285,8 @@ pub(super) enum StudioAction {
     SetCustomFont(String),
     SetLang(i18n::Lang),
     SetResetTarget(usize),
+    StartWatchdog,
+    LaunchInstaller,
     PauseAndRestore,
     ResetPillar(usize),
     ResetAll,
@@ -270,13 +301,18 @@ pub(super) struct StudioState {
     pub(super) sub_tabs: [usize; TAB_COUNT],
     pub(super) preview_collapsed: bool,
     pub(super) share_drawer_open: bool,
+    pub(super) show_modified_only: bool,
     pub(super) tray_filter: u8,
+    pub(super) tray_search: String,
     pub(super) shortcut_group: u8,
+    pub(super) shortcut_search: String,
     pub(super) reset_target: usize,
     pub(super) undo_stack: Vec<ProfileSnapshot>,
+    pub(super) pending_import: Option<(String, ProfileSnapshot)>,
+    pub(super) share_error: Option<String>,
     pub(super) anchor_highlight: Option<StudioAnchor>,
     pub(super) search_query: String,
-    pub(super) search_focused: bool,
+    pub(super) active_input: ActiveInput,
     pub(super) scroll: ScrollViewport,
     pub(super) focus: FocusTree,
     pub(super) springs: SpringBank<u32>,
@@ -305,13 +341,18 @@ impl Default for StudioState {
             sub_tabs: [0; TAB_COUNT],
             preview_collapsed: false,
             share_drawer_open: false,
+            show_modified_only: false,
             tray_filter: 0,
+            tray_search: String::new(),
             shortcut_group: 0,
+            shortcut_search: String::new(),
             reset_target: 0,
             undo_stack: Vec::new(),
+            pending_import: None,
+            share_error: None,
             anchor_highlight: None,
             search_query: String::new(),
-            search_focused: false,
+            active_input: ActiveInput::None,
             scroll: ScrollViewport::default(),
             focus: FocusTree::new(),
             springs: SpringBank::new(),
@@ -406,15 +447,14 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         RectI::new(bounds.left, bounds.top, bounds.right, (bounds.bottom - footer_h).max(bounds.top)),
         RectI::new(bounds.left, (bounds.bottom - footer_h).max(bounds.top), bounds.right, bounds.bottom),
     );
-    let side_w = m.px(208).min(body_r.w() / 3);
+    let side_w = m.px(220).min(body_r.w() / 3);
     let (side_r, main_r) = (
         RectI::new(body_r.left, body_r.top, body_r.left + side_w, body_r.bottom),
         RectI::new(body_r.left + side_w, body_r.top, body_r.right, body_r.bottom),
     );
 
-    // Sidebar — zero duplicate title header (titlebar already displays WinRust Studio)
     ctx.cv.fill_rect(side_r, ctx.tok.bg_sidebar);
-    let mut nav = FlexCol::new(side_r.inset(m.px(10), m.px(12)), m.px(3));
+    let mut nav = FlexCol::new(side_r.inset(m.px(10), m.px(10)), m.px(3));
     let search_r = nav.next(m.px(32));
     state.bind(1, StudioAction::FocusSearch);
     state.bind(2, StudioAction::ClearSearch);
@@ -425,9 +465,17 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         search_r,
         &state.search_query,
         t!("Поиск… (Ctrl+K)", "Search… (Ctrl+K)", zh: "搜索设置… (Ctrl+K)", tw: "搜尋設定… (Ctrl+K)"),
-        state.search_focused,
+        state.active_input == ActiveInput::GlobalSearch,
     );
-    nav.skip(m.px(4));
+
+    let mod_count = modified::collect_modified().len();
+    if mod_count > 0 || state.show_modified_only {
+        let mr = nav.next(m.px(28));
+        state.bind(3, StudioAction::ToggleModifiedOnly);
+        let mlbl = tf!("Изменённые ({mod_count})", "Modified ({mod_count})", zh: "仅看已修改 ({mod_count})");
+        draw_button(ctx, 3, mr, &mlbl, if state.show_modified_only { ButtonKind::Primary } else { ButtonKind::Secondary }, true);
+    }
+    nav.skip(m.px(2));
 
     let tray_count_label = pillar_modules::tray_total_count().to_string();
     let has_sc_conflict = has_any_shortcut_conflict();
@@ -436,11 +484,11 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         let grp = tab_group(idx);
         if grp != prev_grp {
             prev_grp = grp;
-            let gr = nav.next(m.px(20));
+            let gr = nav.next(m.px(18));
             ctx.cv.text(grp, gr.inset(m.px(8), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
         }
         let (glyph, label) = tab_meta(idx);
-        let tab_r = nav.next(m.px(32));
+        let tab_r = nav.next(m.px(30));
         let tab_id = 10 + idx as u32;
         let badge = if idx == 5 {
             Some((tray_count_label.as_str(), ctx.tok.ink_secondary))
@@ -456,20 +504,33 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             tab_r,
             glyph,
             label,
-            state.search_query.trim().is_empty() && state.active_pillar == idx,
+            state.search_query.trim().is_empty() && !state.show_modified_only && state.active_pillar == idx,
             badge,
         );
     }
 
-    // Sidebar bottom conversion card only shown during active sandbox trial
+    // Sidebar bottom conversion / watchdog recovery card
     if let Some(rem) = ipc::sandbox_remaining_secs() {
-        let card_h = m.px(52);
+        let card_h = m.px(80);
         let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
-        if bot_r.top > side_r.top + nav.total_height() + m.px(16) {
+        if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
             draw_card_shell(ctx, bot_r, false);
-            let inner = bot_r.inset(m.px(10), m.px(6));
+            let mut bc = FlexCol::new(bot_r.inset(m.px(10), m.px(8)), m.px(5));
             let msg = tf!("Проба: {:02}:{:02}", "Trial left {:02}:{:02}", zh: "沙盒试用 {:02}:{:02}", rem / 60, rem % 60);
-            ctx.cv.text(&msg, inner, m.font_caption, 650, ctx.tok.warn, TextAlign::Center, false);
+            ctx.cv.text(&msg, bc.next(m.px(18)), m.font_caption, 650, ctx.tok.warn, TextAlign::Left, false);
+            draw_progress_bar(ctx, bc.next(m.px(8)), rem as f32 / 900.0, ctx.tok.warn);
+            state.bind(4, StudioAction::LaunchInstaller);
+            draw_button(ctx, 4, bc.next(m.px(28)), t!("Установить", "Install Full", zh: "转为正式安装"), ButtonKind::Primary, true);
+        }
+    } else if !ipc::reshell_is_alive() {
+        let card_h = m.px(66);
+        let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
+        if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
+            ctx.cv.round_box(bot_r, m.radius_card, Some(ctx.tok.bg_card), Some((ctx.tok.warn, 1.2)));
+            let mut bc = FlexCol::new(bot_r.inset(m.px(10), m.px(8)), m.px(6));
+            ctx.cv.text(t!("Защита на паузе", "Recovery paused", zh: "保护已暂停"), bc.next(m.px(18)), m.font_caption, 650, ctx.tok.warn, TextAlign::Left, false);
+            state.bind(5, StudioAction::StartWatchdog);
+            draw_button(ctx, 5, bc.next(m.px(28)), t!("Включить защиту", "Enable Recovery", zh: "一键开启保护"), ButtonKind::Primary, true);
         }
     }
 
@@ -498,9 +559,9 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     let stage_h = if state.preview_collapsed {
         m.px(38)
     } else {
-        m.px(94)
+        m.px(88)
     };
-    let (stage_r, rest_r) = area.split_top(stage_h, m.px(10));
+    let (stage_r, rest_r) = area.split_top(stage_h, m.px(8));
     stage::draw_top_stage(state, ctx, stage_r);
     area = rest_r;
 
@@ -526,14 +587,15 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     }
 
     let query = state.search_query.trim().to_lowercase();
-    let sub_labels = if query.is_empty() { tab_sub_labels(state.active_pillar) } else { Vec::new() };
+    let sub_labels = if query.is_empty() && !state.show_modified_only { tab_sub_labels(state.active_pillar) } else { Vec::new() };
     if !sub_labels.is_empty() {
-        let (sub_r, after_r) = area.split_top(m.px(36), m.px(10));
+        let (sub_r, after_r) = area.split_top(m.px(36), m.px(8));
         let cur_sub = state.sub_tabs[state.active_pillar].min(sub_labels.len() - 1);
+        let dirty_flags: Vec<bool> = (0..sub_labels.len()).map(|si| modified::subtab_has_modified(state.active_pillar, si)).collect();
         for i in 0..sub_labels.len() {
             state.bind(40 + i as u32, StudioAction::SelectSubTab(i));
         }
-        draw_subtab_bar(ctx, 40, sub_r, &sub_labels, cur_sub);
+        draw_subtab_bar(ctx, 40, sub_r, &sub_labels, cur_sub, &dirty_flags);
         area = after_r;
     }
 
@@ -558,6 +620,8 @@ pub(super) fn render_studio(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             let mut col = FlexCol::new(RectI::new(view_r.left, origin_y, view_r.right, origin_y + 10_000), m.gap_section);
             if !query.is_empty() {
                 draw_search_results(state, &mut sub_ctx, &mut col, &query);
+            } else if state.show_modified_only {
+                modified::draw_modified_view(state, &mut sub_ctx, &mut col);
             } else {
                 match pillar {
                     0 => pillar_appearance::draw(state, &mut sub_ctx, &mut col, sub),
@@ -648,5 +712,3 @@ pub(super) fn draw_card_block(
 pub(super) fn hex_rgb(c: u32) -> String {
     format!("#{:02X}{:02X}{:02X}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
 }
-
-pub(super) fn _unused_marker(_tok: &Tokens) {}

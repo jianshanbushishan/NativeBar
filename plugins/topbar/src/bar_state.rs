@@ -11,6 +11,7 @@ pub(crate) const BAR_H: i32 = 48;
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 pub(crate) const NONE: i32 = -1;
 pub(crate) const POMO: i32 = -20;
+pub(crate) const TODO_PILL: i32 = -21;
 pub(crate) const TRASH: i32 = -40;
 pub(crate) const TASKVIEW: i32 = -14;
 pub(crate) const CLOCK: i32 = -4;
@@ -33,9 +34,6 @@ pub(crate) unsafe fn register_bar_msgs(hwnd: HWND) {
     ChangeWindowMessageFilterEx(hwnd, SANDBOX_STOP_MSG.get(), MSGFLT_ALLOW, null_mut());
 }
 pub(crate) const GEAR_X: (i32, i32) = (6, 36);
-pub(crate) const POW_R: i32 = -15;
-pub(crate) const POW_S: i32 = -16;
-pub(crate) const POW_H: i32 = -19;
 pub(crate) const CPU_METER: i32 = -18;
 pub(crate) const KEYB: i32 = -17;
 // The right group: language label, then one pill with wifi, volume and (on a laptop) battery with percentage.
@@ -129,15 +127,16 @@ pub(crate) enum Opt {
     NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, FontPct, NoToasts,
     CpuWidget, MemWidget, NoAltHover, MenuClick, OwnMonitor, NoKill, NeverCombine, PreviewGlass, AppIconPx,
     NetWidget, FitContent, IndicatorStyle, StartGrid, StartAll, GroupClick, TrayIconPx, GpuWidget, RecycleBin,
-    NoLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, FloatDock, StartRecent,
+    NoLang, NoStartPins, NoIconContrast, Spacing, MidNew, CompactStats, FloatDock, StartRecent,
     NoMenuHints, DragCancel, NavigationIconPx, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock,
-    SecondNoWidgets, HideTrayIcons, Attention, NoStartSearch, DimIdle, DimStrength, DimDelay, NoNet, NoSound,
+    SecondNoWidgets, Attention, NoStartSearch, DimIdle, DimStrength, DimDelay, NoNet, NoSound,
     NoClock, WheelWindow, NoChargeAnim, StartProgram, PreviewDelay, DockSpace, SideTitles, NoLowBattery,
     AltTabPointer, FlatBar, SystemIcons, HideStartPower, NoVolKeys, WheelVolIcon, HideSlide,
-    NoPowerConfirm, StartLogo, ClassicFlyouts, CalClock, CalNoNotifs, NoBarHibernate, OpenHere, JoinCopies,
-    NoWinNum, CalJump, WheelBright,
+    NoPowerConfirm, StartLogo, ClassicFlyouts, CalClock, CalNoNotifs, OpenHere, JoinCopies,
+    NoWinNum, CalJump, WheelBright, PomoPill, TodoPill, ShowLunar, NoGameSilent, BatterySaver,
+    PrivacyMode,
 }
-pub(crate) const OPTS: [(Opt, &str); 77] = [
+pub(crate) const OPTS: [(Opt, &str); 80] = [
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
     (Opt::StartFirst, "topbar-start-first.txt"),
@@ -168,7 +167,6 @@ pub(crate) const OPTS: [(Opt, &str); 77] = [
     (Opt::NoStartPins, "topbar-no-start-pins.txt"),
     (Opt::NoIconContrast, "topbar-no-icon-contrast.txt"),
     (Opt::Spacing, "topbar-spacing.txt"),
-    (Opt::PowerOrder, "topbar-power-order.txt"),
     (Opt::MidNew, "topbar-mid-click.txt"),
     (Opt::CompactStats, "topbar-compact-stats.txt"),
     (Opt::FloatDock, "topbar-float-dock.txt"),
@@ -181,7 +179,6 @@ pub(crate) const OPTS: [(Opt, &str); 77] = [
     (Opt::SecondNoTray, "topbar-second-no-tray.txt"),
     (Opt::SecondNoClock, "topbar-second-no-clock.txt"),
     (Opt::SecondNoWidgets, "topbar-second-no-widgets.txt"),
-    (Opt::HideTrayIcons, "topbar-hide-tray-icons.txt"),
     (Opt::Attention, "topbar-attention.txt"),
     (Opt::NoStartSearch, "topbar-no-start-search.txt"),
     (Opt::DimIdle, "topbar-dim-idle.txt"),
@@ -209,12 +206,17 @@ pub(crate) const OPTS: [(Opt, &str); 77] = [
     (Opt::ClassicFlyouts, "topbar-classic-flyouts.txt"),
     (Opt::CalClock, "topbar-cal-clock.txt"),
     (Opt::CalNoNotifs, "topbar-cal-no-notifs.txt"),
-    (Opt::NoBarHibernate, "topbar-no-bar-hibernate.txt"),
     (Opt::OpenHere, "topbar-open-here.txt"),
     (Opt::JoinCopies, "topbar-join-copies.txt"),
     (Opt::NoWinNum, "topbar-no-win-num.txt"),
     (Opt::CalJump, "topbar-cal-jump.txt"),
     (Opt::WheelBright, "topbar-wheel-brightness.txt"),
+    (Opt::PomoPill, "topbar-pomo-pill.txt"),
+    (Opt::TodoPill, "topbar-todo-pill.txt"),
+    (Opt::ShowLunar, "topbar-show-lunar.txt"),
+    (Opt::NoGameSilent, "topbar-no-game-silent.txt"),
+    (Opt::BatterySaver, "topbar-battery-saver.txt"),
+    (Opt::PrivacyMode, "topbar-privacy-mode.txt"),
 ];
 thread_local! {
     pub(crate) static HOST: Cell<HWND> = const { Cell::new(null_mut()) };

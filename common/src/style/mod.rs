@@ -37,9 +37,7 @@ pub use palette::{
 };
 pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, read_or_missing, write_atomic_bytes};
 pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
-pub use windows_looks::{
-    WindowsLooks, following_windows, refresh_windows_look, set_windows_looks, windows_looks,
-};
+pub use windows_looks::{WindowsLooks, refresh_windows_look, windows_looks};
 
 use bar::{clear_tray_all, invalidate_all as invalidate_bar, invalidate_opacity};
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
@@ -164,12 +162,6 @@ pub fn msg() -> u32 {
         }
         m => m,
     }
-}
-
-/// The message that opens the bar's settings window. 0 when Windows gave none.
-pub fn bar_settings_msg() -> u32 {
-    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| unsafe { RegisterWindowMessageW("WinRustBarSettings\0".encode_utf16().collect::<Vec<u16>>().as_ptr()) })
 }
 
 #[cfg(test)]

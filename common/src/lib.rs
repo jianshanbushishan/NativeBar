@@ -14,6 +14,7 @@ pub mod barmenu;
 pub mod brightness;
 pub mod bt;
 pub mod crash;
+pub mod custom_presets;
 pub mod desktop;
 pub mod dpi;
 #[cfg(feature = "dwrite")]

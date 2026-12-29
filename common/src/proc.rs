@@ -232,6 +232,36 @@ pub fn elevated() -> bool {
     }
 }
 
+/// Current process working-set memory footprint in MiB (`0.0` when unavailable).
+pub fn current_working_set_mb() -> f32 {
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    }
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut pmc: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
+    pmc.cb = size_of::<ProcessMemoryCounters>() as u32;
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+    if ok != 0 {
+        pmc.working_set_size as f32 / (1024.0 * 1024.0)
+    } else {
+        0.0
+    }
+}
+
 /// Starts Explorer as the shell with the user's normal token. From an elevated caller (the installer's uninstall, the bar)
 /// that is the session's own token (`launch`): under the old `runas /trustlevel` one Explorer was a shell that never showed
 /// a Store app, so after uninstalling WinRust Start and Settings did not open until a restart.

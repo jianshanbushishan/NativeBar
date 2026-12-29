@@ -33,6 +33,18 @@ pub(crate) fn should_defer_for_slide(sliding: bool, overdue: bool) -> bool {
     sliding && !overdue
 }
 
+/// Smart Scene gate: pauses telemetry polling in fullscreen games/videos (when enabled)
+/// and throttles polling to every 5s on DC battery when Battery Saver is active.
+pub(crate) fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: bool, battery_saver: bool, on_battery: bool, tick: u32) -> bool {
+    if game_silent && fullscreen_or_busy {
+        return false;
+    }
+    if battery_saver && on_battery && !tick.is_multiple_of(5) {
+        return false;
+    }
+    true
+}
+
 pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
     match wp {
         _ if wp == DIM_TIMER => dim::tick(hwnd),
@@ -178,7 +190,15 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             if work_area_drifted() { if may_fix_drift() { fix_work_area_drift(hwnd); } } else { note_work_area_healthy(); }
             if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
             refresh_status();
-            if widgets::poll() {
+            let (bat_pct, bat_ac) = BAT.get();
+            let poll_ok = should_poll_widgets(
+                opt(Opt::NoGameSilent) == 0,
+                FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
+                opt(Opt::BatterySaver) != 0,
+                bat_pct >= 0 && !bat_ac,
+                TICK.get(),
+            );
+            if poll_ok && widgets::poll() {
                 if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
                     show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
                 }
@@ -207,5 +227,14 @@ mod tests {
         assert!(!should_defer_for_slide(false, true));
         assert!(should_defer_for_slide(true, false));
         assert!(!should_defer_for_slide(true, true));
+    }
+
+    #[test]
+    fn smart_scenes_gate_widget_polling() {
+        assert!(!should_poll_widgets(true, true, false, false, 0));
+        assert!(should_poll_widgets(false, true, false, false, 1));
+        assert!(!should_poll_widgets(false, false, true, true, 3));
+        assert!(should_poll_widgets(false, false, true, true, 5));
+        assert!(should_poll_widgets(false, false, true, false, 3));
     }
 }

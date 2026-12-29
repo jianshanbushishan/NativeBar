@@ -96,7 +96,9 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     let left = sc(GEAR_X.0)
         + if start_left { compact_w + gap } else { 0 }
         + if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
-    let right = sc(6) + clock_w() + sc(4) + sc(32) * power_keys().len() as i32
+    let pomo_w = if (opt(Opt::PomoPill) != 0 || crate::pomodoro::snapshot().active()) && !vert() { sc(72) } else { 0 };
+    let todo_w = if opt(Opt::TodoPill) != 0 && !vert() { sc(60) } else { 0 };
+    let right = sc(6) + clock_w() + pomo_w + todo_w + sc(4) + sc(32) * power_keys().len() as i32
         + sc(4) + sys_w() + widgets::width() + sc(24) * tray_count() as i32 + sc(16);
     Some(fit::content_width(compact_n, labeled_n, gap, compact_w, label_max, left, right))
 }

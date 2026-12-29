@@ -98,6 +98,7 @@ pub struct AutoDarkConfig {
     pub schedule_kind: ScheduleKind,
     pub light_mins: u16,
     pub dark_mins: u16,
+    pub sun_lat_x10: i16,
     pub day_style: Style,
     pub night_style: Style,
     pub day_opacity: u8,
@@ -112,6 +113,7 @@ impl Default for AutoDarkConfig {
             schedule_kind: ScheduleKind::Custom,
             light_mins: 7 * 60,
             dark_mins: 19 * 60,
+            sun_lat_x10: 350,
             day_style: Style::Win11Light,
             night_style: Style::Win11Dark,
             day_opacity: 90,
@@ -124,11 +126,12 @@ impl Default for AutoDarkConfig {
 impl AutoDarkConfig {
     pub fn encode(&self) -> String {
         format!(
-            "mode={}\nschedule={}\nlight_mins={}\ndark_mins={}\nday_style={}\nnight_style={}\nday_opacity={}\nnight_opacity={}\nsync_global_apps={}\n",
+            "mode={}\nschedule={}\nlight_mins={}\ndark_mins={}\nsun_lat_x10={}\nday_style={}\nnight_style={}\nday_opacity={}\nnight_opacity={}\nsync_global_apps={}\n",
             self.mode.name(),
             self.schedule_kind.name(),
             self.light_mins.min(1439),
             self.dark_mins.min(1439),
+            self.sun_lat_x10.clamp(-600, 600),
             self.day_style.name(),
             self.night_style.name(),
             self.day_opacity.min(100),
@@ -151,6 +154,7 @@ impl AutoDarkConfig {
                 "schedule" => cfg.schedule_kind = ScheduleKind::parse(v),
                 "light_mins" => if let Ok(n) = v.parse::<u16>() { cfg.light_mins = n.min(1439); },
                 "dark_mins" => if let Ok(n) = v.parse::<u16>() { cfg.dark_mins = n.min(1439); },
+                "sun_lat_x10" => if let Ok(n) = v.parse::<i16>() { cfg.sun_lat_x10 = n.clamp(-600, 600); },
                 "day_style" => cfg.day_style = Style::parse(v),
                 "night_style" => cfg.night_style = Style::parse(v),
                 "day_opacity" => if let Ok(n) = v.parse::<u8>() { cfg.day_opacity = n.min(100); },
@@ -165,7 +169,7 @@ impl AutoDarkConfig {
     pub fn effective_bounds(&self, day_of_year: u16) -> (u16, u16) {
         match self.schedule_kind {
             ScheduleKind::Custom => (self.light_mins.min(1439), self.dark_mins.min(1439)),
-            ScheduleKind::SunriseSunset => approx_sun_bounds_for_day(day_of_year, 35.0),
+            ScheduleKind::SunriseSunset => approx_sun_bounds_for_day(day_of_year, self.sun_lat_x10 as f32 / 10.0),
         }
     }
 
@@ -173,6 +177,14 @@ impl AutoDarkConfig {
         let (light, dark) = self.effective_bounds(day_of_year);
         is_day_in_window(mins_of_day, light, dark)
     }
+}
+
+/// Returns `true` when the circular distance between Day and Night schedule times is under 60 minutes.
+pub fn schedule_span_too_short(light_mins: u16, dark_mins: u16) -> bool {
+    let a = (light_mins % 1440) as i32;
+    let b = (dark_mins % 1440) as i32;
+    let diff = (a - b).abs();
+    diff.min(1440 - diff) < 60
 }
 
 pub fn is_day_in_window(mins: u16, light_start: u16, dark_start: u16) -> bool {
@@ -445,6 +457,7 @@ mod tests {
             schedule_kind: ScheduleKind::SunriseSunset,
             light_mins: 6 * 60 + 45,
             dark_mins: 18 * 60 + 30,
+            sun_lat_x10: 399,
             day_style: Style::Win11Light,
             night_style: Style::Dock,
             day_opacity: 94,
@@ -453,6 +466,10 @@ mod tests {
         };
         let encoded = cfg.encode();
         assert_eq!(AutoDarkConfig::decode(&encoded), cfg);
+        assert!(schedule_span_too_short(420, 450));
+        assert!(schedule_span_too_short(1430, 20));
+        assert!(!schedule_span_too_short(420, 480));
+        assert!(!schedule_span_too_short(1400, 60));
     }
 
     #[test]

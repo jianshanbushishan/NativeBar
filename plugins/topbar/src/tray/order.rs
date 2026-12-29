@@ -76,7 +76,9 @@ fn effective_rule(icon: &TIcon) -> Option<winrust_common::profile::TrayRule> {
 }
 
 fn is_user_hidden(icon: &TIcon) -> bool {
-    icon.hidden || effective_rule(icon) == Some(winrust_common::profile::TrayRule::Hidden)
+    icon.hidden
+        || effective_rule(icon) == Some(winrust_common::profile::TrayRule::Hidden)
+        || (opt(Opt::PrivacyMode) != 0 && winrust_common::profile::is_tray_key_sensitive(&icon.key))
 }
 
 fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {

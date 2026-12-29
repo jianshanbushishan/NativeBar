@@ -252,8 +252,8 @@ mod tests {
     use crate::layout::FlexCol;
     use crate::widgets::{
         ButtonKind, StageZoneSpec, draw_button, draw_card_shell, draw_day_night_pair_row,
-        draw_hotkey_recorder_row, draw_live_bar_stage, draw_search_input, draw_segmented_row,
-        draw_sidebar_tab, draw_slider_row, draw_switch_row, draw_tray_rule_row,
+        draw_hotkey_recorder_row_ex, draw_live_bar_stage, draw_search_input, draw_segmented_row,
+        draw_sidebar_tab_badge, draw_slider_row, draw_switch_row, draw_tray_rule_row,
     };
 
     #[test]
@@ -268,8 +268,8 @@ mod tests {
 
                     let mut nav = FlexCol::new(side_r, m.px(6));
                     draw_search_input(ctx, 1, Some(2), nav.next(m.px(34)), "auto", "Search...", false);
-                    draw_sidebar_tab(ctx, 10, nav.next(m.px(38)), '\u{E790}', "Appearance", true);
-                    draw_sidebar_tab(ctx, 11, nav.next(m.px(38)), '\u{E737}', "Layout & Dock", false);
+                    draw_sidebar_tab_badge(ctx, 10, nav.next(m.px(38)), '\u{E790}', "Appearance", true, None);
+                    draw_sidebar_tab_badge(ctx, 11, nav.next(m.px(38)), '\u{E737}', "Layout & Dock", false, Some(("6", ctx.tok.ink_secondary)));
 
                     let mut col = FlexCol::new(main_r, m.px(10));
                     let zones = [
@@ -319,7 +319,7 @@ mod tests {
                     draw_switch_row(ctx, 120, rows.next(m.px(44)), "Sync Windows Apps & Shell", "Updates AppsUseLightTheme", true, 1.0);
                     draw_slider_row(ctx, 130, 131, 132, rows.next(m.px(44)), "Bar Opacity", "Translucent acrylic blur", "85%", 0.85);
                     draw_tray_rule_row(ctx, 140, rows.next(m.px(44)), "Windows Security", "SecurityHealthSystray.exe", 1, ["Bar", "Drawer", "Hide"]);
-                    draw_hotkey_recorder_row(ctx, 150, 151, rows.next(m.px(44)), "Toggle AutoDark", "Win + Shift + D", false, None, "Reset");
+                    draw_hotkey_recorder_row_ex(ctx, 150, 151, 152, 153, rows.next(m.px(44)), "Toggle AutoDark", "Win + Shift + D", false, None, ["Reset", "Take", "Swap"], true);
 
                     let btn_row = col.next(m.px(34));
                     draw_button(ctx, 160, RectI::from_xywh(btn_row.left, btn_row.top, m.px(140), m.px(34)), "Export .wrprofile", ButtonKind::Primary, true);

@@ -7,15 +7,10 @@
 //!
 //! Intentionally outside `shortcuts.txt`:
 //! - Standard Windows clipboard, selection, and dialog keys (`Ctrl+C`/`X`/`V`/`A`, `Ctrl+Insert`/`Shift+Insert`, `Esc`,
-//!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`,
-//!   date-group folding).
+//!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
-//!   `Win+1..9` bar apps, `CapsLock`/volume OSD,
-//!   Explorer `Ctrl+Shift+1..4`/`6` view-size and desktop-scale presets).
-//! - Guarded secondary fallbacks (`Win+Q` for `SearchWinS`, `Win+;` for `BarEmoji`, Explorer `Ctrl+N`/`Ctrl+D`/`F3`/`F4`/`Alt+D`/
-//!   `Alt+Up`, PhotoView `Space`/`PgDn`/`Backspace`/`PgUp`/`0`) that yield when overridden or disabled.
-//! - Excluded tools: `wintools`, `rust-settings`, `rust-shortcuts`, `rust-search` user mod hotkeys/hotstrings,
-//!   and non-interactive utilities (`ReShell`, `debloat`, `purge`, `rs-du`, `rs-wallpaper`, `oxid-settings`).
+//!   `Win+1..9` bar apps, `CapsLock`/volume OSD).
+//! - Non-interactive recovery utility (`ReShell`).
 use crate::t;
 
 mod catalog;
@@ -25,11 +20,10 @@ mod store;
 pub(crate) use catalog::{pf, program_file};
 pub use catalog::{
     ALL, Action, TOOLS, Table, Tool, conflict_for, defaults, format_table, parse_table,
-    template_text,
 };
 pub use store::{
-    allow_broadcast, cached, cached_table, current_mods, file, get, msg, open_file_in_notepad,
-    reload, reset_all, reset_tool, set, snapshot,
+    allow_broadcast, cached, cached_table, current_mods, file, get, msg, reload, reset_all,
+    reset_tool, set, snapshot,
 };
 
 /// RegisterHotKey modifier bits.
@@ -177,7 +171,7 @@ impl Shortcut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::store::{needs_seed, write_atomic};
+    use super::store::write_atomic;
     const A: u32 = MOD_ALT;
     const C: u32 = MOD_CONTROL;
     const S: u32 = MOD_SHIFT;
@@ -247,30 +241,6 @@ mod tests {
         write_atomic(&nested, "topbar.toggle = Win+Alt+T\n").unwrap();
         assert_eq!(std::fs::read_to_string(&nested).unwrap(), "topbar.toggle = Win+Alt+T\n");
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn only_a_missing_or_blank_file_gets_the_template_not_an_unreadable_one() {
-        let f = std::env::temp_dir().join(format!("winrust-shortcuts-seed-{}.txt", std::process::id()));
-        let _ = std::fs::remove_file(&f);
-        let missing = needs_seed(&f);
-        std::fs::write(&f, " \r\n").unwrap();
-        let blank = needs_seed(&f);
-        std::fs::write(&f, b"\xff\xfe#\0").unwrap(); // UTF-16
-        let unreadable = needs_seed(&f);
-        let _ = std::fs::remove_file(&f);
-        assert_eq!((missing, blank, unreadable), (true, true, false));
-    }
-
-    #[test]
-    fn template_lists_all_actions_and_parses_to_defaults() {
-        let txt = template_text(&defaults());
-        for a in ALL {
-            assert!(txt.contains(a.id()), "missing {}", a.id());
-        }
-        assert_eq!(parse_table(&txt), defaults());
-        let edited = format!("{txt}\ntopbar.toggle = Ctrl+Shift+T\n");
-        assert_eq!(parse_table(&edited)[Action::BarToggle as usize], sc(C | S, 0x54));
     }
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

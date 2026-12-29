@@ -46,7 +46,7 @@ fn studio_search_collapsed_preview_and_locked_banner_audit_cleanly() {
     let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
     let mut state = StudioState {
         search_query: "auto".into(),
-        search_focused: true,
+        active_input: ActiveInput::GlobalSearch,
         preview_collapsed: true,
         locked: true,
         anchor_highlight: Some(StudioAnchor::AutoDark),
@@ -100,13 +100,21 @@ fn gpo_lock_allows_navigation_filters_export_and_restore_only() {
         StudioAction::JumpAnchor(StudioAnchor::AutoDark),
         StudioAction::TogglePreviewCollapse,
         StudioAction::ToggleShareDrawer,
+        StudioAction::ToggleModifiedOnly,
         StudioAction::SetTrayFilter(2),
         StudioAction::SetShortcutGroup(1),
         StudioAction::FocusSearch,
         StudioAction::ClearSearch,
+        StudioAction::FocusTraySearch,
+        StudioAction::ClearTraySearch,
+        StudioAction::FocusShortcutSearch,
+        StudioAction::ClearShortcutSearch,
+        StudioAction::CancelImportProfile,
         StudioAction::DismissStatus,
         StudioAction::ExportProfile,
         StudioAction::CopyShareCode,
+        StudioAction::StartWatchdog,
+        StudioAction::LaunchInstaller,
         StudioAction::PauseAndRestore,
         StudioAction::SetLang(i18n::Lang::En),
     ] {
@@ -114,12 +122,16 @@ fn gpo_lock_allows_navigation_filters_export_and_restore_only() {
     }
     for mutating in [
         StudioAction::ApplyPreset(winrust_common::profile::WorkspacePreset::Win11Pro),
+        StudioAction::SaveCustomPreset,
+        StudioAction::DeleteCustomPreset("x".into()),
+        StudioAction::ConfirmImportProfile,
         StudioAction::ImportProfile,
         StudioAction::PasteShareCode,
         StudioAction::SetStyle(Style::Win11Dark),
         StudioAction::StepOpacity(5),
         StudioAction::FixColorContrast,
         StudioAction::CollapseAllTrayToOverflow,
+        StudioAction::ToggleTraySensitive("wechat.exe".into()),
         StudioAction::ResetAllShortcuts,
         StudioAction::ToggleOpt(Opt::FlatBar),
         StudioAction::ResetPillar(0),
@@ -133,7 +145,9 @@ fn gpo_lock_allows_navigation_filters_export_and_restore_only() {
 fn studio_live_stage_audits_cleanly_on_all_four_edges() {
     let zones = [
         winrust_ui::widgets::StageZoneSpec { id: 1, label: "Start", glyph: '\u{E71D}', weight: 2, highlighted: false },
-        winrust_ui::widgets::StageZoneSpec { id: 2, label: "Apps", glyph: '\u{E737}', weight: 4, highlighted: true },
+        winrust_ui::widgets::StageZoneSpec { id: 2, label: "Apps", glyph: '\u{E737}', weight: 3, highlighted: true },
+        winrust_ui::widgets::StageZoneSpec { id: 6, label: "25:00", glyph: '\0', weight: 2, highlighted: false },
+        winrust_ui::widgets::StageZoneSpec { id: 7, label: "2/4", glyph: '\0', weight: 2, highlighted: false },
         winrust_ui::widgets::StageZoneSpec { id: 3, label: "Stats", glyph: '\u{E9D9}', weight: 2, highlighted: false },
         winrust_ui::widgets::StageZoneSpec { id: 4, label: "Tray", glyph: '\u{E712}', weight: 2, highlighted: false },
         winrust_ui::widgets::StageZoneSpec { id: 5, label: "Clock", glyph: '\u{E823}', weight: 2, highlighted: false },
@@ -143,29 +157,107 @@ fn studio_live_stage_audits_cleanly_on_all_four_edges() {
         let w = (720.0 * scale).round() as i32;
         let h = (120.0 * scale).round() as i32;
         for side_idx in 0..4usize {
+            let cfg = winrust_ui::widgets::LiveStageConfig {
+                title: "Preview",
+                privacy_badge: Some("Privacy hidden"),
+                collapse_id: 99,
+                collapse_label: "Hide",
+                collapsed: false,
+                side_idx,
+                floating: side_idx == 0,
+                fit_content: side_idx == 0,
+                square_corners: side_idx == 1,
+                flat: false,
+                dim_idle: false,
+                indicator_style: side_idx as u8,
+                bar_bg: tok.bg_card,
+                bar_fg: tok.ink_primary,
+                bar_accent: tok.accent,
+            };
             let (_frame, audit) = audit_scene(&tok, w, h, |ctx| {
                 let r = RectI::from_xywh(8, 8, w - 16, h - 16);
-                winrust_ui::widgets::draw_studio_live_stage(
-                    ctx,
-                    r,
-                    "Preview",
-                    99,
-                    "Hide",
-                    false,
-                    &zones,
-                    side_idx,
-                    side_idx == 0,
-                    false,
-                    tok.bg_card,
-                    tok.ink_primary,
-                    tok.accent,
-                );
+                winrust_ui::widgets::draw_studio_live_stage(ctx, r, &cfg, &zones);
             });
             assert!(
                 audit.is_ok(),
                 "stage side={side_idx} scale={scale} violations: {:?}",
                 audit.violations
             );
+        }
+    }
+}
+
+#[test]
+fn studio_modified_view_diff_drawer_and_custom_preset_audit_cleanly() {
+    let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
+    // 1. Modified-only view
+    let mut s_mod = StudioState { show_modified_only: true, ..StudioState::default() };
+    let (_f, a) = audit_scene(&tok, 960, 680, |ctx| render_studio(&mut s_mod, ctx));
+    assert!(a.is_ok(), "modified view violations: {:?}", a.violations);
+
+    // 2. Share drawer with Pre-Import Diff preview + error message
+    let mut s_diff = StudioState {
+        share_drawer_open: true,
+        share_error: Some("SHA-256 mismatch".into()),
+        pending_import: Some((
+            "Clipboard".into(),
+            winrust_common::profile::ProfileSnapshot::for_preset(
+                winrust_common::profile::WorkspacePreset::FloatingDock,
+            ),
+        )),
+        ..StudioState::default()
+    };
+    let (_f, a) = audit_scene(&tok, 960, 680, |ctx| render_studio(&mut s_diff, ctx));
+    assert!(a.is_ok(), "diff drawer violations: {:?}", a.violations);
+
+    // 3. Custom preset card with non-overlapping delete button
+    let (_f, a) = audit_scene(&tok, 420, 120, |ctx| {
+        winrust_ui::widgets::draw_preset_card_ex(
+            ctx, 50, RectI::from_xywh(10, 10, 380, 92),
+            "My Dual Screen", "Bottom · 88%", tok.bg_card, tok.accent,
+            true, false, true, true, Some("Mine"), Some(51),
+        );
+    });
+    assert!(a.is_ok(), "custom preset delete button violations: {:?}", a.violations);
+
+    // 4. Rich tray row with monogram + privacy chip + 3-state segment
+    let (_f, a) = audit_scene(&tok, 700, 64, |ctx| {
+        winrust_ui::widgets::draw_tray_row_ex(
+            ctx, 70, 73, RectI::from_xywh(8, 8, 680, 44),
+            "WeChat", "wechat.exe", winrust_ui::widgets::monogram_color("wechat.exe"),
+            true, "Priv", 0, ["Bar", "Drawer", "Hide"], true,
+        );
+    });
+    assert!(a.is_ok(), "tray row ex violations: {:?}", a.violations);
+}
+
+#[test]
+fn dump_studio_pngs_when_requested() {
+    let Ok(out_dir) = std::env::var("WINRUST_DUMP_STUDIO_PNGS") else { return };
+    let out = std::path::PathBuf::from(out_dir);
+    let _ = std::fs::create_dir_all(&out);
+    let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
+    for tab in 0..TAB_COUNT {
+        let sub_count = tab_sub_labels(tab).len().max(1);
+        for sub in 0..sub_count {
+            let mut sub_tabs = [0; TAB_COUNT];
+            sub_tabs[tab] = sub;
+            let mut state = StudioState {
+                active_pillar: tab,
+                sub_tabs,
+                share_drawer_open: tab == 0 && sub == 0,
+                pending_import: (tab == 0 && sub == 0).then(|| (
+                    "Clipboard".into(),
+                    winrust_common::profile::ProfileSnapshot::for_preset(
+                        winrust_common::profile::WorkspacePreset::FloatingDock,
+                    ),
+                )),
+                ..StudioState::default()
+            };
+            let (frame, audit) = audit_scene(&tok, 960, 720, |ctx| render_studio(&mut state, ctx));
+            assert!(audit.is_ok(), "dump tab={tab} sub={sub}: {:?}", audit.violations);
+            let p = out.join(format!("tab-{tab}-sub-{sub}.png"));
+            std::fs::write(&p, frame.to_png()).unwrap();
         }
     }
 }

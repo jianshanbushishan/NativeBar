@@ -54,7 +54,7 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
             relook(true);
         }
         3 => {
-            off!(Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats);
+            off!(Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats, Opt::PomoPill, Opt::TodoPill);
             crate::pomodoro::reset();
             crate::widgets::poll();
             second::invalidate();
@@ -62,7 +62,7 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
         }
         4 => {
             clock_format::reset();
-            off!(Opt::NoClock, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump);
+            off!(Opt::NoClock, Opt::ShowLunar, Opt::CalClock, Opt::CalNoNotifs, Opt::CalJump);
             second::invalidate();
             relook(true);
         }
@@ -85,9 +85,10 @@ pub(super) unsafe fn reset_pillar(tab: usize) {
                 Opt::MenuClick, Opt::PreviewDelay, Opt::WheelWindow, Opt::WheelVolIcon, Opt::WheelBright,
                 Opt::DragCancel, Opt::NoKill, Opt::NoVolKeys, Opt::NoWinNum, Opt::ClassicFlyouts,
                 Opt::Attention, Opt::BigAltTab, Opt::NoAltHover, Opt::NoToasts, Opt::NoLowBattery,
-                Opt::NoMenuHints, Opt::OpenHere
+                Opt::NoMenuHints, Opt::OpenHere, Opt::NoGameSilent, Opt::BatterySaver, Opt::PrivacyMode
             );
             refresh_buttons();
+            fly_refresh();
             second::invalidate();
             relook(false);
         }
@@ -106,6 +107,8 @@ pub(super) unsafe fn reset_everything() {
     let _ = autodark::save_config(&autodark::AutoDarkConfig::default());
     let _ = std::fs::remove_file(profile::tray_rules_path());
     profile::reload_tray_rules();
+    let _ = std::fs::remove_file(winrust_common::custom_presets::tray_privacy_path());
+    profile::reload_tray_privacy();
     let _ = shortcuts::reset_all();
     crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
     crate::barmon::set_chosen("");

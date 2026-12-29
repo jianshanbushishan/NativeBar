@@ -113,24 +113,6 @@ pub fn parse_table(text: &str) -> Table {
     t
 }
 
-/// Commented reference of every shortcut, used when opening `shortcuts.txt` directly in an editor.
-pub fn template_text(t: &Table) -> String {
-    let mut out = String::from(
-        "# WinRust keyboard shortcuts\n\
-         # Remove the leading '#' on a line to set a shortcut, or set it to 'none' to disable.\n\
-         # Example: topbar.toggle = Ctrl+Shift+T\n",
-    );
-    for tool in TOOLS {
-        out.push_str(&format!("\n# [{}]\n", tool.id()));
-        for &act in &ALL {
-            if act.tool() == tool {
-                out.push_str(&format!("# {} = {}\n", act.id(), t[act as usize].format()));
-            }
-        }
-    }
-    out
-}
-
 /// Only what differs from the defaults.
 pub fn format_table(t: &Table) -> String {
     ALL.into_iter().filter(|a| t[*a as usize] != a.default()).map(|a| format!("{} = {}\n", a.id(), t[a as usize].format())).collect()

@@ -1,5 +1,5 @@
-//! Studio Tab 1 — Layout & Multi-Monitor (`sub 0`: Visual 4-edge picker, docking & sizing;
-//! `sub 1`: Primary monitor topology & secondary bar modules in compact 2-column grids).
+//! Studio Tab 1 — Layout & Multi-Monitor (`sub 0`: Visual 4-edge picker with center label,
+//! docking & sizing; `sub 1`: Clickable monitor topology cards & secondary bar modules).
 
 use super::*;
 use winrust_common::{
@@ -7,8 +7,9 @@ use winrust_common::{
     style::{self as st, AutoHide, BAR_SIZES, ICON_SIZES, Side},
 };
 use winrust_ui::{
-    layout::FlexCol,
-    widgets::{UiCtx, draw_edge_picker, draw_segmented_row, draw_switch_tile, row_cells},
+    TextAlign,
+    layout::{FlexCol, grid_cells, grid_total_height},
+    widgets::{UiCtx, draw_edge_picker, draw_monitor_card, draw_segmented_row, draw_switch_tile, row_cells},
 };
 
 pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, sub: usize) {
@@ -42,12 +43,11 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         ctx,
         col,
         state.is_highlighted(StudioAnchor::Layout),
-        ('\u{E740}', t!("Положение и размер", "Docking & Sizing", zh: "停靠边缘与尺寸"), None),
+        ('\u{E740}', t!("Положение и размер", "Docking & Sizing", zh: "停靠边缘、形态与尺寸"), None),
         &heights,
         |ctx, inner| {
-            // Left: clickable miniature screen edges | Right: Floating & FitContent switch tiles
             let top_r = inner.next(top_h);
-            let (edge_r, right_r) = top_r.split_left(m.px(184), m.px(14));
+            let (edge_r, right_r) = top_r.split_left(m.px(208), m.px(14));
             let s_idx = match st::side() {
                 Side::Bottom => 0,
                 Side::Top => 1,
@@ -64,6 +64,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 edge_r,
                 s_idx,
                 [side_name(Side::Bottom), side_name(Side::Top), side_name(Side::Left), side_name(Side::Right)],
+                t!("Экран", "Screen", zh: "屏幕"),
                 !state.locked,
             );
 
@@ -75,7 +76,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 ctx,
                 2010,
                 rc.next(tile_h),
-                t!("Плавающая капсула", "Floating Dock", zh: "悬浮胶囊模式"),
+                t!("Плавающая капсула", "Floating Dock", zh: "悬浮胶囊模式 (Dock)"),
                 t!("Отступ от края экрана", "Lifted pill style", zh: "与边缘留白并圆角显示"),
                 fl,
                 fl_t,
@@ -110,7 +111,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
                 inner.next(row_h),
                 t!("Автоскрытие", "Auto-Hide", zh: "智能自动隐藏"),
                 "",
-                &[t!("Выкл.", "Off", zh: "关闭"), t!("Умное", "Smart", zh: "遮挡时"), t!("Всегда", "Always", zh: "始终")],
+                &[t!("Выкл.", "Off", zh: "关闭"), t!("Умное", "Smart", zh: "窗口遮挡时"), t!("Всегда", "Always", zh: "始终隐藏")],
                 ah_idx,
             );
 
@@ -167,13 +168,33 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
 
 fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
-    let row_h = m.row_min_h;
     let tile_h = m.px(44);
+    let mon_card_h = m.px(58);
     let sec_on = second::enabled();
     let mons = unsafe { crate::barmon::all() };
 
-    let mut heights = vec![row_h, tile_h, tile_h];
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let chosen_dev = crate::barmon::chosen();
+    if mons.is_empty() {
+        entries.push((String::new(), t!("Основной монитор", "Primary Display", zh: "主显示器").into(), "—".into()));
+    } else {
+        for (i, (dev, rect, is_pri)) in mons.iter().take(3).enumerate() {
+            let w = rect[2] - rect[0];
+            let h = rect[3] - rect[1];
+            let name = if *is_pri {
+                tf!("Монитор {} (осн.)", "Display {} (Primary)", zh: "主显示器 #{}", i + 1)
+            } else {
+                tf!("Монитор {}", "Display {}", zh: "副屏 #{}", i + 1)
+            };
+            entries.push((dev.clone(), name, format!("{w}×{h}")));
+        }
+    }
+    let mon_cols = entries.len().clamp(1, 3);
+    let mon_grid_h = grid_total_height(mon_cols, mon_card_h, m.gap_row, entries.len());
+
+    let mut heights = vec![mon_grid_h, tile_h, tile_h];
     if sec_on {
+        heights.push(m.px(20));
         heights.push(tile_h);
         heights.push(tile_h);
     }
@@ -181,21 +202,29 @@ fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
         ctx,
         col,
         state.is_highlighted(StudioAnchor::MultiMonitor),
-        ('\u{E7F4}', t!("Несколько мониторов", "Multi-Monitor", zh: "多显示器"), None),
+        ('\u{E7F4}', t!("Несколько мониторов", "Multi-Monitor", zh: "选择主任务栏显示器"), None),
         &heights,
         |ctx, inner| {
-            let mut devs = vec![String::new()];
-            let mut labels = vec![t!("Основной", "Primary", zh: "主显示器").to_string()];
-            for (i, (dev, _, _)) in mons.iter().take(3).enumerate() {
-                devs.push(dev.clone());
-                labels.push(format!("#{}", i + 1));
+            let mg = inner.next(mon_grid_h);
+            let cells = grid_cells(mg, mon_cols, mon_card_h, m.gap_row, m.gap_row, entries.len());
+            for (i, ((dev, name, res), &cell)) in entries.into_iter().zip(cells.iter()).enumerate() {
+                let id = 2100 + i as u32;
+                let selected = match &chosen_dev {
+                    None => i == 0 || mons.get(i).is_some_and(|m| m.2),
+                    Some(c) => *c == dev,
+                };
+                state.bind(id, StudioAction::SetMonitor(dev));
+                draw_monitor_card(
+                    ctx,
+                    id,
+                    cell,
+                    &name,
+                    &res,
+                    selected.then_some(t!("Главн.", "Main", zh: "主栏")),
+                    selected,
+                    !state.locked,
+                );
             }
-            let cur_mon = crate::barmon::chosen().and_then(|c| devs.iter().position(|d| *d == c)).unwrap_or(0);
-            for (i, dev) in devs.into_iter().enumerate() {
-                state.bind(2100 + i as u32, StudioAction::SetMonitor(dev));
-            }
-            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            draw_segmented_row(ctx, 2100, inner.next(row_h), t!("Главный монитор", "Primary Monitor", zh: "主任务栏显示器"), "", &refs, cur_mon);
 
             let c1 = row_cells(inner.next(tile_h), 2, m.gap_row);
             let sec_t = state.switch_val(2110, sec_on);
@@ -213,11 +242,12 @@ fn draw_monitors(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol
             draw_switch_tile(ctx, 2112, inner.next(tile_h), t!("Alt+Tab по монитору", "Per-Monitor Alt+Tab", zh: "Alt+Tab 按屏隔离"), "", at_mon, at_t, !state.locked);
 
             if sec_on {
+                ctx.cv.text(t!("Модули на втором экране", "Secondary Bar Modules", zh: "副屏显示模块"), inner.next(m.px(20)).inset(m.px(4), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
                 let items = [
-                    (2120, Opt::SecondNoStart, t!("Пуск", "Start", zh: "副屏开始按钮")),
-                    (2122, Opt::SecondNoPins, t!("Закреплённые", "Pinned Apps", zh: "副屏固定应用")),
-                    (2123, Opt::SecondNoTray, t!("Трей", "System Tray", zh: "副屏系统托盘")),
-                    (2124, Opt::SecondNoClock, t!("Часы", "Clock", zh: "副屏时钟")),
+                    (2120, Opt::SecondNoStart, t!("Пуск", "Start", zh: "开始按钮")),
+                    (2122, Opt::SecondNoPins, t!("Закреплённые", "Pinned Apps", zh: "固定应用")),
+                    (2123, Opt::SecondNoTray, t!("Трей", "System Tray", zh: "系统托盘")),
+                    (2124, Opt::SecondNoClock, t!("Часы", "Clock", zh: "时钟")),
                 ];
                 for pair in items.chunks(2) {
                     let cells = row_cells(inner.next(tile_h), 2, m.gap_row);

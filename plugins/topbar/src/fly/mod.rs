@@ -261,17 +261,6 @@ pub(super) unsafe fn start_preferences_changed() {
 
 pub(crate) fn clear_windows_recent() { start::clear_windows_recent(); }
 
-/// Update Start without clearing its session history when switching between enabled layouts.
-#[allow(dead_code)]
-pub(crate) fn set_windows_recent_layout(layout: crate::StartRecentLayout) {
-    crate::set_opt(crate::Opt::StartRecent, layout as u32);
-    if is_open(Kind::Start) {
-        close_start_letters();
-        clamp_start_scroll(size(Kind::Start).0);
-        unsafe { invalidate() };
-    }
-}
-
 /// Keeps Start's selection and any open pin interaction in sync with the pinned-page setting.
 pub(crate) unsafe fn pinned_page_option_changed() {
     if !is_open(Kind::Start) {

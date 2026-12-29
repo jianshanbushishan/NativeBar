@@ -13,6 +13,12 @@ use winrust_common::{
 pub(super) unsafe fn apply_window_frame(h: HWND) {
     let dark = i32::from(!st::bar_style().light());
     let _ = DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
+    let title = if crate::opt(Opt::PrivacyMode) != 0 {
+        t!("WinRust Studio · Приватность", "WinRust Studio · Privacy On", zh: "WinRust Studio · 演示隐私中")
+    } else {
+        "WinRust Studio"
+    };
+    SetWindowTextW(h, wide(title).as_ptr());
 }
 
 /// Returns `false` for navigation, read-only export, language switch, and safety restore actions
@@ -25,13 +31,21 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::JumpAnchor(_)
             | StudioAction::TogglePreviewCollapse
             | StudioAction::ToggleShareDrawer
+            | StudioAction::ToggleModifiedOnly
             | StudioAction::SetTrayFilter(_)
             | StudioAction::SetShortcutGroup(_)
             | StudioAction::FocusSearch
             | StudioAction::ClearSearch
+            | StudioAction::FocusTraySearch
+            | StudioAction::ClearTraySearch
+            | StudioAction::FocusShortcutSearch
+            | StudioAction::ClearShortcutSearch
+            | StudioAction::CancelImportProfile
             | StudioAction::DismissStatus
             | StudioAction::ExportProfile
             | StudioAction::CopyShareCode
+            | StudioAction::StartWatchdog
+            | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
             | StudioAction::SetLang(_)
             | StudioAction::TogglePomodoro
@@ -78,9 +92,10 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::SelectPillar(idx) => {
             let mut s = studio.borrow_mut();
             s.active_pillar = idx.min(TAB_COUNT - 1);
+            s.show_modified_only = false;
             s.anchor_highlight = None;
             s.search_query.clear();
-            s.search_focused = false;
+            s.active_input = ActiveInput::None;
             s.scroll.offset = 0;
             s.recording_action = None;
         }
@@ -96,10 +111,11 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let p = anchor.pillar_index().min(TAB_COUNT - 1);
             s.active_pillar = p;
             s.sub_tabs[p] = anchor.sub_tab_index();
+            s.show_modified_only = false;
             s.anchor_highlight = Some(anchor);
             s.pending_scroll_anchor = Some(anchor);
             s.search_query.clear();
-            s.search_focused = false;
+            s.active_input = ActiveInput::None;
             s.recording_action = None;
         }
         StudioAction::TogglePreviewCollapse => {
@@ -109,6 +125,23 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::ToggleShareDrawer => {
             let mut s = studio.borrow_mut();
             s.share_drawer_open = !s.share_drawer_open;
+            if !s.share_drawer_open {
+                s.share_error = None;
+                s.pending_import = None;
+            }
+        }
+        StudioAction::ToggleModifiedOnly => {
+            let mut s = studio.borrow_mut();
+            s.show_modified_only = !s.show_modified_only;
+            s.search_query.clear();
+            s.active_input = ActiveInput::None;
+            s.scroll.offset = 0;
+        }
+        StudioAction::RevertModified(key) => {
+            studio.borrow_mut().push_undo();
+            modified::revert_key(key);
+            apply_window_frame(h);
+            studio.borrow_mut().set_status(t!("Настройка сброшена", "Reverted to default", zh: "已还原为默认值"), true);
         }
         StudioAction::UndoLast => {
             let prev = studio.borrow_mut().undo_stack.pop();
@@ -121,10 +154,22 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 studio.borrow_mut().set_status(t!("Отменено", "Undid last change", zh: "已撤销上一步更改"), true);
             }
         }
-        StudioAction::FocusSearch => studio.borrow_mut().search_focused = true,
+        StudioAction::FocusSearch => studio.borrow_mut().active_input = ActiveInput::GlobalSearch,
         StudioAction::ClearSearch => {
             let mut s = studio.borrow_mut();
             s.search_query.clear();
+            s.scroll.offset = 0;
+        }
+        StudioAction::FocusTraySearch => studio.borrow_mut().active_input = ActiveInput::TraySearch,
+        StudioAction::ClearTraySearch => {
+            let mut s = studio.borrow_mut();
+            s.tray_search.clear();
+            s.scroll.offset = 0;
+        }
+        StudioAction::FocusShortcutSearch => studio.borrow_mut().active_input = ActiveInput::ShortcutSearch,
+        StudioAction::ClearShortcutSearch => {
+            let mut s = studio.borrow_mut();
+            s.shortcut_search.clear();
             s.scroll.offset = 0;
         }
         StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
@@ -137,6 +182,31 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             second::invalidate();
             relook(true);
             studio.borrow_mut().set_status(tf!("Применён пресет: {}", "Applied preset: {}", zh: "已应用预设：{}", preset.title()), true);
+        }
+        StudioAction::SaveCustomPreset => {
+            let n = profile::list_custom_presets().len() + 1;
+            let name = tf!("Мой пресет #{n}", "My Preset #{n}", zh: "我的方案 #{n}");
+            let sub = format!("{} · {}%", side_name(st::side()), st::bar_opacity());
+            let snap = ProfileSnapshot::capture(capture_bar_opts());
+            match profile::save_custom_preset(&name, &sub, snap) {
+                Ok(_) => studio.borrow_mut().set_status(tf!("Сохранён пресет: {name}", "Saved preset: {name}", zh: "已保存自定义方案：{name}"), true),
+                Err(_) => studio.borrow_mut().set_status(t!("Не удалось сохранить пресет", "Failed to save custom preset", zh: "保存自定义方案失败"), false),
+            }
+        }
+        StudioAction::ApplyCustomPreset(pid) => {
+            if let Some(cp) = profile::list_custom_presets().into_iter().find(|p| p.id == pid) {
+                studio.borrow_mut().push_undo();
+                let _ = cp.snapshot.apply_shared();
+                apply_bar_opts(&cp.snapshot.bar_opts);
+                apply_window_frame(h);
+                second::invalidate();
+                relook(true);
+                studio.borrow_mut().set_status(tf!("Применён пресет: {}", "Applied preset: {}", zh: "已应用方案：{}", cp.name), true);
+            }
+        }
+        StudioAction::DeleteCustomPreset(pid) => {
+            let _ = profile::delete_custom_preset(&pid);
+            studio.borrow_mut().set_status(t!("Пресет удалён", "Custom preset deleted", zh: "已删除自定义方案"), true);
         }
         StudioAction::ExportProfile => {
             if let Some(path) = pick_file(h, true, "WinRust Profile (*.wrprofile)\0*.wrprofile\0All (*.*)\0*.*\0", "wrprofile", "WinRust.wrprofile") {
@@ -151,15 +221,17 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             if let Some(path) = pick_file(h, false, "WinRust Profile (*.wrprofile;*.wrbar)\0*.wrprofile;*.wrbar\0All (*.*)\0*.*\0", "wrprofile", "") {
                 match ProfileSnapshot::read_from_path(std::path::Path::new(&path)) {
                     Ok(snap) => {
-                        studio.borrow_mut().push_undo();
-                        let _ = snap.apply_shared();
-                        apply_bar_opts(&snap.bar_opts);
-                        apply_window_frame(h);
-                        second::invalidate();
-                        relook(true);
-                        studio.borrow_mut().set_status(t!("Профиль импортирован", "Profile imported successfully", zh: "配置快照导入成功"), true);
+                        let mut s = studio.borrow_mut();
+                        s.share_drawer_open = true;
+                        s.share_error = None;
+                        s.pending_import = Some((t!("Файл", "File", zh: "文件").into(), snap));
                     }
-                    Err(_) => studio.borrow_mut().set_status(t!("Неверный файл профиля или контрольная сумма", "Invalid profile or SHA-256 checksum mismatch", zh: "导入失败：格式无效或 SHA-256 校验未通过"), false),
+                    Err(_) => {
+                        let mut s = studio.borrow_mut();
+                        s.share_drawer_open = true;
+                        s.pending_import = None;
+                        s.share_error = Some(t!("Неверный файл или SHA-256", "Invalid file or SHA-256 mismatch", zh: "校验失败：文件格式无效或 SHA-256 不匹配").into());
+                    }
                 }
             }
         }
@@ -177,16 +249,38 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let text = crate::shared::get_clip_text_capped(h, 64 * 1024).unwrap_or_default();
             match ProfileSnapshot::from_share_code(&text) {
                 Ok(snap) => {
-                    studio.borrow_mut().push_undo();
-                    let _ = snap.apply_shared();
-                    apply_bar_opts(&snap.bar_opts);
-                    apply_window_frame(h);
-                    second::invalidate();
-                    relook(true);
-                    studio.borrow_mut().set_status(t!("Код профиля успешно применён", "Share code applied", zh: "分享码配置已应用"), true);
+                    let mut s = studio.borrow_mut();
+                    s.share_drawer_open = true;
+                    s.share_error = None;
+                    s.pending_import = Some((t!("Буфер", "Clipboard", zh: "剪贴板").into(), snap));
                 }
-                Err(_) => studio.borrow_mut().set_status(t!("В буфере нет корректного кода WINRUST-PROFILE-1", "Clipboard does not contain a valid WINRUST-PROFILE-1 code", zh: "剪贴板中未找到有效的 WINRUST-PROFILE-1 分享码"), false),
+                Err(_) => {
+                    let mut s = studio.borrow_mut();
+                    s.share_drawer_open = true;
+                    s.pending_import = None;
+                    s.share_error = Some(t!("Неверный код WINRUST-PROFILE-1", "No valid WINRUST-PROFILE-1 code in clipboard", zh: "校验失败：剪贴板中未找到有效的 WINRUST-PROFILE-1 分享码").into());
+                }
             }
+        }
+        StudioAction::ConfirmImportProfile => {
+            let pending = studio.borrow_mut().pending_import.take();
+            if let Some((_, snap)) = pending {
+                studio.borrow_mut().push_undo();
+                let _ = snap.apply_shared();
+                apply_bar_opts(&snap.bar_opts);
+                apply_window_frame(h);
+                second::invalidate();
+                relook(true);
+                let mut s = studio.borrow_mut();
+                s.share_drawer_open = false;
+                s.share_error = None;
+                s.set_status(t!("Профиль применён", "Profile applied successfully", zh: "配置快照已应用"), true);
+            }
+        }
+        StudioAction::CancelImportProfile => {
+            let mut s = studio.borrow_mut();
+            s.pending_import = None;
+            s.share_error = None;
         }
         StudioAction::SetAutoDarkMode(mode) => {
             let mut cfg = autodark::config();
@@ -201,6 +295,12 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::SetScheduleKind(kind) => {
             let mut cfg = autodark::config();
             cfg.schedule_kind = kind;
+            let _ = autodark::save_config(&cfg);
+            relook(false);
+        }
+        StudioAction::SetSunLat(lat_x10) => {
+            let mut cfg = autodark::config();
+            cfg.sun_lat_x10 = lat_x10.clamp(-600, 600);
             let _ = autodark::save_config(&cfg);
             relook(false);
         }
@@ -273,6 +373,10 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
             if matches!(o, Opt::NeverCombine | Opt::SideTitles) {
                 refresh_buttons();
+            }
+            if matches!(o, Opt::PrivacyMode) {
+                fly_refresh();
+                apply_window_frame(h);
             }
             second::invalidate();
             relook(true);
@@ -375,6 +479,14 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             second::invalidate();
             relook(true);
             studio.borrow_mut().set_status(t!("Все значки перенесены в меню", "Moved all tray icons to drawer", zh: "已将全部托盘图标移入抽屉"), true);
+        }
+        StudioAction::ToggleTraySensitive(key) => {
+            let _ = profile::toggle_tray_key_sensitive(&key);
+            if crate::opt(Opt::PrivacyMode) != 0 {
+                fly_refresh();
+                second::invalidate();
+                relook(true);
+            }
         }
         StudioAction::TogglePomodoro => {
             crate::pomodoro::toggle_run();
@@ -492,6 +604,34 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
         }
         StudioAction::SetResetTarget(t) => studio.borrow_mut().reset_target = t.min(7),
+        StudioAction::StartWatchdog => {
+            let candidate = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("reshell.exe")))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from(winrust_common::launch::program_files_dir()).join(r"topbar\reshell.exe"));
+            if candidate.is_file() && winrust_common::launch::executable_args(&candidate, &[]) {
+                studio.borrow_mut().set_status(t!("Автозащита запущена", "Crash recovery started", zh: "崩溃自动保护已启动"), true);
+            } else {
+                studio.borrow_mut().set_status(t!("Не найден reshell.exe", "reshell.exe not found", zh: "未找到保护程序 reshell.exe"), false);
+            }
+        }
+        StudioAction::LaunchInstaller => {
+            let candidate = winrust_common::install::self_exe();
+            let fallback = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("plugin-launcher.exe")));
+            let target = candidate.is_file().then_some(candidate).or_else(|| fallback.filter(|p| p.is_file()));
+            if let Some(exe) = target {
+                if winrust_common::launch::executable_args(&exe, &[]) {
+                    studio.borrow_mut().set_status(t!("Установщик открыт", "Installer opened", zh: "已打开正式安装向导"), true);
+                } else {
+                    studio.borrow_mut().set_status(t!("Не удалось запустить установщик", "Could not launch installer", zh: "无法启动安装向导"), false);
+                }
+            } else {
+                studio.borrow_mut().set_status(t!("Установщик не найден", "Installer executable not found", zh: "未找到安装向导程序"), false);
+            }
+        }
         StudioAction::PauseAndRestore => {
             let armed = {
                 let mut s = studio.borrow_mut();
