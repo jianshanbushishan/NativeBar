@@ -16,6 +16,7 @@ const app = (id, dir, n = 1) => [id, `${dir}app.ico`, `${dir}app.rc`, n];
 const APPS = [
   app("app", ""),
   app("topbar", "plugins/topbar/"),
+  ["studio", "assets/icons/studio/studio.ico", "plugins/topbar/app.rc", 2],
   app("reshell", "ReShell/", 0),
 ];
 
@@ -45,7 +46,7 @@ ${art}
   for (const j of ${JSON.stringify(jobs)}) {
     THEMES.x = j.look;
     const pal = palette("x", j.id, j.look.own ? "app" : "theme");
-    const svg = svgTemplate(j.v, j.id, "u", j.id === "app" ? "win" : null).replace(/\\{\\{(\\w+)\\}\\}/g, (_, k) => {
+    const svg = svgTemplate(j.v, j.id, "u", null).replace(/\\{\\{(\\w+)\\}\\}/g, (_, k) => {
       if (pal[k] === undefined) throw new Error("no colour " + k);
       return pal[k];
     });

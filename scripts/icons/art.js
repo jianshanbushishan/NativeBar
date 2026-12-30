@@ -1,9 +1,10 @@
 // SVG icon art by theguy000 (github.com/theguy000/prototype), variants A/B/C/E. Used by ../make-icons.mjs.
   const APP_COLORS = {
-    "app": "#0078D4", "explorer": "#E6A832", "settings": "#4E8BFF", "topbar": "#2BB3A8",
+    "app": "#0078D4", "explorer": "#E6A832", "settings": "#4E8BFF", "topbar": "#0EA5A4",
+    "studio": "#4F6DF5",
     "wiztree": "#22B8CF", "photoview": "#8B5CF6", "calc": "#3B82F6", "notepad": "#10B981",
     "regedit": "#0EA5E9", "events": "#F59E0B", "devices": "#6366F1", "disks": "#14B8A6",
-    "player": "#EC4899", "notify": "#F97316", "reshell": "#3B82F6", "chrome-rs": "#EF4444",
+    "player": "#EC4899", "notify": "#F97316", "reshell": "#10B981", "chrome-rs": "#EF4444",
     "debloat": "#22C55E", "oxid-settings": "#F97316", "purge": "#E11D48", "rs-du": "#06B6D4",
     "rs-shell": "#8B5CF6", "rtaskmgr": "#10B981", "rust-search": "#3B82F6"
   };
@@ -58,7 +59,20 @@
       rimLoOp:  light ? "0.82" : "0.34",
       glowTop:  light ? "0.26" : "0.38",
       glowBot:  light ? "0.14" : "0.22",
-      specOp:   light ? "0.80" : "0.42"
+      specOp:   light ? "0.80" : "0.42",
+      dockBg:   light ? "#FFFFFF" : "#15232A",
+      dockBgLo: light ? "#EBFAF8" : "#0F1A20",
+      dockRim:  light ? "#FFFFFF" : "#5EEAD4",
+      dockRimOp:light ? "0.88" : "0.36",
+      dockSlot1:light ? "#0F766E" : "#D6F5F2",
+      dockSlot2:light ? "#639097" : "#7EB5BD",
+      dockSlot3:light ? "#9BC0C6" : "#4E7B84",
+      dockStart:light ? "#0EA5A4" : "#2DD4BF",
+      dockStart2:light ? "#0284C7" : "#0EA5A4",
+      dockInd:  light ? "#0EA5A4" : "#2DD4BF",
+      brandRimOp:light ? "0.24" : "0.42",
+      studioRimOp:light ? "0.32" : "0.44",
+      studioGroove:light ? "#162163" : "#0F174A"
     };
   }
 
@@ -89,11 +103,30 @@
     return `${outer} L${cx.toFixed(2)} ${(cy + rHole).toFixed(2)} A${rHole} ${rHole} 0 0 0 ${cx.toFixed(2)} ${(cy - rHole).toFixed(2)} Z`;
   }
 
+  function winrustHalfGearPath(cx, cy, rOut, rIn, rHole) {
+    const angles = [-63, -21, 21, 63].map(d => (d * Math.PI) / 180);
+    const halfBase = (11.5 * Math.PI) / 180;
+    const halfTip = (7.2 * Math.PI) / 180;
+    const pt = (r, a) => `${(cx + Math.cos(a) * r).toFixed(2)} ${(cy + Math.sin(a) * r).toFixed(2)}`;
+    let d = `M${pt(rIn, -Math.PI / 2)}`;
+    for (const a of angles) {
+      d += ` A${rIn} ${rIn} 0 0 1 ${pt(rIn, a - halfBase)}`;
+      d += ` L${pt(rOut, a - halfTip)} L${pt(rOut, a + halfTip)} L${pt(rIn, a + halfBase)}`;
+    }
+    d += ` A${rIn} ${rIn} 0 0 1 ${pt(rIn, Math.PI / 2)}`;
+    d += ` L${cx.toFixed(2)} ${(cy + rHole).toFixed(2)} A${rHole} ${rHole} 0 0 0 ${cx.toFixed(2)} ${(cy - rHole).toFixed(2)} Z`;
+    return d;
+  }
+
   const G_A = gearPath(8, 25.5, 19.6, 0.56);
   const G_B = gearPath(8, 20.5, 15.8, 0.56);
   const G_C = gearPath(8, 25.5, 19.8, 0.52);
   const G_E = gearPath(8, 24.5, 18.8, 0.54);
   const HG_WINRUST = halfGearPath(33.5, 32, 23.5, 18.5, 9.5);
+  const HG_APP = winrustHalfGearPath(32.5, 32, 19.6, 14.8, 7.6);
+  const SHIELD_RESHELL = "M32 6.2C39.2 6.2 46.8 8.9 51.8 11.5C53.2 12.3 54 13.7 54 15.3V29.5C54 42.3 44.8 52.1 33.4 57.4C32.5 57.8 31.5 57.8 30.6 57.4C19.2 52.1 10 42.3 10 29.5V15.3C10 13.7 10.8 12.3 12.2 11.5C17.2 8.9 24.8 6.2 32 6.2Z";
+  const SHIELD_RESHELL_IN = "M32 10.6C38.1 10.6 44.5 12.9 48.7 15.1C49.5 15.5 50 16.4 50 17.3V29.4C50 39.8 42.4 48.0 32.8 52.6C32.3 52.9 31.7 52.9 31.2 52.6C21.6 48.0 14 39.8 14 29.4V17.3C14 16.4 14.5 15.5 15.3 15.1C19.5 12.9 25.9 10.6 32 10.6Z";
+  const RESHELL_ARROW = `<path d="M39.03 38.30A10.5 10.5 0 1 1 38.75 22.46" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/><path d="M42.24 26.56L42.93 18.67L34.41 25.31Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1.2" stroke-linejoin="round"/>`;
 
   function wrapA(u, inner) {
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -175,19 +208,29 @@
 
   function extraAInner(id, u, sub) {
     switch (id) {
-      case "app":
-        if (sub === "split") {
-          return `
-            <rect x="8" y="10" width="21" height="20" rx="5" fill="url(#a2_${u})"/>
-            <rect x="8" y="34" width="21" height="20" rx="5" fill="url(#a2_${u})" opacity="0.82"/>
-            <path d="${HG_WINRUST}" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2" stroke-linejoin="round"/>`;
-        }
-        return `
-          <rect x="8" y="8" width="22.5" height="22.5" rx="4" fill="url(#a2u_${u})"/>
-          <rect x="33.5" y="8" width="22.5" height="22.5" rx="4" fill="url(#a2u_${u})"/>
-          <rect x="8" y="33.5" width="22.5" height="22.5" rx="4" fill="url(#a2u_${u})"/>
-          <rect x="33.5" y="33.5" width="22.5" height="22.5" rx="4" fill="url(#a2u_${u})"/>
-          <path d="M12 10.2h14.5M37.5 10.2h14.5" stroke="{{onAcc}}" stroke-opacity="0.32" stroke-width="1.4" stroke-linecap="round"/>`;
+      case "app": return `
+        <defs>
+          <linearGradient id="wa1_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#3FB8FF"/><stop offset="100%" stop-color="#0074D4"/></linearGradient>
+          <linearGradient id="wa2_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#2290EC"/><stop offset="100%" stop-color="#005FB4"/></linearGradient>
+          <linearGradient id="wr_${u}" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0%" stop-color="#F27A3E"/><stop offset="55%" stop-color="#E0622D"/><stop offset="100%" stop-color="#C24618"/></linearGradient>
+        </defs>
+        <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
+        <rect x="12.5" y="14.5" width="17" height="16" rx="3.8" fill="url(#wa1_${u})"/>
+        <rect x="12.5" y="33.5" width="17" height="16" rx="3.8" fill="url(#wa2_${u})"/>
+        <path d="M16 16.1h10" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="1.2" stroke-linecap="round"/>
+        <path d="${HG_APP}" fill="url(#wr_${u})" stroke="#C24618" stroke-opacity="0.35" stroke-width="0.8" stroke-linejoin="round"/>`;
+      case "studio": return `
+        <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
+        <rect x="9.5" y="9.5" width="45" height="45" rx="10" fill="{{accSoft}}" opacity="0.58"/>
+        <rect x="14.5" y="17.3" width="35" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.48"/>
+        <rect x="14.5" y="17.3" width="9" height="4.4" rx="2.2" fill="url(#a2_${u})"/>
+        <rect x="14.5" y="29.8" width="35" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.48"/>
+        <rect x="14.5" y="29.8" width="27" height="4.4" rx="2.2" fill="url(#a2_${u})"/>
+        <rect x="14.5" y="42.3" width="35" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.48"/>
+        <rect x="14.5" y="42.3" width="14" height="4.4" rx="2.2" fill="url(#a2_${u})"/>
+        <circle cx="23" cy="19.5" r="5.2" fill="url(#a2_${u})"/><circle cx="23" cy="19.5" r="2.1" fill="#FFFFFF"/>
+        <circle cx="41" cy="32" r="5.2" fill="url(#a2_${u})"/><circle cx="41" cy="32" r="2.1" fill="#FFFFFF"/>
+        <circle cx="28" cy="44.5" r="5.2" fill="url(#a2_${u})"/><circle cx="28" cy="44.5" r="2.1" fill="#FFFFFF"/>`;
       case "wiztree": return `
         <rect x="7" y="9" width="50" height="46" rx="8" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
         <rect x="12" y="14" width="22" height="36" rx="4" fill="url(#a2_${u})"/>
@@ -233,11 +276,9 @@
         <path d="M25.5 45a6.5 6.5 0 0 0 13 0" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
         <circle cx="46" cy="16" r="6.5" fill="{{paper}}" stroke="{{acc}}" stroke-width="2.2"/>`;
       case "reshell": return `
-        <rect x="16" y="9" width="40" height="32" rx="7" fill="{{accSoft}}" stroke="{{rim}}" stroke-width="1.1"/>
-        <rect x="8" y="21" width="42" height="34" rx="7" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
-        <path d="M8 28a7 7 0 0 1 7-7h28a7 7 0 0 1 7 7v4H8v-4Z" fill="url(#a2_${u})"/>
-        <circle cx="15" cy="26.5" r="1.8" fill="{{onAcc}}"/>
-        <circle cx="21" cy="26.5" r="1.8" fill="{{onAcc}}" opacity="0.7"/>`;
+        <path d="${SHIELD_RESHELL}" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2" stroke-linejoin="round"/>
+        <path d="${SHIELD_RESHELL_IN}" fill="url(#a2_${u})"/>
+        <g transform="translate(32,31) scale(0.84) translate(-32,-30.5)">${RESHELL_ARROW}</g>`;
       case "chrome-rs": return `
         <circle cx="32" cy="32" r="24" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.3"/>
         <circle cx="32" cy="32" r="18" fill="none" stroke="url(#a2_${u})" stroke-width="5.5"/>
@@ -282,6 +323,37 @@
   }
 
   function extraB(id, u, sub) {
+    if (id === "app") {
+      return wrapB(u, `
+        <defs>
+          <linearGradient id="bw1_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#4CC2FF"/><stop offset="100%" stop-color="#0078D4"/></linearGradient>
+          <linearGradient id="bw2_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#2899F5"/><stop offset="100%" stop-color="#0060B8"/></linearGradient>
+          <linearGradient id="br_${u}" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0%" stop-color="#F58245"/><stop offset="55%" stop-color="#E0622D"/><stop offset="100%" stop-color="#C24618"/></linearGradient>
+        </defs>
+        <rect x="12.5" y="14.5" width="17" height="16" rx="3.8" fill="url(#bw1_${u})"/>
+        <rect x="12.5" y="33.5" width="17" height="16" rx="3.8" fill="url(#bw2_${u})"/>
+        <path d="M16 16.1h10" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.2" stroke-linecap="round"/>
+        <path d="${HG_APP}" fill="url(#br_${u})" stroke="#C24618" stroke-opacity="0.3" stroke-width="0.8" stroke-linejoin="round"/>`);
+    }
+    if (id === "studio") {
+      return wrapB(u, `
+        <rect x="14" y="17.8" width="36" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.52"/>
+        <rect x="14" y="17.8" width="10" height="4.4" rx="2.2" fill="url(#ba_${u})"/>
+        <rect x="14" y="29.8" width="36" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.52"/>
+        <rect x="14" y="29.8" width="27" height="4.4" rx="2.2" fill="url(#ba_${u})"/>
+        <rect x="14" y="41.8" width="36" height="4.4" rx="2.2" fill="{{rim}}" opacity="0.52"/>
+        <rect x="14" y="41.8" width="15" height="4.4" rx="2.2" fill="url(#ba_${u})"/>
+        <circle cx="23.5" cy="20" r="5.3" fill="#FFFFFF" stroke="{{rim}}" stroke-width="0.7"/><circle cx="23.5" cy="20" r="2.3" fill="url(#ba_${u})"/>
+        <circle cx="40.5" cy="32" r="5.3" fill="#FFFFFF" stroke="{{rim}}" stroke-width="0.7"/><circle cx="40.5" cy="32" r="2.3" fill="url(#ba_${u})"/>
+        <circle cx="28.5" cy="44" r="5.3" fill="#FFFFFF" stroke="{{rim}}" stroke-width="0.7"/><circle cx="28.5" cy="44" r="2.3" fill="url(#ba_${u})"/>`);
+    }
+    if (id === "reshell") {
+      return wrapB(u, `
+        <g transform="translate(6.4,6.4) scale(0.80)">
+          <path d="${SHIELD_RESHELL}" fill="url(#ba_${u})"/>
+          ${RESHELL_ARROW}
+        </g>`);
+    }
     const inner = extraAInner(id, u, sub)
       .replace(/url\(#a1_[^)]+\)/g, "{{paper}}")
       .replace(/url\(#a2_/g, "url(#ba_")
@@ -291,18 +363,57 @@
 
   function extraC(id, u, sub) {
     switch (id) {
-      case "app":
-        if (sub === "split") {
-          return wrapC(u, `
-            <polygon points="10,10 29,10 29,30 8,30 8,12" fill="url(#c1_${u})"/>
-            <polygon points="8,34 29,34 29,54 10,54 8,52" fill="url(#c1_${u})" opacity="0.82"/>
-            <path d="${HG_WINRUST}" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.2" stroke-linejoin="miter"/>`);
-        }
-        return wrapC(u, `
-          <polygon points="11,8 30.5,8 30.5,30.5 8,30.5 8,11" fill="url(#c1u_${u})"/>
-          <polygon points="33.5,8 53,8 56,11 56,30.5 33.5,30.5" fill="url(#c1u_${u})"/>
-          <polygon points="8,33.5 30.5,33.5 30.5,56 11,56 8,53" fill="url(#c1u_${u})"/>
-          <polygon points="33.5,33.5 56,33.5 56,53 53,56 33.5,56" fill="url(#c1u_${u})"/>`);
+      case "app": return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="ca_bg_${u}" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0%" stop-color="#202E47"/><stop offset="52%" stop-color="#141E30"/><stop offset="100%" stop-color="#0D1422"/></linearGradient>
+          <radialGradient id="ca_gl1_${u}" cx="28%" cy="32%" r="48%"><stop offset="0%" stop-color="#38A8FF" stop-opacity="0.24"/><stop offset="100%" stop-color="#38A8FF" stop-opacity="0"/></radialGradient>
+          <radialGradient id="ca_gl2_${u}" cx="74%" cy="62%" r="46%"><stop offset="0%" stop-color="#F07339" stop-opacity="0.22"/><stop offset="100%" stop-color="#F07339" stop-opacity="0"/></radialGradient>
+          <linearGradient id="ca_rim_${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="{{brandRimOp}}"/><stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.08"/><stop offset="100%" stop-color="#94A3B8" stop-opacity="0.18"/></linearGradient>
+          <linearGradient id="ca_w1_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#52C4FF"/><stop offset="100%" stop-color="#0F80DF"/></linearGradient>
+          <linearGradient id="ca_w2_${u}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="#2A9AF6"/><stop offset="100%" stop-color="#0061B8"/></linearGradient>
+          <linearGradient id="ca_r_${u}" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0%" stop-color="#F7894A"/><stop offset="52%" stop-color="#E0622D"/><stop offset="100%" stop-color="#C24618"/></linearGradient>
+          <filter id="ca_sh_${u}" x="-12%" y="-12%" width="124%" height="130%"><feDropShadow dx="0" dy="2.2" stdDeviation="1.9" flood-color="{{sh}}" flood-opacity="0.30"/></filter>
+          <filter id="ca_in_${u}" x="-15%" y="-15%" width="130%" height="136%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.2" flood-color="#000000" flood-opacity="0.38"/></filter>
+        </defs>
+        <g filter="url(#ca_sh_${u})">
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#ca_bg_${u})"/>
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#ca_gl1_${u})"/>
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#ca_gl2_${u})"/>
+          <rect x="5.65" y="5.65" width="52.7" height="52.7" rx="13.35" fill="none" stroke="url(#ca_rim_${u})" stroke-width="1.3"/>
+          <path d="M18 6.1h28" stroke="#FFFFFF" stroke-opacity="{{brandRimOp}}" stroke-width="1.1" stroke-linecap="round"/>
+        </g>
+        <g filter="url(#ca_in_${u})">
+          <rect x="12.5" y="14.5" width="17" height="16" rx="3.8" fill="url(#ca_w1_${u})"/>
+          <rect x="12.5" y="33.5" width="17" height="16" rx="3.8" fill="url(#ca_w2_${u})"/>
+          <path d="M15.8 16.0h10.4" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.2" stroke-linecap="round"/>
+          <path d="${HG_APP}" fill="url(#ca_r_${u})" stroke="#FCA572" stroke-opacity="0.28" stroke-width="0.7" stroke-linejoin="round"/>
+        </g></svg>`;
+      case "studio": return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="cs_bg_${u}" x1="0.08" y1="0" x2="0.92" y2="1"><stop offset="0%" stop-color="#6A85FF"/><stop offset="50%" stop-color="#4F6DF5"/><stop offset="100%" stop-color="#3144B8"/></linearGradient>
+          <radialGradient id="cs_gl_${u}" cx="28%" cy="14%" r="68%"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+          <linearGradient id="cs_rim_${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="{{studioRimOp}}"/><stop offset="52%" stop-color="#FFFFFF" stop-opacity="0.06"/><stop offset="100%" stop-color="#1E2B78" stop-opacity="0.28"/></linearGradient>
+          <linearGradient id="cs_tr_${u}" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#B8D8FF"/><stop offset="100%" stop-color="#FFFFFF"/></linearGradient>
+          <filter id="cs_sh_${u}" x="-12%" y="-12%" width="124%" height="130%"><feDropShadow dx="0" dy="2.2" stdDeviation="1.9" flood-color="{{sh}}" flood-opacity="0.28"/></filter>
+          <filter id="cs_kn_${u}" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#101850" flood-opacity="0.38"/></filter>
+        </defs>
+        <g filter="url(#cs_sh_${u})">
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#cs_bg_${u})"/>
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#cs_gl_${u})"/>
+          <rect x="5.65" y="5.65" width="52.7" height="52.7" rx="13.35" fill="none" stroke="url(#cs_rim_${u})" stroke-width="1.3"/>
+          <path d="M18 6.1h28" stroke="#FFFFFF" stroke-opacity="{{studioRimOp}}" stroke-width="1.15" stroke-linecap="round"/>
+        </g>
+        <rect x="14.5" y="17.3" width="35" height="4.4" rx="2.2" fill="{{studioGroove}}" fill-opacity="0.40"/>
+        <rect x="14.5" y="17.3" width="9" height="4.4" rx="2.2" fill="url(#cs_tr_${u})"/>
+        <rect x="14.5" y="29.8" width="35" height="4.4" rx="2.2" fill="{{studioGroove}}" fill-opacity="0.40"/>
+        <rect x="14.5" y="29.8" width="27" height="4.4" rx="2.2" fill="url(#cs_tr_${u})"/>
+        <rect x="14.5" y="42.3" width="35" height="4.4" rx="2.2" fill="{{studioGroove}}" fill-opacity="0.40"/>
+        <rect x="14.5" y="42.3" width="14" height="4.4" rx="2.2" fill="url(#cs_tr_${u})"/>
+        <g filter="url(#cs_kn_${u})">
+          <circle cx="23" cy="19.5" r="5.2" fill="#FFFFFF"/><circle cx="23" cy="19.5" r="2.0" fill="#4F6DF5"/>
+          <circle cx="41" cy="32" r="5.2" fill="#FFFFFF"/><circle cx="41" cy="32" r="2.0" fill="#4F6DF5"/>
+          <circle cx="28" cy="44.5" r="5.2" fill="#FFFFFF"/><circle cx="28" cy="44.5" r="2.0" fill="#4F6DF5"/>
+        </g></svg>`;
       case "wiztree": return wrapC(u, `
         <polygon points="11,9 53,9 57,13 57,51 53,55 11,55 7,51 7,13" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.3"/>
         <rect x="12" y="14" width="22" height="36" fill="url(#c1_${u})"/>
@@ -342,10 +453,20 @@
       case "notify": return wrapC(u, `
         <polygon points="24,11 40,11 46,20 46,36 51,42 13,42 18,36 18,20" fill="url(#c1_${u})"/>
         <rect x="26" y="45" width="12" height="6" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.2"/>`);
-      case "reshell": return wrapC(u, `
-        <polygon points="18,9 54,9 57,12 57,41 15,41 15,12" fill="{{accSoft}}" stroke="{{rim}}" stroke-width="1.2"/>
-        <polygon points="10,21 48,21 51,24 51,52 48,55 10,55 7,52 7,24" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.3"/>
-        <rect x="7" y="21" width="44" height="10" fill="url(#c1_${u})"/>`);
+      case "reshell": return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="cr_bg_${u}" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0%" stop-color="#34D399"/><stop offset="46%" stop-color="#10B981"/><stop offset="100%" stop-color="#0D7A6E"/></linearGradient>
+          <linearGradient id="cr_rim_${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/><stop offset="58%" stop-color="#FFFFFF" stop-opacity="0.08"/><stop offset="100%" stop-color="#044E44" stop-opacity="0.30"/></linearGradient>
+          <clipPath id="cr_cp_${u}"><path d="${SHIELD_RESHELL}"/></clipPath>
+          <filter id="cr_sh_${u}" x="-12%" y="-12%" width="124%" height="130%"><feDropShadow dx="0" dy="2.2" stdDeviation="1.9" flood-color="{{sh}}" flood-opacity="0.28"/></filter>
+          <filter id="cr_ar_${u}" x="-18%" y="-18%" width="136%" height="142%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#043A32" flood-opacity="0.34"/></filter>
+        </defs>
+        <g filter="url(#cr_sh_${u})">
+          <path d="${SHIELD_RESHELL}" fill="url(#cr_bg_${u})"/>
+          <rect x="10" y="6" width="22" height="52" fill="#FFFFFF" fill-opacity="0.11" clip-path="url(#cr_cp_${u})"/>
+          <path d="${SHIELD_RESHELL}" fill="none" stroke="url(#cr_rim_${u})" stroke-width="1.5"/>
+        </g>
+        <g filter="url(#cr_ar_${u})">${RESHELL_ARROW}</g></svg>`;
       case "chrome-rs": return wrapC(u, `
         <polygon points="32,7 54,19.5 54,44.5 32,57 10,44.5 10,19.5" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.3"/>
         <polygon points="32,14 48,23 48,41 32,50 16,41 16,23" fill="none" stroke="url(#c1_${u})" stroke-width="4.5"/>
@@ -385,18 +506,17 @@
 
   function extraE(id, u, sub) {
     switch (id) {
-      case "app":
-        if (sub === "split") {
-          return wrapE(u, `
-            <rect x="8" y="10" width="20" height="19.5" rx="4.5" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2.2"/>
-            <rect x="8" y="34.5" width="20" height="19.5" rx="4.5" fill="url(#e1_${u})" fill-opacity="0.72" stroke="{{ink}}" stroke-width="2.2"/>
-            <path d="${HG_WINRUST}" fill="{{paper}}" fill-opacity="0.55" stroke="{{ink}}" stroke-width="2.3" stroke-linejoin="round"/>`);
-        }
-        return wrapE(u, `
-          <rect x="8.5" y="8.5" width="21" height="21" rx="3.5" fill="url(#e1u_${u})" stroke="{{ink}}" stroke-width="2.2"/>
-          <rect x="34.5" y="8.5" width="21" height="21" rx="3.5" fill="url(#e1u_${u})" stroke="{{ink}}" stroke-width="2.2"/>
-          <rect x="8.5" y="34.5" width="21" height="21" rx="3.5" fill="url(#e1u_${u})" stroke="{{ink}}" stroke-width="2.2"/>
-          <rect x="34.5" y="34.5" width="21" height="21" rx="3.5" fill="url(#e1u_${u})" stroke="{{ink}}" stroke-width="2.2"/>`);
+      case "app": return wrapE(u, `
+        <rect x="6" y="6" width="52" height="52" rx="13" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.3"/>
+        <rect x="13" y="15" width="16.5" height="15.5" rx="3.5" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="1.8"/>
+        <rect x="13" y="33.5" width="16.5" height="15.5" rx="3.5" fill="url(#e1_${u})" fill-opacity="0.78" stroke="{{ink}}" stroke-width="1.8"/>
+        <path d="${HG_APP}" fill="#E0622D" stroke="{{ink}}" stroke-width="1.8" stroke-linejoin="round"/>`);
+      case "studio": return wrapE(u, `
+        <rect x="6" y="6" width="52" height="52" rx="13" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.3"/>
+        <path d="M15 20h34M15 32h34M15 44h34" stroke="{{ink}}" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="23" cy="20" r="4.8" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2"/>
+        <circle cx="41" cy="32" r="4.8" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2"/>
+        <circle cx="28" cy="44" r="4.8" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2"/>`);
       case "wiztree": return wrapE(u, `
         <rect x="8" y="10" width="48" height="44" rx="7" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.4"/>
         <rect x="13" y="15" width="20" height="34" rx="3" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="1.8"/>
@@ -431,11 +551,8 @@
         <path d="M32 10a13.5 13.5 0 0 0-13.5 13.5V35l-4.5 6h36l-4.5-6V23.5A13.5 13.5 0 0 0 32 10Z" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2.4" stroke-linejoin="round"/>
         <path d="M26 45a6 6 0 0 0 12 0" fill="none" stroke="{{ink}}" stroke-width="2.4" stroke-linecap="round"/>`);
       case "reshell": return wrapE(u, `
-        <rect x="17" y="10" width="38" height="30" rx="6" fill="{{plateTop}}" fill-opacity="0.55" stroke="{{ink}}" stroke-width="2.2"/>
-        <rect x="9" y="21" width="40" height="33" rx="6" fill="{{paper}}" fill-opacity="0.75"/>
-        <path d="M9 27a6 6 0 0 1 6-6h28a6 6 0 0 1 6 6v5H9v-5Z" fill="url(#e1_${u})"/>
-        <rect x="9" y="21" width="40" height="33" rx="6" fill="none" stroke="{{ink}}" stroke-width="2.4"/>
-        <path d="M9 32h40" stroke="{{ink}}" stroke-width="2.1"/>`);
+        <path d="${SHIELD_RESHELL}" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="2.3" stroke-linejoin="round"/>
+        ${RESHELL_ARROW}`);
       case "chrome-rs": return wrapE(u, `
         <circle cx="32" cy="32" r="23" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.4"/>
         <path d="M32 9v46M9 32h46" stroke="{{ink}}" stroke-opacity="0.45" stroke-width="2"/>
@@ -493,11 +610,16 @@
         <circle cx="32" cy="32" r="12.5" fill="url(#a1_${u})" stroke="{{accLo}}" stroke-opacity="0.45" stroke-width="1.1"/>
         <circle cx="32" cy="32" r="6.2" fill="url(#a2_${u})" stroke="{{accLo}}" stroke-width="0.8"/>`);
       if (id === "topbar") return wrapA(u, `
-        <rect x="6" y="19" width="52" height="26" rx="9" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
-        <rect x="11" y="25" width="12" height="14" rx="4" fill="url(#a2_${u})"/>
-        <rect x="26.5" y="26.5" width="11" height="11" rx="3.2" fill="{{plateTop}}" stroke="{{rim}}" stroke-width="1"/>
-        <rect x="29.5" y="40" width="5" height="2" rx="1" fill="{{acc}}"/>
-        <rect x="40.5" y="26.5" width="11" height="11" rx="3.2" fill="{{accSoft}}" stroke="{{rim}}" stroke-width="0.9"/>`);
+        <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.2"/>
+        <rect x="9.5" y="9.5" width="45" height="21.5" rx="7" fill="{{accSoft}}" opacity="0.88"/>
+        <rect x="14.5" y="15" width="18" height="3" rx="1.5" fill="{{acc}}" opacity="0.58"/>
+        <rect x="14.5" y="20.5" width="11" height="2.6" rx="1.3" fill="{{acc}}" opacity="0.36"/>
+        <rect x="9.5" y="34" width="45" height="19" rx="6.5" fill="{{dockBg}}" stroke="{{dockRim}}" stroke-opacity="{{dockRimOp}}" stroke-width="1.15"/>
+        <rect x="13.25" y="38.5" width="8.5" height="8.5" rx="2.5" fill="url(#a2_${u})"/>
+        <rect x="24.5" y="39.2" width="7" height="7" rx="2" fill="{{dockSlot1}}"/>
+        <rect x="25.5" y="48.3" width="5" height="2.2" rx="1.1" fill="{{dockInd}}"/>
+        <rect x="34" y="39.2" width="7" height="7" rx="2" fill="{{dockSlot2}}"/>
+        <rect x="43.5" y="39.2" width="7" height="7" rx="2" fill="{{dockSlot3}}"/>`);
       if (id === "notepad") return wrapA(u, `
         <rect x="14" y="12" width="39" height="45" rx="6.5" fill="{{accSoft}}" stroke="{{rim}}" stroke-width="1"/>
         <rect x="10" y="9" width="39" height="45" rx="6.5" fill="url(#a1_${u})" stroke="{{rim}}" stroke-width="1.1"/>
@@ -529,11 +651,16 @@
         <circle cx="32" cy="32" r="10.8" fill="{{paper}}" stroke="{{rim}}" stroke-width="0.9"/>
         <circle cx="32" cy="32" r="5.6" fill="url(#ba_${u})"/>
         <circle cx="32" cy="32" r="2.7" fill="{{plateBot}}"/>`);
-      if (id === "topbar") return wrapB(u, `<rect x="10" y="22" width="44" height="20" rx="7" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.1"/>
-        <rect x="14" y="26.5" width="10" height="11" rx="3" fill="url(#ba_${u})"/>
-        <rect x="27" y="27.5" width="9" height="9" rx="2.6" fill="{{plateTop}}" stroke="{{rim}}" stroke-width="0.9"/>
-        <rect x="29.5" y="38.5" width="4" height="1.8" rx="0.9" fill="{{acc}}"/>
-        <rect x="39" y="27.5" width="9" height="9" rx="2.6" fill="{{accSoft}}"/>`);
+      if (id === "topbar") return wrapB(u, `
+        <rect x="12" y="12" width="40" height="18" rx="5.5" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="0.9"/>
+        <rect x="17" y="17.5" width="16" height="2.6" rx="1.3" fill="#FFFFFF" fill-opacity="0.52"/>
+        <rect x="17" y="22.5" width="10" height="2.2" rx="1.1" fill="#FFFFFF" fill-opacity="0.32"/>
+        <rect x="9.5" y="33.5" width="45" height="19" rx="6.5" fill="{{dockBg}}" stroke="{{dockRim}}" stroke-opacity="{{dockRimOp}}" stroke-width="1.1"/>
+        <rect x="13.25" y="38.2" width="8.5" height="8.5" rx="2.5" fill="url(#ba_${u})"/>
+        <rect x="24.5" y="38.9" width="7" height="7" rx="2" fill="{{dockSlot1}}"/>
+        <rect x="25.5" y="48.1" width="5" height="2.2" rx="1.1" fill="{{dockInd}}"/>
+        <rect x="34" y="38.9" width="7" height="7" rx="2" fill="{{dockSlot2}}"/>
+        <rect x="43.5" y="38.9" width="7" height="7" rx="2" fill="{{dockSlot3}}"/>`);
       if (id === "notepad") return wrapB(u, `<rect x="17" y="14" width="30" height="36" rx="5" fill="{{paper}}" stroke="{{rim}}" stroke-width="1"/>
         <path d="M17 19a5 5 0 0 1 5-5h20a5 5 0 0 1 5 5v4H17v-4Z" fill="url(#ba_${u})"/>
         <rect x="22" y="27.5" width="20" height="2.6" rx="1.3" fill="{{ink}}" opacity="0.72"/>
@@ -568,11 +695,33 @@
         <polygon points="32,16 45.8,24 45.8,40 32,48 18.2,40 18.2,24" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.1"/>
         <polygon points="32,22 40.7,27 40.7,37 32,42 23.3,37 23.3,27" fill="url(#c1_${u})"/>
         <polygon points="32,26.8 36.5,29.4 36.5,34.6 32,37.2 27.5,34.6 27.5,29.4" fill="{{bg}}"/>`);
-      if (id === "topbar") return wrapC(u, `<polygon points="11,20 53,20 58,25 58,39 53,44 11,44 6,39 6,25" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.3"/>
-        <polygon points="12,26 22,26 24,28 24,38 12,38" fill="url(#c1_${u})"/>
-        <rect x="27.5" y="26.5" width="10.5" height="10.5" fill="{{plateTop}}" stroke="{{rim}}" stroke-width="0.9"/>
-        <rect x="30" y="39.5" width="5.5" height="2" fill="{{acc}}"/>
-        <rect x="41.5" y="26.5" width="10.5" height="10.5" fill="{{accSoft}}" stroke="{{rim}}" stroke-width="0.9"/>`);
+      if (id === "topbar") return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="ct_bg_${u}" x1="0.08" y1="0" x2="0.92" y2="1"><stop offset="0%" stop-color="#19CFC5"/><stop offset="48%" stop-color="#0EA5A4"/><stop offset="100%" stop-color="#0B636E"/></linearGradient>
+          <radialGradient id="ct_gl_${u}" cx="30%" cy="16%" r="65%"><stop offset="0%" stop-color="#A5F3FC" stop-opacity="0.30"/><stop offset="100%" stop-color="#A5F3FC" stop-opacity="0"/></radialGradient>
+          <linearGradient id="ct_rim_${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="{{studioRimOp}}"/><stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.08"/><stop offset="100%" stop-color="#063B43" stop-opacity="0.28"/></linearGradient>
+          <linearGradient id="ct_dk_${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{{dockBg}}"/><stop offset="100%" stop-color="{{dockBgLo}}"/></linearGradient>
+          <linearGradient id="ct_st_${u}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="{{dockStart}}"/><stop offset="100%" stop-color="{{dockStart2}}"/></linearGradient>
+          <filter id="ct_sh_${u}" x="-12%" y="-12%" width="124%" height="130%"><feDropShadow dx="0" dy="2.2" stdDeviation="1.9" flood-color="{{sh}}" flood-opacity="0.28"/></filter>
+          <filter id="ct_dsh_${u}" x="-12%" y="-16%" width="124%" height="145%"><feDropShadow dx="0" dy="1.8" stdDeviation="1.4" flood-color="#052E34" flood-opacity="0.34"/></filter>
+        </defs>
+        <g filter="url(#ct_sh_${u})">
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#ct_bg_${u})"/>
+          <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#ct_gl_${u})"/>
+          <rect x="5.65" y="5.65" width="52.7" height="52.7" rx="13.35" fill="none" stroke="url(#ct_rim_${u})" stroke-width="1.3"/>
+          <path d="M18 6.1h28" stroke="#FFFFFF" stroke-opacity="{{studioRimOp}}" stroke-width="1.15" stroke-linecap="round"/>
+        </g>
+        <rect x="12" y="12" width="40" height="17.5" rx="5" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="0.9"/>
+        <rect x="17" y="17.2" width="16" height="2.6" rx="1.3" fill="#FFFFFF" fill-opacity="0.52"/>
+        <rect x="17" y="22.2" width="10" height="2.2" rx="1.1" fill="#FFFFFF" fill-opacity="0.30"/>
+        <g filter="url(#ct_dsh_${u})">
+          <rect x="9.5" y="33.5" width="45" height="19" rx="6.5" fill="url(#ct_dk_${u})" stroke="{{dockRim}}" stroke-opacity="{{dockRimOp}}" stroke-width="1.0"/>
+          <rect x="13.25" y="38.2" width="8.5" height="8.5" rx="2.5" fill="url(#ct_st_${u})"/>
+          <rect x="24.5" y="38.9" width="7" height="7" rx="2.0" fill="{{dockSlot1}}"/>
+          <rect x="25.5" y="48.1" width="5" height="2.2" rx="1.1" fill="{{dockInd}}"/>
+          <rect x="34" y="38.9" width="7" height="7" rx="2.0" fill="{{dockSlot2}}"/>
+          <rect x="43.5" y="38.9" width="7" height="7" rx="2.0" fill="{{dockSlot3}}"/>
+        </g></svg>`;
       if (id === "notepad") return wrapC(u, `<polygon points="11,8 42,8 53,19 53,52 49,56 15,56 11,52" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.3"/>
         <polygon points="42,8 53,19 42,19" fill="url(#c1_${u})"/>
         <rect x="11" y="8" width="6.5" height="48" fill="url(#c1_${u})"/>
@@ -597,10 +746,12 @@
     if (id === "settings") return wrapE(u, `<path d="${G_E}" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.4" stroke-linejoin="round"/>
       <circle cx="32" cy="32" r="10.5" fill="url(#e1_${u})"/>
       <circle cx="32" cy="32" r="4.5" fill="{{bg}}" stroke="{{ink}}" stroke-width="2"/>`);
-    if (id === "topbar") return wrapE(u, `<rect x="5" y="20" width="54" height="24" rx="7.5" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.4"/>
-      <rect x="11.5" y="26.5" width="11" height="11" rx="2.8" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="1.9"/>
-      <rect x="26.5" y="26.5" width="11" height="11" rx="2.8" fill="none" stroke="{{ink}}" stroke-width="2.1"/>
-      <rect x="41.5" y="26.5" width="11" height="11" rx="2.8" fill="none" stroke="{{ink}}" stroke-opacity="0.38" stroke-width="2"/>`);
+    if (id === "topbar") return wrapE(u, `<rect x="6" y="6" width="52" height="52" rx="13" fill="{{paper}}" fill-opacity="0.6" stroke="{{ink}}" stroke-width="2.3"/>
+      <rect x="11" y="34" width="42" height="17" rx="5.5" fill="{{paper}}" stroke="{{ink}}" stroke-width="2.1"/>
+      <rect x="15" y="38.5" width="8" height="8" rx="2.2" fill="url(#e1_${u})" stroke="{{ink}}" stroke-width="1.6"/>
+      <rect x="26.5" y="39" width="6.5" height="6.5" rx="1.8" fill="{{ink}}"/>
+      <rect x="35.5" y="39" width="6.5" height="6.5" rx="1.8" fill="none" stroke="{{ink}}" stroke-width="1.8"/>
+      <rect x="44.5" y="39" width="5" height="6.5" rx="1.8" fill="none" stroke="{{ink}}" stroke-opacity="0.45" stroke-width="1.8"/>`);
     if (id === "notepad") return wrapE(u, `<rect x="13" y="9" width="38" height="46" rx="6" fill="{{paper}}" fill-opacity="0.6"/>
       <path d="M13 15a6 6 0 0 1 6-6h26a6 6 0 0 1 6 6v6H13v-6Z" fill="url(#e1_${u})"/>
       <rect x="13" y="9" width="38" height="46" rx="6" fill="none" stroke="{{ink}}" stroke-width="2.4"/>

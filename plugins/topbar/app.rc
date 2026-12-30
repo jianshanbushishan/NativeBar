@@ -1,4 +1,5 @@
 1 ICON "app.ico"
+2 ICON "../../assets/icons/studio/studio.ico"
 
 // window icons by style and variant (scripts/make-icons.mjs): id * 100 + variant * 10 + look
 100 ICON "../../assets/icons/topbar/a0.ico"
@@ -7,3 +8,9 @@
 111 ICON "../../assets/icons/topbar/b1.ico"
 120 ICON "../../assets/icons/topbar/c0.ico"
 121 ICON "../../assets/icons/topbar/c1.ico"
+200 ICON "../../assets/icons/studio/a0.ico"
+201 ICON "../../assets/icons/studio/a1.ico"
+210 ICON "../../assets/icons/studio/b0.ico"
+211 ICON "../../assets/icons/studio/b1.ico"
+220 ICON "../../assets/icons/studio/c0.ico"
+221 ICON "../../assets/icons/studio/c1.ico"
