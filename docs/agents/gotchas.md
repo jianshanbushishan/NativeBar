@@ -9,7 +9,7 @@ into a private copy of the registry that the real session never sees. HKLM is re
 
 - Start the installer (`install`, `update`) through `explorer.exe` (a shortcut, or `explorer.exe <bat>`). `scripts\update-plugin.ps1` does that itself.
 - `reg query HKCU\...` from such a shell shows the copy, not the truth. To read the real value, run a `.bat` through `explorer.exe`.
-- The installer itself runs elevated and may run as another administrator: `src/install/session.rs` finds the real user and writes
+- The per-user script refuses elevation and uses HKCU Run. The legacy machine installer runs elevated and may run as another administrator: `src/install/session.rs` finds the real user and writes
   their HKCU through `i18n::reg::user_args`.
 
 ## Programs that run elevated

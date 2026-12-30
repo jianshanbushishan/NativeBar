@@ -1,57 +1,41 @@
-# Rebuild the plugins and refresh payload. Explorer owns the UAC prompt so the
-# installer uses the desktop session even when this script runs inside MSIX.
-param([Parameter(Mandatory)][ValidateSet('topbar')][string]$name)
+# Install or update the current user's bar. Explorer gives the worker the
+# desktop user's real HKCU even if the caller runs inside a packaged shell.
+param(
+    [Parameter(Mandatory,Position=0)][ValidateSet('topbar')][string]$Name,
+    [switch]$DryRun,
+    [switch]$Prebuilt,
+    [switch]$Uninstall
+)
 $ErrorActionPreference = 'Stop'
-
-function Read-WinRustUpdateResult {
-    param([string]$LogPath, [long]$Offset, [string]$OperationId)
-    if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { return }
-    $stream = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite, Delete')
-    try {
-        if ($stream.Length -ge $Offset) { $stream.Position = $Offset }
-        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
-        try {
-            $appended = $reader.ReadToEnd()
-            $pattern = '(?m)^\[\d+\] WINRUST_UPDATE_RESULT id=' + [regex]::Escape($OperationId) + ' plugin=topbar code=(\d+)\r?\n'
-            if ($appended -cmatch $pattern) { return [int]$Matches[1] }
-        } finally { $reader.Dispose() }
-    } finally { $stream.Dispose() }
-}
-
 $root = Split-Path $PSScriptRoot
-& "$PSScriptRoot\build-plugins.ps1"
-$exe = "$root\target\release\plugin-launcher.exe"
-# Older launchers cannot report an operation ID. Never start an unobservable
-# update or mistake its missing response for a declined UAC prompt.
-if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
-    -not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('WINRUST_UPDATE_RESULT')) {
-    Push-Location $root
-    try {
-        & cargo build --release --locked -p plugin-launcher
-        if ($LASTEXITCODE) { throw "Failed to build the update launcher in $root" }
-    } finally { Pop-Location }
-}
+$mode = if ($Uninstall) { 'Remove' } else { 'Install' }
+if ($DryRun) { $mode = 'Preview' }
+if ($mode -eq 'Install' -and !$Prebuilt) { & "$PSScriptRoot\build-plugins.ps1" }
 
-$log = "$env:ProgramData\plugin-launcher\install.log"
-$before = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0L }
 $id = [Guid]::NewGuid().ToString('N')
-$lnk = "$root\target\update-$name-$id.lnk"
+$prefix = Join-Path $root "target\user-install-$id"
+$null = [IO.Directory]::CreateDirectory((Split-Path $prefix))
+$worker = Join-Path $PSScriptRoot 'user-install.ps1'
+$system = [Environment]::SystemDirectory
 try {
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-    $shortcut.TargetPath = $exe
-    $shortcut.Arguments = "update $name --operation-id=$id"
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$prefix.lnk")
+    $shortcut.TargetPath = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+    $shortcut.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$worker`" -Mode $mode -Operation $id"
+    $shortcut.WorkingDirectory = $root
+    $shortcut.WindowStyle = 7
     $shortcut.Save()
-    Start-Process explorer.exe -ArgumentList ('"' + $lnk + '"') -WindowStyle Hidden
-    $elapsed = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Start-Sleep -Seconds 2
-        $code = Read-WinRustUpdateResult $log $before $id
-    } until ($null -ne $code -or $elapsed.Elapsed.TotalMinutes -ge 5)
-    if ($null -eq $code) {
-        throw "No result after 5 minutes for update $id. UAC may have been cancelled, or the update may still be running. Check $log"
+    $explorer = Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe'
+    Start-Process $explorer -ArgumentList ('"' + $prefix + '.lnk"') -WindowStyle Hidden
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath "$prefix.json")) {
+        if ($timer.Elapsed.TotalSeconds -ge 120) {
+            throw "Desktop worker did not report completion. Check $prefix.json before retrying."
+        }
+        Start-Sleep -Milliseconds 150
     }
-    if ($code -ne 0) { throw "Update $id failed with exit code $code. Check $log" }
-    Write-Host "Updated $name. Operation $id. Details in $log"
+    $result = Get-Content -Raw -Encoding UTF8 -LiteralPath "$prefix.json" | ConvertFrom-Json
+    if ($result.id -cne $id -or !$result.ok) { throw "User installation failed. $($result.message)" }
+    Write-Host $result.message
 } finally {
-    Remove-Item -LiteralPath $lnk -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$prefix.lnk" -ErrorAction SilentlyContinue
 }

@@ -27,17 +27,29 @@ Every workspace exe lands in `target\release`. Close a running `plugin-launcher.
 - Put logic that needs no Windows call in small pure modules with tests (examples: `plugins/topbar/src/pinmatch.rs`, `fit.rs`).
 - Tests expect Russian texts: use `lang!()` / `en!()`.
 
-## Update an installed plugin (needs a person)
+## Current-user installation and updates
+
+Only deploy on explicit request. Preview with the first command, then use the second to install or update. The last command removes the user installation and keeps settings.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -Uninstall
 ```
 
-It rebuilds the plugins, refreshes `payload\`, and runs `plugin-launcher update topbar` through `explorer.exe`. A UAC window opens:
-the person presses Yes. Do not bypass UAC or change its settings. Afterwards:
+The script builds only the plugins. Explorer starts a normal PowerShell worker using the desktop HKCU. Check `target\user-install-<id>.json` and the two processes in `%LOCALAPPDATA%\Programs\WinRust\topbar`. A machine install or existing logon tasks block deployment. Never remove them automatically. Machine maintenance with the legacy launcher still requires approval.
 
-1. Read the end of `%ProgramData%\plugin-launcher\install.log` (UTF-8). Success is `topbar: updated`; warnings follow `|`; failure is `ERROR`.
-2. Check the processes run (`Get-Process topbar,reshell`).
-3. If there is no `updated` or there is an error, show the text to the person. Do not delete files or repair the registry yourself.
+`scripts\test-user-install.ps1` tests file swaps and recovery with simulated startup entries and processes. `scripts\package-user.ps1` builds `target\WinRust-user.zip` without deploying.
 
-`update` is only for an already installed plugin. `install`, `uninstall`, and `rollback` only on a direct user request.
+## Measuring a running Windows bar
+
+Use `python scripts/measure-idle.py target/idle.csv --seconds 600 --every 5` with a fresh log path.
+The probe attaches to the current bar, verifies its process and UI thread at each sample, and stops if they change.
+It never starts the bar, sends it a message or trims its working set. To compare builds, use the same screen
+geometry, configuration and panel workload. Keep the desktop stationary and check `input_idle_ms` and `panel`.
+Report the first minute separately because tray registration retries are concentrated there.
+
+Private resident bytes count working-set pages with the shared bit clear. The total working set includes shareable
+pages and private commit includes non-resident memory. Compute system-wide CPU percentage as the difference in
+`cpu_ms` divided by elapsed seconds, 10 and the logical processor count. Report cycle deltas alongside CPU time
+for workloads near the resolution of Windows process accounting.

@@ -16,6 +16,8 @@ This repository builds a focused, ultra-lightweight taskbar suite consisting of 
   - **Flexible placement**: bottom, top, left, or right screen edge; full-width bar or floating dock; smart auto-hide (hide only when overlapped by a window); per-monitor taskbars.
   - **4 core styles, 12 color themes & 3-Mode AutoDark**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` plus 12 curated color themes, with `Fixed`, `FollowSystem` (echo-guarded), and `Schedule` (custom times or offline sunrise/sunset based on your selected city), plus independent translucency sliders for the Taskbar, Start Menu, and Calendar & Notifications.
   - **Built-in flyouts**: Start menu (pinned apps, groups, Bento info cards — Weather, Poetry, Pomodoro, To-Do, Now Playing, Scratchpad — instant search, all apps, power menu), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Lunar calendar & Do Not Disturb.
+  - **Using Start**. Type an app name or choose All apps. Use ↑/↓ to select, Enter to open and Esc to go back. On short screens, scroll the cards with the wheel or Page Up / Page Down. Notes save after about 250 ms of inactivity. Click the input area to retry a failed save. Weather shows observation times for the selected city and displays cached data for up to 24 hours.
+  - **Saving and updating**. Studio combines edits made during a save. If a save fails, retry or discard the draft. Setup waits for pending writes. After a timeout, check Studio and your note before retrying the update. Use the installer home screen to resume a paused installation.
   - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, dynamic 3-state system tray routing (`Bar` / `Overflow` / `Hidden`), Win+X menu.
   - **WinRust Studio**: compact 6-tab visual settings window built on `winrust-ui` (Appearance & Glass, Layout, Start & Clock, System Tray, Shortcuts, System) with progressive disclosure drawers, unified Location setting (shared by AutoDark Sunrise/Sunset and Start Menu Weather), undo stack (`Ctrl+Z`), inline shortcut recorder with conflict Replace/Swap, Chinese & English language switcher, and plain-language crash recovery status.
 - **`winrust-ui`** (`crates/winrust-ui`): shared native Direct2D/DirectWrite design system with 3-tier WCAG AA/AAA tokens, layout primitives, analytic springs, focus tree, reusable widgets, and headless DIB/PNG/contrast audit helpers.
@@ -46,7 +48,21 @@ python -X utf8 scripts/check-adr-lines.py
 
 ## Try / Install / Uninstall
 
-Run `target\release\plugin-launcher.exe` (requires Administrator privileges):
+### Current user (recommended)
+
+Extract `WinRust-user.zip` and run `Install.cmd` to install or update. Use `Preview.cmd` to check the destination and machine installation conflicts. `Uninstall.cmd` removes the user copy and keeps preferences. From source, run `scripts\package-user.ps1` to build the ZIP, or use the following commands to preview, install or update, and uninstall respectively.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -Uninstall
+```
+
+The script installs the bar and watchdog under `%LOCALAPPDATA%\Programs\WinRust\topbar` and starts them at sign-in via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It requests no administrator privileges. An existing machine installation or conflicting logon tasks block the operation. To migrate, remove the old copy once with its original setup and keep preferences. This may require administrator approval. After an interrupted update, keep the directory and backups and rerun the script for recovery.
+
+### Legacy machine setup and trial
+
+`target\release\plugin-launcher.exe` still requires administrator privileges and installs to Program Files.
 
 ```powershell
 # 15-minute zero-registry sandbox trial (leaves registry, Program Files, and Task Scheduler untouched)
@@ -78,7 +94,7 @@ If Setup reports an interruption, sign in as the same desktop user and choose re
 
 ## Topbar permissions
 
-Topbar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Setup still needs administrator approval.
+Topbar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Only the machine installer needs administrator approval.
 
 If clicks on an elevated app's tray icon do not work, open **WinRust Studio → System → Advanced & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
 
