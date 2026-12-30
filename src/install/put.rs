@@ -278,8 +278,10 @@ mod tests {
             Ok(())
         }
         fn stop(&mut self) -> Result<(), String> {
-            self.events.extend(["stop guard", "stop bar"]);
+            self.events.push("stop bar");
             self.desktop_available = true;
+            if self.fault == "saving" { return Err("saving".into()); }
+            self.events.push("stop guard");
             Ok(())
         }
         fn register(&mut self) -> Result<(), String> {
@@ -341,6 +343,18 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_stop_keeps_the_running_version_and_clears_the_journal() {
+        let (live, stage) = pair("stop-busy", true);
+        let mut desktop = Fake { fault: "saving", ..Fake::default() };
+        assert_eq!(install_pair(&stage, &live, &mut desktop).unwrap_err(), "saving");
+        assert!(!desktop.settings && !desktop.events.contains(&"register") && !desktop.events.contains(&"stop guard"));
+        assert_eq!(desktop.events.last(), Some(&"resume"));
+        verify_pair(&live, Some("old"));
+        assert!(Journal::load(&live).unwrap().is_none());
+        fs::remove_dir_all(live).unwrap();
+    }
+
+    #[test]
     fn a_missing_second_binary_never_stops_the_running_pair() {
         let (live, stage) = pair("preflight", true);
         fs::remove_file(stage.join("reshell.exe")).unwrap();
@@ -360,7 +374,7 @@ mod tests {
         assert!(install_pair(&stage, &live, &mut desktop).is_err());
         drop(busy);
         verify_pair(&live, Some("old"));
-        assert_eq!(desktop.events, ["stop guard", "stop bar", "undo registration", "resume"]);
+        assert_eq!(desktop.events, ["stop bar", "stop guard", "undo registration", "resume"]);
         fs::remove_dir_all(live).unwrap();
     }
 
@@ -521,7 +535,7 @@ mod tests {
         let (live, stage) = pair("commit", true);
         let mut desktop = Fake::default();
         install_pair(&stage, &live, &mut desktop).unwrap();
-        assert_eq!(desktop.events, ["stop guard", "stop bar", "register", "verify"]);
+        assert_eq!(desktop.events, ["stop bar", "stop guard", "register", "verify"]);
         assert_eq!(desktop.registration, 2);
         verify_pair(&live, Some("new"));
         fs::remove_dir_all(live).unwrap();

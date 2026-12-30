@@ -4,7 +4,7 @@
 
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use winrust_common::ipc::{self, StudioAnchor};
+use winrust_common::ipc;
 use winrust_ui::{D2dCanvas, RectI, Tokens, widgets::UiCtx};
 
 const ANIM_TIMER: usize = 1;
@@ -14,6 +14,68 @@ const JOB_TIMER: usize = 3;
 thread_local! {
     static HUB: std::cell::RefCell<Option<HubState>> = const { std::cell::RefCell::new(None) };
     static JOB: std::cell::RefCell<Option<thread::JoinHandle<HubMode>>> = const { std::cell::RefCell::new(None) };
+    static CLOCK: std::cell::RefCell<Option<TrialClock>> = const { std::cell::RefCell::new(None) };
+}
+
+struct TrialClock {
+    deadline: u64,
+    check_at: u64,
+    probe: Option<thread::JoinHandle<Option<(u64, bool)>>>,
+}
+
+fn wall_second() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+enum TrialTick { End, Refresh, Display(u64) }
+
+impl TrialClock {
+    fn tick(&mut self, snapshot: crate::trial::TrialSnapshot) -> TrialTick {
+        let now = wall_second();
+        if self.probe.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+            match self.probe.take().unwrap().join() {
+                Ok(Some((deadline, false))) => self.deadline = deadline,
+                Ok(None) => return TrialTick::End,
+                _ => return TrialTick::Refresh,
+            }
+        }
+        let left = crate::trial::display_remaining(self.deadline, now);
+        if left == 0 { return TrialTick::End; }
+        if self.probe.is_none() && (now >= self.check_at || self.check_at > now.saturating_add(5)) {
+            self.check_at = now.saturating_add(5);
+            self.probe = thread::Builder::new().spawn(move || {
+                let remaining = crate::trial_live::active_trial_remaining().filter(|&r| r > 0)?;
+                Some((wall_second().saturating_add(remaining), snapshot.failure_changed(&ipc::sandbox_profile_dir())))
+            }).ok();
+        }
+        TrialTick::Display(left)
+    }
+}
+
+unsafe fn tick_trial(h: HWND) {
+    let Some(snapshot) = HUB.with_borrow(|slot| match slot.as_ref()?.mode {
+        HubMode::TrialRunning { remaining_secs: 1.., snapshot } => Some(snapshot),
+        _ => None,
+    }) else { return };
+    let tick = CLOCK.with_borrow_mut(|clock| clock.as_mut().map(|c| c.tick(snapshot)));
+    match tick {
+        Some(TrialTick::Display(left)) => HUB.with_borrow_mut(|slot| {
+            let Some(s) = slot.as_mut() else { return };
+            let HubMode::TrialRunning { remaining_secs, .. } = &mut s.mode else { return };
+            if *remaining_secs == left { return; }
+            *remaining_secs = left;
+            for r in s.countdown_rects {
+                let rect = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+                if !r.is_empty() { InvalidateRect(h, &rect, 0); }
+            }
+        }),
+        Some(TrialTick::End) => {
+            let label = t!("Проверка панели Windows…", "Checking Windows taskbar recovery…", zh: "正在检查 Windows 任务栏恢复状态…").to_string();
+            spawn_mode_job(h, label, || return_to_hub(crate::trial_live::verify_trial_end()));
+        }
+        Some(TrialTick::Refresh) => check_installation(h),
+        None => {}
+    }
 }
 
 fn current_mode() -> HubMode {
@@ -21,7 +83,7 @@ fn current_mode() -> HubMode {
     if INSTALLED[0].load(Relaxed) {
         return HubMode::Installed {
             stale: STALE[0].load(Relaxed),
-            reshell_alive: ipc::reshell_is_alive(),
+            runtime: crate::install::installed_runtime(),
         };
     }
     if let Some(rem) = crate::trial_live::active_trial_remaining() {
@@ -62,6 +124,7 @@ unsafe fn paint_hub(h: HWND) {
     let mut cr: RECT = zeroed();
     GetClientRect(h, &mut cr);
     let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
+    let dirty = RectI::new(ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom);
 
     let mem = CreateCompatibleDC(wdc);
     let bmp = CreateCompatibleBitmap(wdc, cw, ch);
@@ -76,20 +139,20 @@ unsafe fn paint_hub(h: HWND) {
             let mut cv = D2dCanvas::new(mem, bounds);
             let mut focus = std::mem::take(&mut state.focus);
             focus.begin_frame();
-            {
+            cv.with_clip(dirty, |cv| {
                 let mut ctx = UiCtx {
-                    cv: &mut cv,
+                    cv,
                     tok: &tok,
                     focus: &mut focus,
                     hover_id: state.hover_id,
                     pressed_id: state.pressed_id,
                 };
                 render_hub(state, &mut ctx);
-            }
+            });
             state.focus = focus;
             state.springs.any_active()
         });
-        BitBlt(wdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        BitBlt(wdc, dirty.left, dirty.top, dirty.w(), dirty.h(), mem, dirty.left, dirty.top, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as HGDIOBJ);
         DeleteDC(mem);
@@ -157,6 +220,7 @@ fn spawn_mode_job(h: HWND, label: String, job: impl FnOnce() -> HubMode + Send +
         }
     });
     let hwnd_val = h as isize;
+    CLOCK.with_borrow_mut(|clock| *clock = None);
     unsafe {
         KillTimer(h, TRIAL_TIMER);
         SetTimer(h, JOB_TIMER, 250, None);
@@ -176,7 +240,11 @@ fn spawn_mode_job(h: HWND, label: String, job: impl FnOnce() -> HubMode + Send +
 unsafe fn finish_job(h: HWND, mode: HubMode) {
     KillTimer(h, JOB_TIMER);
     // Arming this on every paint used to postpone expiry during mouse movements.
-    if matches!(mode, HubMode::TrialRunning { remaining_secs: 1.., .. }) {
+    if let HubMode::TrialRunning { remaining_secs: left @ 1.., .. } = mode {
+        let now = wall_second();
+        CLOCK.with_borrow_mut(|clock| *clock = Some(TrialClock {
+            deadline: now.saturating_add(left), check_at: now.saturating_add(5), probe: None,
+        }));
         SetTimer(h, TRIAL_TIMER, 1000, None);
     }
     if HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| s.finish_job(mode))) {
@@ -256,7 +324,12 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
             spawn_mode_job(h, lbl, || return_to_hub(crate::install::recover_install().map(|_| ())));
         }
         HubAction::OpenStudio => {
-            ipc::request_open_studio(StudioAnchor::Overview);
+            let lbl = t!("Открытие Studio…", "Opening Studio…", zh: "正在打开 Studio…").to_string();
+            spawn_mode_job(h, lbl, || return_to_hub(crate::install::open_installed_studio()));
+        }
+        HubAction::ResumeBar => {
+            let lbl = t!("Запуск WinRust Bar…", "Resuming WinRust Bar…", zh: "正在恢复 WinRust Bar…").to_string();
+            spawn_mode_job(h, lbl, || return_to_hub(crate::install::resume_bar()));
         }
         HubAction::HotUpdate => {
             let stale = STALE[0].load(Relaxed);
@@ -360,22 +433,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                     let changed = HUB.with_borrow_mut(|slot| slot.as_mut().is_some_and(|s| s.set_phase(phase)));
                     if changed { InvalidateRect(h, null(), 0); }
                 }
-            } else if wp == TRIAL_TIMER && HUB.with_borrow(|slot| {
-                matches!(slot.as_ref().map(|s| &s.mode), Some(HubMode::TrialRunning { remaining_secs: 1.., .. }))
-            }) {
-                if let Some(rem @ 1..) = crate::trial_live::active_trial_remaining() {
-                    let changed = HUB.with_borrow_mut(|slot| {
-                        let Some(HubMode::TrialRunning { remaining_secs, snapshot }) = slot.as_mut().map(|s| &mut s.mode) else { return false };
-                        *remaining_secs = rem;
-                        snapshot.failure_changed(&ipc::sandbox_profile_dir())
-                    });
-                    if changed { check_installation(h); }
-                } else {
-                    KillTimer(h, TRIAL_TIMER);
-                    let label = t!("Проверка панели Windows…", "Checking Windows taskbar recovery…", zh: "正在检查 Windows 任务栏恢复状态…").to_string();
-                    spawn_mode_job(h, label, || return_to_hub(crate::trial_live::verify_trial_end()));
-                }
-                InvalidateRect(h, null(), 0);
+            } else if wp == TRIAL_TIMER {
+                tick_trial(h);
             }
         }
         WM_MOUSEWHEEL => {

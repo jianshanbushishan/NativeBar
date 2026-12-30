@@ -22,12 +22,33 @@ pub(crate) const MIN_W: i32 = 700;
 pub(crate) const MIN_H: i32 = 520;
 pub(crate) const DEFAULT_TRIAL_SECS: u64 = 15 * 60;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarRuntime {
+    Paused,
+    Running,
+    MissingGuard,
+    GuardOnly,
+    Unresponsive,
+}
+
+impl BarRuntime {
+    pub(crate) fn observe(process: bool, responsive: bool, guard: bool) -> Self {
+        match (process, responsive, guard) {
+            (_, true, true) => Self::Running,
+            (_, true, false) => Self::MissingGuard,
+            (true, false, _) => Self::Unresponsive,
+            (false, false, true) => Self::GuardOnly,
+            (false, false, false) => Self::Paused,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HubMode {
     Fresh,
     TrialRunning { remaining_secs: u64, snapshot: TrialSnapshot },
     RecoveryRequired,
-    Installed { stale: bool, reshell_alive: bool },
+    Installed { stale: bool, runtime: BarRuntime },
     Working { label: String, close_when_done: bool },
     Done { ok: bool, message: String },
 }
@@ -45,6 +66,7 @@ pub(crate) enum HubAction {
     OpenStudio,
     HotUpdate,
     PauseBar,
+    ResumeBar,
     ToggleKeepSettings,
     UninstallArmed,
     ToggleAudit,
@@ -74,6 +96,7 @@ pub(crate) struct HubState {
     pub(crate) pressed_id: Option<u32>,
     pub(crate) actions: HashMap<u32, HubAction>,
     pub(crate) lang_btn_rect: RectI,
+    pub(crate) countdown_rects: [RectI; 2],
 }
 
 impl HubState {
@@ -95,6 +118,7 @@ impl HubState {
             pressed_id: None,
             actions: HashMap::new(),
             lang_btn_rect: RectI::default(),
+            countdown_rects: [RectI::default(); 2],
         }
     }
 
@@ -205,7 +229,7 @@ pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
             HubMode::Fresh => draw_fresh(state, ctx, main_r),
             HubMode::TrialRunning { remaining_secs, snapshot } => draw_trial(state, ctx, main_r, remaining_secs, snapshot),
             HubMode::RecoveryRequired => draw_recovery(state, ctx, main_r),
-            HubMode::Installed { stale, reshell_alive } => draw_installed(state, ctx, main_r, stale, reshell_alive),
+            HubMode::Installed { stale, runtime } => draw_installed(state, ctx, main_r, stale, runtime),
             HubMode::Working { label, close_when_done } => draw_working(ctx, main_r, &label, close_when_done),
             HubMode::Done { ok, message } => draw_done(state, ctx, main_r, ok, &message),
         }
@@ -269,8 +293,8 @@ fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     draw_badge(ctx, RectI::from_xywh(b1.left, by, b1.w(), badge_h), "~7 MB Native Win32", ctx.tok.accent);
 
     let b2_col = match state.mode {
-        HubMode::Installed { reshell_alive: true, .. } => ctx.tok.good,
-        HubMode::Installed { reshell_alive: false, .. } => ctx.tok.warn,
+        HubMode::Installed { runtime: BarRuntime::Running | BarRuntime::GuardOnly, .. } => ctx.tok.good,
+        HubMode::Installed { runtime: BarRuntime::MissingGuard, .. } => ctx.tok.warn,
         _ => ctx.tok.ink_secondary,
     };
     let b2 = row.take_right(m.px(108));
@@ -420,6 +444,7 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
     );
 
     let bar_r = col.next(m.px(14));
+    state.countdown_rects = [cd_box, bar_r].map(|rect| rect.inset(-m.px(2), -m.px(2)).intersect(r));
     ctx.cv.round_box(bar_r, m.radius_pill, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
     let frac = (remaining_secs as f32 / DEFAULT_TRIAL_SECS as f32).clamp(0.0, 1.0);
     let fw = ((bar_r.w() as f32) * frac).round() as i32;
@@ -463,7 +488,7 @@ fn draw_trial(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, remaining_sec
     draw_button(ctx, 201, col.next(m.px(42)), label, kind, true);
 }
 
-fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bool, reshell_alive: bool) {
+fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bool, runtime: BarRuntime) {
     let m = ctx.tok.metrics;
     let compact = r.h() < m.px(330);
     let mut outer = FlexCol::new(r, m.px(if compact { 8 } else { 12 }));
@@ -475,8 +500,8 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
 
     let hero = col.next(m.px(52));
     let mut hr = FlexRow::new(hero, m.px(10));
-    let b_col = if stale { ctx.tok.warn } else { ctx.tok.good };
-    let b_txt = if stale { t!("Есть обновление", "Update Ready", zh: "可热更新") } else { t!("Установлено", "Active", zh: "已安装就绪") };
+    let b_col = if stale { ctx.tok.warn } else { ctx.tok.accent };
+    let b_txt = if stale { t!("Есть обновление", "Update Ready", zh: "可热更新") } else { t!("Установлено", "Installed", zh: "已安装") };
     let b_slot = hr.take_right(m.px(124));
     draw_badge(ctx, RectI::from_xywh(b_slot.left, hero.top + m.px(12), b_slot.w(), m.px(26)), b_txt, b_col);
 
@@ -491,12 +516,14 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
         TextAlign::Left,
         false,
     );
-    let guard_txt = if reshell_alive {
-        t!("Сторож ReShell активен — защита от сбоев включена", "ReShell Watchdog: Active (crash recovery armed)", zh: "ReShell 守护进程运行中 — 崩溃自动拉起保护已就绪")
-    } else {
-        t!("Сторож ReShell сейчас не запущен", "ReShell Watchdog: Inactive", zh: "ReShell 守护进程当前未运行")
+    let guard_txt = match runtime {
+        BarRuntime::Running => t!("Панель и ReShell работают", "Bar running · ReShell active", zh: "任务栏运行中 · ReShell 崩溃恢复已启用"),
+        BarRuntime::MissingGuard => t!("Панель работает без защиты ReShell", "Bar running · ReShell unavailable", zh: "任务栏运行中 · ReShell 守护异常"),
+        BarRuntime::GuardOnly => t!("Работает только ReShell", "Bar stopped · ReShell still active", zh: "任务栏已停止 · ReShell 仍在运行"),
+        BarRuntime::Paused => t!("Панель и ReShell приостановлены", "Bar and ReShell paused", zh: "任务栏和 ReShell 已暂停"),
+        BarRuntime::Unresponsive => t!("Панель запускается или не отвечает", "Bar starting or unresponsive", zh: "任务栏正在启动或未响应"),
     };
-    ctx.cv.text(guard_txt, RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom), m.font_caption, 500, if reshell_alive { ctx.tok.good } else { ctx.tok.warn }, TextAlign::Left, false);
+    ctx.cv.text(guard_txt, RectI::new(txt_r.left, mid, txt_r.right, txt_r.bottom), m.font_caption, 500, if runtime == BarRuntime::Running { ctx.tok.good } else { ctx.tok.warn }, TextAlign::Left, false);
 
     let stage_r = col.next(m.px(if compact { 34 } else { 48 }));
     draw_badge(
@@ -511,13 +538,28 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     );
 
     let row_btns = col.next(m.px(40));
-    let slots = grid_cells(row_btns, 3, m.px(40), m.px(10), 0, 3);
-    state.bind(300, HubAction::OpenStudio);
-    draw_button(ctx, 300, slots[0], t!("Открыть WinRust Studio", "Open WinRust Studio", zh: "打开 WinRust Studio"), if stale { ButtonKind::Secondary } else { ButtonKind::Primary }, true);
+    let count = if runtime == BarRuntime::MissingGuard { 4 } else { 3 };
+    let slots = grid_cells(row_btns, count, m.px(40), m.px(10), 0, count);
+    let (action, label) = match runtime {
+        BarRuntime::Running | BarRuntime::MissingGuard => (HubAction::OpenStudio, t!("Открыть Studio", "Open Studio", zh: "打开 Studio")),
+        BarRuntime::Paused | BarRuntime::GuardOnly => (HubAction::ResumeBar, t!("Возобновить", "Resume WinRust Bar", zh: "恢复 WinRust Bar")),
+        BarRuntime::Unresponsive => (HubAction::BackToHub, t!("Проверить снова", "Check again", zh: "重新检查")),
+    };
+    state.bind(300, action);
+    draw_button(ctx, 300, slots[0], label, if stale { ButtonKind::Secondary } else { ButtonKind::Primary }, true);
     state.bind(301, HubAction::HotUpdate);
     draw_button(ctx, 301, slots[1], if stale { t!("Горячее обновление", "Hot-Update Now", zh: "立即热更新") } else { t!("Переустановить / Обновить", "Hot-Update / Repair", zh: "热更新 / 修复") }, if stale { ButtonKind::Primary } else { ButtonKind::Secondary }, true);
-    state.bind(302, HubAction::PauseBar);
-    draw_button(ctx, 302, slots[2], t!("Пауза и возврат Windows", "Pause & Restore Taskbar", zh: "暂停并恢复系统任务栏"), ButtonKind::Secondary, true);
+    if runtime == BarRuntime::Paused {
+        state.bind(302, HubAction::BackToHub);
+        draw_button(ctx, 302, slots[2], t!("Проверить снова", "Check again", zh: "重新检查"), ButtonKind::Secondary, true);
+    } else {
+        state.bind(302, HubAction::PauseBar);
+        draw_button(ctx, 302, slots[2], t!("Вернуть Windows", "Pause & Restore", zh: "暂停并恢复系统任务栏"), ButtonKind::Secondary, true);
+    }
+    if runtime == BarRuntime::MissingGuard {
+        state.bind(303, HubAction::ResumeBar);
+        draw_button(ctx, 303, slots[3], t!("Запустить ReShell", "Start ReShell", zh: "启动 ReShell"), ButtonKind::Secondary, true);
+    }
 
     // Uninstall Card
     let bot_card = outer.next(m.px(116));

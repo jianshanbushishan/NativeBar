@@ -5,6 +5,12 @@ use winrust_common::profile::WorkspacePreset;
 
 pub(crate) const DEFAULT_TRIAL_MINS: u64 = 15;
 
+/// Only a display estimate. Expiry, stopping and promotion always recheck
+/// the real lease and window owner on a worker.
+pub(crate) fn display_remaining(deadline: u64, now: u64) -> u64 {
+    deadline.saturating_sub(now)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Recovery {
     OtherInstance,
@@ -148,6 +154,14 @@ pub(crate) fn touch_audit_lines(program_files: &str, program_data: &str) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_uses_wall_time_across_the_final_second_and_sleep() {
+        assert_eq!(display_remaining(1000, 999), 1);
+        assert_eq!(display_remaining(1000, 1000), 0);
+        assert_eq!(display_remaining(1000, 4500), 0);
+        assert_eq!(display_remaining(1000, 100), 900);
+    }
 
     #[test]
     fn interrupted_save_survives_reopen_and_requires_explicit_acknowledgement() {

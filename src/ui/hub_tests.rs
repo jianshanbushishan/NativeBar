@@ -6,13 +6,34 @@ mod hub;
 #[path = "../trial.rs"]
 mod trial;
 
-use hub::{HubAction, HubMode, HubState, HUB_H, HUB_W, render_hub};
+use hub::{BarRuntime, HubAction, HubMode, HubState, HUB_H, HUB_W, render_hub};
 use winrust_common::{profile::WorkspacePreset, style::Style};
 use winrust_ui::{Tokens, headless::audit_scene};
 
 fn trial_mode(remaining_secs: u64, review: bool) -> HubMode {
     let snapshot = trial::TrialSnapshot::sample(WorkspacePreset::DevTopbar, review);
     HubMode::TrialRunning { remaining_secs, snapshot }
+}
+
+#[test]
+fn returning_after_pause_offers_resume_and_never_broadcasts_to_a_missing_bar() {
+    use BarRuntime::*;
+    let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 100);
+    let mut state = HubState::new(HubMode::Fresh, String::new(), "English", sample_lines());
+    for (process, responsive, guard, expected) in [
+        (true, true, true, Running), (false, false, false, Paused), (true, true, false, MissingGuard),
+        (false, false, true, GuardOnly), (true, false, true, Unresponsive),
+    ] {
+        let runtime = BarRuntime::observe(process, responsive, guard);
+        assert_eq!(runtime, expected);
+        state.finish_job(HubMode::Installed { stale: false, runtime });
+        let (_, audit) = audit_scene(&tok, hub::MIN_W, hub::MIN_H, |ctx| render_hub(&mut state, ctx));
+        assert!(audit.is_ok(), "{:?}", audit.violations);
+        let offers = |action| state.actions.values().any(|&a| a == action);
+        assert_eq!(offers(HubAction::OpenStudio), responsive);
+        assert_eq!(offers(HubAction::PauseBar), runtime != Paused);
+        assert_eq!(offers(HubAction::ResumeBar), matches!(runtime, Paused | MissingGuard | GuardOnly));
+    }
 }
 
 #[test]
@@ -65,7 +86,7 @@ fn expanded_audit_never_covers_an_action_at_small_client_sizes() {
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
             for hc in [false, true] {
                 let tok = Tokens::for_style(Style::Win11Dark, hc, scale, 125);
-                for mode in [HubMode::Fresh, trial_mode(0, false), trial_mode(0, true), HubMode::RecoveryRequired, HubMode::Installed { stale: true, reshell_alive: false }] {
+                for mode in [HubMode::Fresh, trial_mode(0, false), trial_mode(0, true), HubMode::RecoveryRequired, HubMode::Installed { stale: true, runtime: BarRuntime::MissingGuard }] {
                     let mut lines = sample_lines();
                     lines[1] = "安装目标路径".repeat(64);
                     let mut state = HubState::new(mode, String::new(), "Português (Brasil)", lines);
@@ -142,8 +163,9 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
         ("trial", trial_mode(842, false), true),
         ("trial-review", trial_mode(0, true), true),
         ("recovery", HubMode::RecoveryRequired, true),
-        ("installed", HubMode::Installed { stale: false, reshell_alive: true }, false),
-        ("installed-stale", HubMode::Installed { stale: true, reshell_alive: false }, true),
+        ("installed", HubMode::Installed { stale: false, runtime: BarRuntime::Running }, false),
+        ("installed-stale", HubMode::Installed { stale: true, runtime: BarRuntime::MissingGuard }, true),
+        ("paused", HubMode::Installed { stale: false, runtime: BarRuntime::Paused }, false),
         ("working", HubMode::Working { label: "Installing topbar...".into(), close_when_done: true }, false),
         ("done-ok", HubMode::Done { ok: true, message: "topbar installed.".into() }, false),
         ("done-err", HubMode::Done { ok: false, message: "Access denied.".into() }, false),
@@ -171,4 +193,22 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
             }
         }
     }
+}
+
+#[test]
+fn ticking_changes_only_the_counter_and_progress_track() {
+    let tok = Tokens::for_style(Style::Win11Light, false, 1.25, 100);
+    let mut state = HubState::new(trial_mode(600, false), String::new(), "English", sample_lines());
+    state.dpi_scale = 1.25;
+    let (before, _) = audit_scene(&tok, HUB_W, HUB_H, |ctx| render_hub(&mut state, ctx));
+    state.mode = trial_mode(599, false);
+    let (after, _) = audit_scene(&tok, HUB_W, HUB_H, |ctx| render_hub(&mut state, ctx));
+    let mut changed = 0;
+    for (i, (a, b)) in before.bgra.chunks_exact(4).zip(after.bgra.chunks_exact(4)).enumerate() {
+        if a == b { continue; }
+        let (x, y) = (i as i32 % HUB_W, i as i32 / HUB_W);
+        assert!(state.countdown_rects.iter().any(|r| r.contains(x, y)), "untracked pixel ({x}, {y})");
+        changed += 1;
+    }
+    assert!(changed > 0);
 }

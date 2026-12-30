@@ -4,7 +4,7 @@
 //! ended (Task Manager, taskkill, Stop-Process) stays closed: they get the taskbar back and nothing more. A bar that keeps
 //! dying is given up after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar
 //! then stays. What each try did goes to `%LOCALAPPDATA%\reshell\log.txt`.
-use std::{io::{self, Write}, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
+use std::{io::{self, Write}, os::windows::{io::AsRawHandle, process::CommandExt}, path::{Path, PathBuf}, process::{Command, ExitStatus}, thread, time::Duration};
 use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
 
 const MAX_RESTARTS: u32 = 3;
@@ -123,7 +123,28 @@ impl Guard {
     }
 }
 
-pub fn run() {
+pub struct Target {
+    topbar: PathBuf,
+    direct: bool,
+}
+
+impl Target {
+    pub fn current() -> Option<Self> {
+        Self::for_exe(&std::env::current_exe().ok()?, winrust_common::proc::elevated())
+    }
+
+    fn for_exe(exe: &Path, elevated: bool) -> Option<Self> {
+        // Match the layout even when an alternate administrator has a different LOCALAPPDATA.
+        let dir = exe.parent()?;
+        let mut parts = dir.iter().rev();
+        let direct = ["topbar", "WinRust", "Programs"].into_iter()
+            .all(|name| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(name)));
+        if direct && elevated { return None; } // even --restore must never run elevated from a user-writable directory
+        Some(Self { topbar: dir.join("topbar.exe"), direct })
+    }
+}
+
+pub fn run(target: Target) {
     let mut g = Guard::default();
     let mut seen: Option<BarProcess> = None;
     let mut confirmation = false;
@@ -156,18 +177,56 @@ pub fn run() {
             // is handled like a crashed one and comes back: better than no taskbar at all
             confirmation = false;
             seen = None;
-            if let Ok(exe) = std::env::current_exe() {
-                log(&recover(&exe.with_file_name("topbar.exe"), end, act == Act::Recover));
-            }
+            log(&recover(&target, end, act == Act::Recover));
         }
     }
 }
 
-/// One try: the taskbar back, then, with `restart`, the bar. The bar's own logon task (`topbar`, made by the installer) starts
-/// it at the level set in Studio, as at sign-in. Without that task (a Run-key install,
-/// user mode) the exe itself, with this process's normal rights. Returns what happened, for the log.
-fn recover(topbar: &Path, end: End, restart: bool) -> String {
-    let restore = Command::new(topbar).arg("--restore").creation_flags(NO_WINDOW).status();
+/// Only a transient helper is owned here. Never wait indefinitely or terminate
+/// a detached bar, even if the scheduler accepted a request but stopped replying.
+fn run_helper(command: &mut Command, timeout_ms: u32) -> io::Result<ExitStatus> {
+    let mut child = command.creation_flags(NO_WINDOW).spawn()?;
+    let handle = child.as_raw_handle();
+    match unsafe { WaitForSingleObject(handle, timeout_ms) } {
+        WAIT_OBJECT_0 => child.try_wait()?.ok_or_else(|| io::Error::other("no exit status")),
+        status => {
+            let err = if status == WAIT_TIMEOUT { io::ErrorKind::TimedOut.into() }
+                else { io::Error::last_os_error() };
+            let _ = child.kill();
+            unsafe { WaitForSingleObject(handle, 250); }
+            Err(err)
+        }
+    }
+}
+
+fn bar_present(path: &Path) -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    if unsafe { !FindWindowW(windows_sys::w!("topbar"), std::ptr::null()).is_null() } { return true; }
+    // Cover the interval between CreateProcess and creation of the bar HWND.
+    let mut ours = 0;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut ours) } == 0 { return true; }
+    winrust_common::proc::pids("topbar.exe").into_iter().any(|pid| {
+        let mut session = 0;
+        (unsafe { ProcessIdToSessionId(pid, &mut session) != 0 && session == ours })
+            && winrust_common::proc::exe_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(&path.to_string_lossy()))
+    })
+}
+
+fn fallback_allowed(task: &io::Result<ExitStatus>, present: bool) -> bool {
+    !present && match task {
+        Ok(s) => !s.success(),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// The per-user Run entry owns no task. A task with the same name may start a different, elevated installation.
+/// Other installations keep their logon task's Studio setting and the existing direct fallback.
+fn recover(target: &Target, end: End, restart: bool) -> String {
+    let topbar = &target.topbar;
+    if unsafe { !FindWindowW(windows_sys::w!("topbar"), std::ptr::null()).is_null() } {
+        return "bar already running, recovery deferred".into();
+    }
+    let restore = run_helper(Command::new(topbar).arg("--restore"), 6_000);
     let how = match end {
         End::Crashed(c) => format!("crashed, exit code {c:#X}"),
         End::Stopped(c) => format!("ended, exit code {c:#X}"),
@@ -177,12 +236,18 @@ fn recover(topbar: &Path, end: End, restart: bool) -> String {
     if !restart {
         return format!("{done}, bar left closed");
     }
-    let start = match Command::new(winrust_common::launch::system_program("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
-        Ok(s) if s.success() => "bar started by its task".to_string(),
-        task => {
-            let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn(); // detached: the bar outlives this call
-            format!("task: {}, bar started from the exe: {}", shown(&task), exe.map_or_else(|e| e.to_string(), |_| "yes".into()))
-        }
+    if bar_present(topbar) { return format!("{done}, another bar or helper is running"); }
+    let start_exe = || {
+        let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn();
+        format!("bar started from the exe: {}", exe.map_or_else(|e| e.to_string(), |_| "yes".into()))
+    };
+    if target.direct { return format!("{done}, {}", start_exe()); }
+    let task = run_helper(Command::new(winrust_common::launch::system_program("schtasks")).args(["/run", "/tn", "topbar"]), 5_000);
+    let present = bar_present(topbar);
+    let start = if fallback_allowed(&task, present) {
+        format!("task: {}, {}", shown(&task), start_exe())
+    } else {
+        format!("task: {}, bar present: {present}, no duplicate launch", shown(&task))
     };
     format!("{done}, {start}")
 }
@@ -202,6 +267,45 @@ fn log(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_install_only_starts_its_sibling_with_standard_rights() {
+        let exe = Path::new(r"\\?\D:\用户 甲\AppData\Local\PROGRAMS\WinRust\TopBar\reshell.exe");
+        let target = Target::for_exe(exe, false).unwrap();
+        assert!(target.direct);
+        assert_eq!(target.topbar, exe.with_file_name("topbar.exe"));
+        assert!(Target::for_exe(exe, true).is_none());
+    }
+
+    #[test]
+    fn other_layouts_keep_the_existing_launch_policy() {
+        for exe in [r"C:\Program Files\topbar\reshell.exe", r"D:\NotPrograms\WinRust\topbar\reshell.exe",
+                    r"C:\Programs\WinRust\topbar\sandbox\reshell.exe"] {
+            for elevated in [false, true] {
+                assert!(!Target::for_exe(Path::new(exe), elevated).unwrap().direct);
+            }
+        }
+    }
+
+    #[test]
+    fn hung_child_does_not_block_watchdog_or_trigger_a_duplicate() {
+        use std::os::windows::process::ExitStatusExt;
+        if std::env::var_os("WINRUST_TEST_HUNG_CHILD").is_some() {
+            thread::sleep(Duration::from_secs(15));
+            return;
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "watchdog::tests::hung_child_does_not_block_watchdog_or_trigger_a_duplicate"])
+            .env("WINRUST_TEST_HUNG_CHILD", "1");
+        let start = std::time::Instant::now();
+        let result = run_helper(&mut cmd, 150);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!fallback_allowed(&result, false));
+        assert!(!fallback_allowed(&Ok(ExitStatus::from_raw(0)), false));
+        assert!(!fallback_allowed(&Ok(ExitStatus::from_raw(1)), true));
+        assert!(fallback_allowed(&Ok(ExitStatus::from_raw(1)), false));
+    }
     #[test]
     fn only_bar_gone_and_taskbar_hidden_is_broken() {
         assert!(broken(false, true, false));

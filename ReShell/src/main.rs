@@ -1,9 +1,12 @@
 mod watchdog;
 
 fn main() {
+    winrust_common::launch::trust_env();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["hotkeys"] | [] => {
+            // Reject an elevated per-user copy before it can claim the session's watchdog mutex.
+            let Some(target) = watchdog::Target::current() else { std::process::exit(1) };
             // one watchdog per session: the copy in Program Files and the one in the user folder must not both run
             let _heartbeat = unsafe {
                 use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
@@ -18,7 +21,7 @@ fn main() {
                 (single, hb)
             };
             detach_console(); // console exe, but the watchdog needs no window
-            watchdog::run(); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar)
+            watchdog::run(target); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar)
             unsafe {
                 use windows_sys::Win32::Foundation::CloseHandle;
                 if !_heartbeat.1.is_null() { CloseHandle(_heartbeat.1); }

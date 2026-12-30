@@ -202,8 +202,8 @@ pub(crate) fn reopen_studio(expected: Option<TrialSnapshot>) -> Result<String, S
     let (ours, other) = instances();
     if other { return Err(conflict()); }
     if !ours.is_empty() && active_trial_remaining().is_some_and(|n| n > 0) {
-        ipc::request_open_studio(ipc::StudioAnchor::Overview);
-        return Ok(t!("Запрошен запуск Studio.", "Requested Studio.", zh: "已请求打开 Studio。").into());
+        install::open_studio(trial_pid)?;
+        return Ok(t!("Studio открыта.", "Studio opened.", zh: "已打开 Studio。").into());
     }
     stop_and_verify()?;
     let stopped = snapshot(false)?;
@@ -222,7 +222,7 @@ fn launch_trial(clamped: u64, open_studio: bool) -> Result<String, String> {
     if launch::executable_args(&trial_exe_path(), &["--sandbox", &clamped.to_string()]) {
         for _ in 0..100 {
             if bar_window_pid().is_some_and(trial_pid) {
-                if open_studio { ipc::request_open_studio(ipc::StudioAnchor::Overview); }
+                if open_studio { install::open_studio(trial_pid)?; }
                 return Ok(tf!(
                     "Песочница запущена на {} мин.",
                     "Sandbox trial started for {} min.",
@@ -243,28 +243,7 @@ fn stop_and_verify() -> Result<(), String> {
     let (pids, other) = instances();
     if other { return Err(conflict()); }
     let evidence = !pids.is_empty() || exe.is_file() || ipc::sandbox_lease_path().is_file() || ipc::sandbox_profile_dir().is_dir();
-    if !pids.is_empty() {
-        ipc::request_stop_sandbox();
-        // Let a pending Studio save finish, including its 10-second lock timeout.
-        let saving = ipc::sandbox_profile_dir().join("saving");
-        for tick in 0..120 {
-            if !pids.iter().copied().any(trial_pid) { break; }
-            if tick >= 15 && !saving.try_exists().unwrap_or(true) { break; }
-            thread::sleep(Duration::from_millis(100));
-        }
-        let (left, other) = instances();
-        if other { return Err(conflict()); }
-        if !left.is_empty() && saving.try_exists().unwrap_or(true) {
-            return Err(t!(
-                "Сохранение не завершено. Повторите попытку позже.",
-                "Studio is still saving changes. Retry after saving finishes.",
-                zh: "Studio 仍在保存设置。请等待保存完成后重试。"
-            ).into());
-        }
-        for pid in left {
-            if trial_pid(pid) { proc::kill(pid); }
-        }
-    }
+    for pid in pids { install::stop_bar_pid(pid, trial_pid)?; }
     let mut restoring = false;
     for _ in 0..50 {
         match recovery_state() {
