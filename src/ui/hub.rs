@@ -166,7 +166,7 @@ fn draw_stage_preview(ctx: &mut UiCtx<'_>, r: RectI, preset: WorkspacePreset, ca
         StageZoneSpec { id: 901, label: t!("Пуск", "Start", zh: "开始"), glyph: '\u{E700}', weight: 1, highlighted: false },
         StageZoneSpec { id: 902, label: t!("Окна", "Apps", zh: "应用"), glyph: '\u{E8A9}', weight: 2, highlighted: true },
         StageZoneSpec { id: 903, label: "CPU", glyph: '\u{E9D9}', weight: 1, highlighted: false },
-        StageZoneSpec { id: 904, label: t!("Трей", "Tray", zh: "托盘"), glyph: '\u{E968}', weight: 1, highlighted: false },
+        StageZoneSpec { id: 904, label: t!("Трей", "Tray", zh: "托盘"), glyph: '\u{E70E}', weight: 1, highlighted: false },
         StageZoneSpec { id: 905, label: "12:00", glyph: '\u{E823}', weight: 1, highlighted: false },
     ];
     // This is an illustration. The five preview zones have no installer actions.
@@ -213,12 +213,47 @@ pub(crate) fn render_hub(state: &mut HubState, ctx: &mut UiCtx<'_>) {
     draw_audit_footer(state, ctx, audit_r);
 }
 
+fn draw_hub_logo(ctx: &mut UiCtx<'_>, r: RectI) {
+    let m = ctx.tok.metrics;
+    ctx.cv.round_box(r, m.radius_ctrl, Some(ctx.tok.accent), None);
+    let inner = r.inset(m.px(7), m.px(7));
+    let gap = m.px(3).max(2);
+    let bar_h = m.px(5).max(3);
+    let bar_gap = m.px(4).max(2);
+    let top_h = (inner.h() - bar_h - bar_gap).max(m.px(10));
+    let left_w = ((inner.w() - gap) * 44 / 100).max(m.px(6));
+    let pane_h = ((top_h - gap) / 2).max(m.px(4));
+    let right_x = inner.left + left_w + gap;
+    let right_w = (inner.right - right_x).max(m.px(6));
+    let fg = ctx.tok.on_accent;
+    let fg_soft = mix(ctx.tok.accent, fg, 0.80);
+    let rad_sm = m.px(2).max(1) as f32;
+
+    // Two left Windows panes + right modular Rust arc block + bottom docked taskbar bar.
+    ctx.cv.round_box(RectI::from_xywh(inner.left, inner.top, left_w, pane_h), rad_sm, Some(fg), None);
+    ctx.cv.round_box(RectI::from_xywh(inner.left, inner.top + top_h - pane_h, left_w, pane_h), rad_sm, Some(fg_soft), None);
+
+    let arc_r = RectI::from_xywh(right_x, inner.top, right_w, top_h);
+    ctx.cv.round_box(arc_r, (right_w as f32) * 0.48, Some(fg), None);
+    let hole_w = (right_w / 3).max(2);
+    let hole_h = (top_h * 42 / 100).max(3);
+    let hole_r = RectI::from_xywh(
+        arc_r.left + (right_w - hole_w) / 2,
+        arc_r.top + (top_h - hole_h) / 2,
+        hole_w,
+        hole_h,
+    );
+    ctx.cv.round_box(hole_r, (hole_w as f32) * 0.5, Some(ctx.tok.accent), None);
+
+    let bar_r = RectI::from_xywh(inner.left, inner.bottom - bar_h, inner.w(), bar_h);
+    ctx.cv.round_box(bar_r, (bar_h as f32) * 0.5, Some(fg), None);
+}
+
 fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     let m = ctx.tok.metrics;
     let mut row = FlexRow::new(r, m.px(10));
     let logo_r = RectI::from_xywh(row.take_left(m.px(38)).left, r.top + (r.h() - m.px(38)) / 2, m.px(38), m.px(38));
-    ctx.cv.round_box(logo_r, m.radius_ctrl, Some(ctx.tok.accent), None);
-    ctx.cv.glyph('\u{E740}', logo_r, m.font_section, ctx.tok.on_accent);
+    draw_hub_logo(ctx, logo_r);
 
     let lang_w = m.px(116);
     let lang_slot = row.take_right(lang_w);

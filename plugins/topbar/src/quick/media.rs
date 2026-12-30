@@ -14,6 +14,11 @@ fn wall_ms() -> u64 {
 }
 
 pub static MEDIA: std::sync::Mutex<Option<Media>> = std::sync::Mutex::new(None);
+static MEDIA_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn media_generation() -> u64 {
+    MEDIA_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// The session `MEDIA` was read from. Kept apart from `Media` so cloning the displayed track (on every island tick and
 /// preview paint) does not add and release a COM reference each time.
 static SESSION: std::sync::Mutex<Option<Session>> = std::sync::Mutex::new(None);
@@ -125,6 +130,7 @@ pub(crate) fn read_media() {
     };
     *MEDIA.lock().unwrap() = media;
     *SESSION.lock().unwrap() = session;
+    MEDIA_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// True when an SMTC `SourceAppUserModelId` belongs to the window's executable or AppUserModelID.
@@ -156,6 +162,7 @@ pub fn media(cmd: u8) {
             4 => m.playing = true,
             _ => {}
         }
+        MEDIA_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     // Do not hand a command to an ended session: pick a live one again if the displayed one died meanwhile.
     let selected = displayed_session().filter(|s| live_status(status_of(s)));

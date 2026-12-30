@@ -18,7 +18,7 @@ pub const MAX_PIN_COLS: u8 = 6;
 pub const MIN_PIN_ROWS: u8 = 1;
 pub const MAX_PIN_ROWS: u8 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartPrefs {
     pub layout: StartLayout,
     pub group_by_initial: bool,
@@ -31,6 +31,9 @@ pub struct StartPrefs {
     pub show_media: bool,
     pub show_note: bool,
     pub weather_city: u8,
+    pub weather_city_name: String,
+    pub weather_lat_x100: i32,
+    pub weather_lon_x100: i32,
 }
 
 impl Default for StartPrefs {
@@ -47,14 +50,28 @@ impl Default for StartPrefs {
             show_media: false,
             show_note: false,
             weather_city: 0,
+            weather_city_name: String::new(),
+            weather_lat_x100: 0,
+            weather_lon_x100: 0,
         }
     }
 }
 
 impl StartPrefs {
-    pub fn cols(self) -> usize { self.pin_cols.clamp(MIN_PIN_COLS, MAX_PIN_COLS) as usize }
-    pub fn rows(self) -> usize { self.pin_rows.clamp(MIN_PIN_ROWS, MAX_PIN_ROWS) as usize }
-    pub fn pins_per_page(self) -> usize { self.cols() * self.rows() }
+    pub fn cols(&self) -> usize { self.pin_cols.clamp(MIN_PIN_COLS, MAX_PIN_COLS) as usize }
+    pub fn rows(&self) -> usize { self.pin_rows.clamp(MIN_PIN_ROWS, MAX_PIN_ROWS) as usize }
+    pub fn pins_per_page(&self) -> usize { self.cols() * self.rows() }
+}
+
+/// Strips control/delimiter characters and caps custom city names to 40 Unicode scalar values.
+pub fn sanitize_city_name(name: &str) -> String {
+    name.chars()
+        .filter(|&c| !matches!(c, '\r' | '\n' | '\t' | '\0'))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(40)
+        .collect()
 }
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -85,14 +102,21 @@ pub fn parse(text: &str) -> StartPrefs {
             "show_media" => if let Some(b) = parse_bool(value) { p.show_media = b; },
             "show_note" => if let Some(b) = parse_bool(value) { p.show_note = b; },
             "weather_city" => if let Ok(v) = value.parse::<u8>() { p.weather_city = v.min(15); },
+            "weather_city_name" => p.weather_city_name = sanitize_city_name(value),
+            "weather_lat_x100" => if let Ok(v) = value.parse::<i32>() { p.weather_lat_x100 = v.clamp(-9000, 9000); },
+            "weather_lon_x100" => if let Ok(v) = value.parse::<i32>() { p.weather_lon_x100 = v.clamp(-18000, 18000); },
             _ => {}
         }
+    }
+    if p.weather_city_name.is_empty() {
+        p.weather_lat_x100 = 0;
+        p.weather_lon_x100 = 0;
     }
     p
 }
 
-pub fn encode(p: StartPrefs) -> String {
-    format!(
+pub fn encode(p: &StartPrefs) -> String {
+    let mut out = format!(
         "version=2\nlayout={}\ngroup_by_initial={}\npin_cols={}\npin_rows={}\nshow_weather={}\nshow_poetry={}\nshow_pomo={}\nshow_todo={}\nshow_media={}\nshow_note={}\nweather_city={}\n",
         if p.layout == StartLayout::Grid { "grid" } else { "list" },
         u8::from(p.group_by_initial),
@@ -105,7 +129,17 @@ pub fn encode(p: StartPrefs) -> String {
         u8::from(p.show_media),
         u8::from(p.show_note),
         p.weather_city.min(15),
-    )
+    );
+    let city = sanitize_city_name(&p.weather_city_name);
+    if !city.is_empty() {
+        out.push_str(&format!(
+            "weather_city_name={}\nweather_lat_x100={}\nweather_lon_x100={}\n",
+            city,
+            p.weather_lat_x100.clamp(-9000, 9000),
+            p.weather_lon_x100.clamp(-18000, 18000),
+        ));
+    }
+    out
 }
 
 fn roaming() -> Option<PathBuf> {
@@ -133,7 +167,7 @@ pub fn load() -> StartPrefs {
 
 /// Writes the typed file atomically (same-directory temporary then replace). Returns false when the per-user directory
 /// or file could not be written so Settings can report the failure instead of pretending the switch took effect.
-pub fn save(prefs: StartPrefs) -> bool {
+pub fn save(prefs: &StartPrefs) -> bool {
     let Some(p) = path() else { return false };
     let Some(dir) = p.parent() else { return false };
     if std::fs::create_dir_all(dir).is_err() { return false; }
@@ -189,13 +223,25 @@ mod tests {
                     layout, group_by_initial: group, pin_cols: 5, pin_rows: 3,
                     show_weather: false, show_poetry: true, show_pomo: false,
                     show_todo: true, show_media: true, show_note: true, weather_city: 2,
+                    weather_city_name: String::new(), weather_lat_x100: 0, weather_lon_x100: 0,
                 };
-                assert_eq!(parse(&encode(p)), p);
+                assert_eq!(parse(&encode(&p)), p);
             }
         }
         assert_eq!(parse("layout=grid\ngroup_by_initial=false\n"), StartPrefs { layout: StartLayout::Grid, group_by_initial: false, ..StartPrefs::default() });
         assert_eq!(parse("layout=list\ngroup_by_initial=true\nfuture=value\n"), StartPrefs { layout: StartLayout::List, group_by_initial: true, ..StartPrefs::default() });
         let clamped = parse("pin_cols=99\npin_rows=0\nweather_city=99\n");
         assert_eq!((clamped.pin_cols, clamped.pin_rows, clamped.weather_city), (MAX_PIN_COLS, MIN_PIN_ROWS, 15));
+
+        let custom = StartPrefs {
+            weather_city_name: "苏州".into(),
+            weather_lat_x100: 3130,
+            weather_lon_x100: 12059,
+            ..StartPrefs::default()
+        };
+        assert_eq!(parse(&encode(&custom)), custom);
+        let dirty = parse("weather_city_name= \tTokyo\r \nweather_lat_x100=99999\nweather_lon_x100=-99999\n");
+        assert_eq!((dirty.weather_city_name.as_str(), dirty.weather_lat_x100, dirty.weather_lon_x100), ("Tokyo", 9000, -18000));
+        assert_eq!(sanitize_city_name(&"城".repeat(50)).chars().count(), 40);
     }
 }

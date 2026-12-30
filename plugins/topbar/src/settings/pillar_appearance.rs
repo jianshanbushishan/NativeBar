@@ -50,7 +50,7 @@ fn draw_glass_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     draw_section_header(
         ctx,
         h_left,
-        '\u{E706}',
+        '\u{E81E}',
         t!("Прозрачность", "Translucency", zh: "半透明设置", tw: "半透明設定"),
         None,
     );
@@ -160,8 +160,8 @@ fn draw_theme_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                 heights.push(m.ctrl_h);
             }
         }
-        heights.push(tile_h);
     }
+    heights.push(tile_h);
     heights.extend([m.px(24), light_grid_h, m.px(22), dark_grid_h, m.px(32)]);
     if state.expand_appearance {
         heights.extend([m.px(38), row_h, row_h, m.ctrl_h]);
@@ -244,11 +244,10 @@ fn draw_theme_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                             draw_timeline_bar(ctx, tr, ad.light_mins, ad.dark_mins);
                         }
                     } else {
-                        let city_idx = state.view().weather_city;
-                        let city = crate::weather::city_short_label(city_idx);
+                        let city = state.view().location_name.clone();
                         let sun_cfg = autodark::AutoDarkConfig {
                             schedule_kind: ScheduleKind::SunriseSunset,
-                            sun_lat_x10: crate::weather::city_lat_x10(city_idx),
+                            sun_lat_x10: state.view().location_lat_x10,
                             ..ad.clone()
                         };
                         let (rise, set) = sun_cfg.effective_bounds(state.view().live.day);
@@ -288,6 +287,23 @@ fn draw_theme_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                     t!("Переключить", "Quick Flip Now", zh: "临时切换日夜")
                 };
                 draw_button(ctx, 1141, cells[1], ov_lbl, ButtonKind::Secondary, !state.locked);
+            } else {
+                let sw_t = state.switch_val(1140, ad.sync_global_apps);
+                state.bind(1140, StudioAction::ToggleSyncGlobalApps);
+                draw_switch_tile(
+                    ctx,
+                    1140,
+                    inner.next(tile_h),
+                    t!("Синхр. с Windows", "Sync Windows Theme", zh: "同步 Windows 主题"),
+                    t!(
+                        "Синхронизировать тему Windows при переключении светлой/тёмной",
+                        "Sync Windows apps & system theme on Light/Dark toggle",
+                        zh: "切换深浅主题时同步 Windows 应用与系统主题"
+                    ),
+                    ad.sync_global_apps,
+                    sw_t,
+                    !state.locked,
+                );
             }
 
             let lr = inner.next(m.px(24)).inset(m.px(4), 0);

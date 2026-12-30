@@ -46,7 +46,7 @@ fn draw_docking(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol)
         ctx,
         col,
         state.is_highlighted(StudioAnchor::Layout),
-        ('\u{E740}', t!("Положение и размер", "Position & Size", zh: "停靠位置与尺寸", tw: "停靠位置與尺寸"), None),
+        ('\u{E90C}', t!("Положение и размер", "Position & Size", zh: "停靠位置与尺寸", tw: "停靠位置與尺寸"), None),
         &heights,
         |ctx, inner| {
             let s_idx = match state.view().side {

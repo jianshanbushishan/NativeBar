@@ -10,10 +10,11 @@
 //! - Media Deck (accent EQ badge & circular accent play/pause) and Scratchpad.
 
 use super::*;
-use crate::fly::start_bento::{BentoLayout, TODO_ROW_H_BENTO, to_phys};
+use crate::fly::start_bento::{BentoLayout, TODO_ROW_H_BENTO, to_phys, todo_row_action_rects};
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipAddPathBezier, GdipAddPathLine, GdipCreateLineBrush, GdipDrawEllipse, GdipDrawPath,
-    GdipFillPath, GdipFillPolygon, GpLineGradient, PointF, WrapModeTileFlipXY,
+    GdipFillPath, GdipFillPolygon, GdipSetPenEndCap, GdipSetPenStartCap, GpLineGradient,
+    LineCapRound, PointF, WrapModeTileFlipXY,
 };
 
 const POMO_CORAL: u32 = rgb(230, 88, 72);
@@ -322,6 +323,7 @@ pub(super) unsafe fn paint_poetry_card(
     b: &BentoLayout,
     gt: &GlassTokens,
     g: &dyn Fn(Act, RECT, u32, u32, i32),
+    over: Option<Act>,
     f_serif: HFONT,
     f_big: HFONT,
     f_tiny: HFONT,
@@ -368,15 +370,15 @@ pub(super) unsafe fn paint_poetry_card(
     text(dc, poem.dynasty, dyn_rc, gt.sec, DT_CENTER);
     text(dc, poem.author, r(c.left + 41, c.top + 111, c.right - 96, c.top + 135), gt.sec, DT_LEFT);
 
-    let show_note = crate::poetry::show_note();
+    let note_hot = over == Some(Act::StartPoemNote);
     let note_rc = to_phys(b.poem_note);
-    let note_bg = if show_note { gt.pill_accent_bg } else { gt.poem_to };
-    if show_note {
+    let note_bg = if note_hot { gt.pill_accent_bg } else { gt.poem_to };
+    if note_hot {
         fill(dc, note_rc, note_bg, sc(14));
     }
     g(Act::StartPoemNote, note_rc, note_bg, gt.hover_card, sc(14));
     SelectObject(dc, f_tiny);
-    text(dc, t!("О", "N", zh: "赏", tw: "賞"), note_rc, if show_note { gt.accent } else { gt.sec }, DT_CENTER);
+    text(dc, t!("О", "N", zh: "赏", tw: "賞"), note_rc, if note_hot { gt.accent } else { gt.sec }, DT_CENTER);
 
     let copy_rc = to_phys(b.poem_copy);
     g(Act::StartPoemCopy, copy_rc, gt.poem_to, gt.hover_card, sc(14));
@@ -387,13 +389,6 @@ pub(super) unsafe fn paint_poetry_card(
     let next_rc = to_phys(b.poem_next);
     g(Act::StartPoemNext, next_rc, gt.poem_to, gt.hover_card, sc(14));
     text(dc, "\u{E72C}", next_rc, gt.sec, DT_CENTER);
-
-    if show_note {
-        fill(dc, r(c.left + 16, c.top + 141, c.right - 16, c.top + 142), gt.divider, 0);
-        let nr = r(c.left + 16, c.top + 145, c.right - 16, c.bottom - 8);
-        SelectObject(dc, f_tiny);
-        winrust_common::dwrite::draw_text(dc, poem.note, nr, gt.sec, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    }
 }
 
 unsafe fn draw_pomo_ring(dc: HDC, rc: RECT, frac: f32, track_col: u32, arc_col: u32) {
@@ -454,6 +449,49 @@ unsafe fn draw_pomo_play_glyph(dc: HDC, rc: RECT, running: bool, col: u32) {
     GdipDeleteGraphics(g);
 }
 
+/// Draws a crisp antialiased vector Pomodoro tomato-clock icon beside the "番茄专注" header.
+unsafe fn draw_pomo_tomato_icon(dc: HDC, rc: RECT) {
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let cx = (rc.left + rc.right) as f32 * 0.5;
+    let cy = (rc.top + rc.bottom) as f32 * 0.5;
+    let s = SCALE.get().max(0.5);
+    let rx = 7.4 * s;
+    let ry = 6.2 * s;
+    let by = cy + 1.5 * s;
+
+    // Plump tomato body
+    let mut br: *mut GpSolidFill = null_mut();
+    if GdipCreateSolidFill(argb(rgb(232, 76, 65), 255), &mut br) == 0 && !br.is_null() {
+        GdipFillEllipse(g, br as *mut GpBrush, cx - rx, by - ry, rx * 2.0, ry * 2.0);
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    // Crisp emerald-green stem & calyx leaves on top
+    let mut lpen: *mut GpPen = null_mut();
+    if GdipCreatePen1(argb(rgb(68, 178, 86), 255), (1.5 * s).max(1.2), UnitPixel, &mut lpen) == 0 && !lpen.is_null() {
+        GdipSetPenStartCap(lpen, LineCapRound);
+        GdipSetPenEndCap(lpen, LineCapRound);
+        let crown_y = by - ry + 0.6 * s;
+        GdipDrawLine(g, lpen, cx, crown_y + 0.2 * s, cx + 0.6 * s, crown_y - 2.6 * s);
+        GdipDrawLine(g, lpen, cx, crown_y + 0.8 * s, cx - 3.6 * s, crown_y - 0.8 * s);
+        GdipDrawLine(g, lpen, cx, crown_y + 0.8 * s, cx + 3.6 * s, crown_y - 0.8 * s);
+        GdipDeletePen(lpen);
+    }
+    // Crisp white clock hands inside the tomato face
+    let mut hpen: *mut GpPen = null_mut();
+    if GdipCreatePen1(argb(rgb(255, 255, 255), 245), (1.45 * s).max(1.15), UnitPixel, &mut hpen) == 0 && !hpen.is_null() {
+        GdipSetPenStartCap(hpen, LineCapRound);
+        GdipSetPenEndCap(hpen, LineCapRound);
+        GdipDrawLine(g, hpen, cx, by + 0.4 * s, cx, by - 2.8 * s);
+        GdipDrawLine(g, hpen, cx, by + 0.4 * s, cx + 2.7 * s, by + 1.5 * s);
+        GdipDeletePen(hpen);
+    }
+    GdipDeleteGraphics(g);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint_pomo_card(
     dc: HDC,
@@ -473,19 +511,14 @@ pub(super) unsafe fn paint_pomo_card(
     let pomo_hot = if is_focus { gt.hot } else { mix(GOOD, rgb(255, 255, 255), 0.14) };
     let btn_ink = if is_focus { gt.on_accent } else { rgb(12, 16, 24) };
 
-    // Header: "番茄专注" + 4 crisp dots | true rounded-full pill segmented toggle (专注 / 休息)
+    // Header: "番茄专注" + vector tomato-clock icon | true rounded-full pill segmented toggle (专注 / 休息)
     SelectObject(dc, f_semi);
     let hdr = t!("Помодоро", "Pomodoro", zh: "番茄专注", tw: "番茄專注");
     let (hw_px, _) = winrust_common::dwrite::measure_text(dc, hdr, 0, DT_SINGLELINE | DT_NOPREFIX);
     let hw_log = ((hw_px as f32) / SCALE.get().max(0.5)).ceil() as i32;
     text(dc, hdr, r(c.left + 14, c.top + 10, c.left + 18 + hw_log, c.top + 30), gt.ink, DT_LEFT);
-    let done_dots = snap.completed_today.min(4) as i32;
-    let dot_l = (c.left + 14 + hw_log + 8).min(b.pomo_focus.left - 44);
-    for i in 0..4 {
-        let dl = dot_l + i * 9;
-        let col = if i < done_dots { pomo_col } else { gt.rail };
-        fill(dc, r(dl, c.top + 17, dl + 6, c.top + 23), col, sc(6));
-    }
+    let icon_l = (c.left + 14 + hw_log + 7).min(b.pomo_focus.left - 24);
+    draw_pomo_tomato_icon(dc, r(icon_l, c.top + 11, icon_l + 18, c.top + 29));
 
     let seg_rc = r(b.pomo_focus.left - 2, b.pomo_focus.top - 2, b.pomo_break.right + 2, b.pomo_break.bottom + 2);
     fill(dc, seg_rc, gt.hover_card, seg_rc.bottom - seg_rc.top);
@@ -516,7 +549,7 @@ pub(super) unsafe fn paint_pomo_card(
         text(dc, &format!("◎ {name}"), RECT { left: pill_rc.left + sc(7), right: text_r, ..pill_rc }, pomo_col, DT_LEFT);
         if let Some((urc, id)) = b.pomo_unlink {
             let upr = to_phys(urc);
-            g(Act::TodoLinkPomo(id), upr, gt.pill_accent_bg, mix(gt.pill_accent_bg, pomo_col, 0.16), sc(10));
+            g(Act::PomoUnlink(id), upr, gt.pill_accent_bg, mix(gt.pill_accent_bg, pomo_col, 0.16), sc(10));
             text(dc, "×", upr, pomo_col, DT_CENTER);
         }
     } else {
@@ -634,46 +667,25 @@ pub(super) unsafe fn paint_todo_card(
         }
 
         let drem_rc = to_phys(b.todo_draft_rem);
-        let drem = cal_todo_input::draft_rem();
-        let rem_on = drem.is_some() || (b.rem_bar_y.is_some() && cal_todo_input::edit_rem().is_none());
+        let drem = cal_todo_input::draft_rem_moment();
+        let rem_on = drem.is_some()
+            || cal_todo_input::pending_rem().is_some_and(|p| p.target == cal_todo_input::RemTarget::Draft);
         let drem_bg = if rem_on { gt.pill_accent_bg } else { gt.pill_bg };
         draw_bordered_pill(dc, drem_rc, drem_bg, if rem_on { gt.pill_accent_border } else { gt.card_border }, sc(16));
         g(Act::TodoDraftRem, inset(drem_rc, 1), drem_bg, gt.hover_card, sc(14));
         SelectObject(dc, f_tiny);
-        let drem_lbl = drem.map_or_else(|| t!("⏰", "Alert", zh: "提醒", tw: "提醒").to_string(), |(h, m)| format!("{h:02}:{m:02}"));
+        let drem_lbl = drem.map_or_else(
+            || t!("⏰", "Alert", zh: "提醒", tw: "提醒").to_string(),
+            |(d, (h, m))| {
+                if d == today { format!("{h:02}:{m:02}") } else { format!("{}/{} {h:02}:{m:02}", d.1, d.2) }
+            },
+        );
         text(dc, &drem_lbl, drem_rc, if rem_on { gt.accent } else { gt.sec }, DT_CENTER);
 
         let add_rc = to_phys(b.todo_add);
         fill(dc, add_rc, gt.accent, sc(16));
         g(Act::TodoAdd, add_rc, gt.accent, gt.hot, sc(16));
         text(dc, t!("+", "Add", zh: "添加", tw: "新增"), add_rc, gt.on_accent, DT_CENTER);
-    }
-
-    // Optional inline reminder stepper bar
-    if let Some(ry) = b.rem_bar_y {
-        let l = c.left + 14;
-        let rr = c.right - 14;
-        draw_bordered_pill(dc, r(l, ry - 1, rr, ry + 25), gt.pill_bg, gt.card_border, sc(14));
-        let (rh, rm) = cal_todo_input::active_rem_hm();
-        let btns = [
-            (r(l + 2, ry, l + 36, ry + 24), Act::RemStep(-60), "-1h"),
-            (r(l + 40, ry, l + 76, ry + 24), Act::RemStep(60), "+1h"),
-            (r(l + 136, ry, l + 170, ry + 24), Act::RemStep(-5), "-5m"),
-            (r(l + 174, ry, l + 208, ry + 24), Act::RemStep(5), "+5m"),
-            (r(l + 214, ry, l + 260, ry + 24), Act::RemStep(i16::MAX), "+15m"),
-            (r(rr - 98, ry, rr - 52, ry + 24), Act::RemClear, t!("Сбр.", "Clr", zh: "清除", tw: "清除")),
-        ];
-        SelectObject(dc, f_tiny);
-        for (rc, act, lbl) in btns {
-            g(act, rc, gt.pill_bg, gt.hover_card, sc(10));
-            text(dc, lbl, rc, if act == Act::RemStep(i16::MAX) { gt.accent } else { gt.sec }, DT_CENTER);
-        }
-        SelectObject(dc, f_label);
-        text(dc, &format!("{rh:02}:{rm:02}"), r(l + 80, ry, l + 132, ry + 24), gt.accent, DT_CENTER);
-        let ok_rc = r(rr - 46, ry, rr - 2, ry + 24);
-        g(Act::RemApply, ok_rc, gt.pill_accent_bg, mix(gt.pill_accent_bg, gt.accent, 0.2), sc(10));
-        SelectObject(dc, f_tiny);
-        text(dc, t!("ОК", "OK", zh: "确定", tw: "確定"), ok_rc, gt.accent, DT_CENTER);
     }
 
     // Airy V2 To-Do rows: transparent at rest, subtle hover pill, linked accent pill + left bar
@@ -727,11 +739,17 @@ pub(super) unsafe fn paint_todo_card(
         }
 
         // Right-side layout: quiet hover-reveal action icons so resting rows look clean & serene!
-        let actions_r = if row_hot { c.right - 92 } else { c.right - 18 };
+        let actions_r = if row_hot { c.right - 108 } else { c.right - 18 };
         let mut text_r = actions_r;
         if let Some((h, m)) = item.reminder {
+            let chip_lbl = if item.date == today {
+                format!("{h:02}:{m:02}")
+            } else {
+                format!("{}/{} {h:02}:{m:02}", item.date.1, item.date.2)
+            };
+            let chip_w = if item.date == today { 44 } else { 76 };
             let chip_r = actions_r;
-            let chip_l = chip_r - 44;
+            let chip_l = chip_r - chip_w;
             let brc = r(chip_l, row_y + 9, chip_r, row_y + 25);
             text_r = chip_l - 6;
             SelectObject(dc, f_tiny);
@@ -745,7 +763,7 @@ pub(super) unsafe fn paint_todo_card(
             if !item.done {
                 fill(dc, brc, bg, sc(10));
             }
-            text(dc, &format!("{h:02}:{m:02}"), brc, fg, DT_CENTER);
+            text(dc, &chip_lbl, brc, fg, DT_CENTER);
         }
 
         SelectObject(dc, if item.done { f_small } else { f_label });
@@ -758,17 +776,40 @@ pub(super) unsafe fn paint_todo_card(
         }
 
         if row_hot {
-            let bell_rc = r(c.right - 90, row_y + 5, c.right - 68, row_y + TODO_ROW_H_BENTO - 5);
-            let link_rc = r(c.right - 64, row_y + 5, c.right - 42, row_y + TODO_ROW_H_BENTO - 5);
-            let del_rc = r(c.right - 38, row_y + 5, c.right - 14, row_y + TODO_ROW_H_BENTO - 5);
-            g(Act::TodoRemind(item.id), bell_rc, row_bg, mix(row_bg, gt.ink, 0.08), sc(10));
-            g(Act::TodoLinkPomo(item.id), link_rc, row_bg, mix(row_bg, gt.ink, 0.08), sc(10));
-            g(Act::TodoDelete(item.id), del_rc, row_bg, mix(row_bg, BAD, 0.14), sc(10));
+            let (bell_rc, link_rc, del_rc) = todo_row_action_rects(c, row_y);
+            let rem_active = item.reminder.is_some() && !item.done;
+            let bell_hot = over == Some(Act::TodoRemind(item.id));
+            let link_hot = over == Some(Act::TodoLinkPomo(item.id));
+            let del_hot = over == Some(Act::TodoDelete(item.id));
+
+            let (bell_bg, bell_bd, bell_fg) = if bell_hot {
+                (gt.pill_accent_bg, gt.accent, gt.accent)
+            } else if rem_active {
+                (gt.pill_accent_bg, gt.pill_accent_border, gt.accent)
+            } else {
+                (gt.card_bg, gt.card_border, gt.ink)
+            };
+            let (link_bg, link_bd, link_fg) = if link_hot {
+                (mix(row_bg, pomo_col, 0.18), pomo_col, pomo_col)
+            } else if linked {
+                (mix(row_bg, pomo_col, 0.12), mix(gt.card_border, pomo_col, 0.55), pomo_col)
+            } else {
+                (gt.card_bg, gt.card_border, gt.ink)
+            };
+            let (del_bg, del_bd, del_fg) = if del_hot {
+                (mix(row_bg, BAD, 0.18), BAD, BAD)
+            } else {
+                (gt.card_bg, gt.card_border, gt.sec)
+            };
+
+            draw_bordered_pill(dc, bell_rc, bell_bg, bell_bd, sc(12));
+            draw_bordered_pill(dc, link_rc, link_bg, link_bd, sc(12));
+            draw_bordered_pill(dc, del_rc, del_bg, del_bd, sc(12));
+
             SelectObject(dc, f_glyph);
-            text(dc, "\u{EA8F}", bell_rc, if item.reminder.is_some() && !item.done { gt.accent } else { gt.sec }, DT_CENTER);
-            SelectObject(dc, f_tiny);
-            text(dc, "◎", link_rc, if linked { pomo_col } else { gt.sec }, DT_CENTER);
-            text(dc, "×", del_rc, if over == Some(Act::TodoDelete(item.id)) { BAD } else { gt.sec }, DT_CENTER);
+            text(dc, "\u{EA8F}", bell_rc, bell_fg, DT_CENTER);
+            text(dc, "\u{E916}", link_rc, link_fg, DT_CENTER);
+            text(dc, "\u{E74D}", del_rc, del_fg, DT_CENTER);
         }
     }
 }

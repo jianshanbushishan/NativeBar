@@ -2,7 +2,10 @@
 //! 3-slider live opacity dragging, and spring timer gating (0 idle wakeups).
 
 use super::*;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::{
+    HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+    WindowsAndMessaging::SIZE_MINIMIZED,
+};
 use winrust_common::{
     ipc::StudioAnchor,
     shortcuts::{self, Shortcut},
@@ -13,6 +16,13 @@ const LIVE_TIMER: usize = 2;
 const LOGIN_TASK_TIMER: usize = 3;
 const TRAY_TIMER: usize = 4;
 const WATCHDOG_TIMER: usize = 5;
+const GEOCODE_TIMER: usize = 6;
+
+pub(super) unsafe fn start_geocode_timer(h: HWND) {
+    if !h.is_null() && IsWindow(h) != 0 {
+        SetTimer(h, GEOCODE_TIMER, 150, None);
+    }
+}
 
 thread_local! {
     static STUDIO: RefCell<StudioState> = RefCell::new(StudioState::closed());
@@ -31,6 +41,14 @@ pub(crate) fn defer_trial_stop() -> bool {
 pub(crate) unsafe fn is_open() -> bool {
     let w = STUDIO.with_borrow(|s| s.hwnd);
     !w.is_null() && IsWindow(w) != 0 && IsWindowVisible(w) != 0 && IsIconic(w) == 0
+}
+
+pub(crate) fn is_hwnd(w: HWND) -> bool {
+    !w.is_null() && STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| s.hwnd == w))
+}
+
+pub(crate) fn has_window() -> bool {
+    STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| !s.hwnd.is_null()))
 }
 
 /// A minimized window still owns its frame. A nested bar tick during an edit
@@ -77,6 +95,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.pending_scroll_anchor = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.search_query.clear();
+            s.location_input.clear();
             s.active_input = ActiveInput::None;
             s.recording_action = None;
             s.armed_confirm = None;
@@ -87,6 +106,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         }
         SetForegroundWindow(existing);
         invalidate();
+        events::sync_own_window(None);
         return;
     }
 
@@ -95,7 +115,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc),
         hInstance: hi,
-        hIcon: LoadIconW(hi, 1 as _),
+        hIcon: LoadIconW(hi, 2 as _),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
         lpszClassName: class.as_ptr(),
         ..zeroed()
@@ -118,7 +138,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let h = CreateWindowExW(
         0,
         class.as_ptr(),
-        wide("WinRust Studio").as_ptr(),
+        wide(window_title()).as_ptr(),
         WS_OVERLAPPEDWINDOW,
         a.left + (a.right - a.left - ww) / 2,
         a.top + (a.bottom - a.top - wh) / 2,
@@ -152,11 +172,12 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     });
 
     actions::apply_window_frame(h);
-    winrust_common::icons::apply(h, 1);
+    winrust_common::icons::apply(h, ICON_RES);
     sync_live_timer(h);
     repaint(h);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
+    events::sync_own_window(None);
 }
 
 unsafe fn sync_live_timer(h: HWND) {
@@ -258,7 +279,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_FONTCHANGE => invalidate(),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
-            repaint(h);
+            let now_iconic = wp == SIZE_MINIMIZED as usize;
+            let iconic_changed = STUDIO.with_borrow_mut(|s| {
+                if s.hwnd != h { return false; }
+                std::mem::replace(&mut s.was_iconic, now_iconic) != now_iconic
+            });
+            if !now_iconic {
+                repaint(h);
+            }
+            if iconic_changed {
+                events::sync_own_window(None);
+            }
         }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp as *mut MINMAXINFO);
@@ -314,6 +345,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     KillTimer(h, LOGIN_TASK_TIMER);
                     repaint(h);
                 }
+            } else if wp == GEOCODE_TIMER {
+                if !crate::weather::geocode_is_searching() {
+                    KillTimer(h, GEOCODE_TIMER);
+                }
+                repaint(h);
             }
         }
         WM_MOUSEMOVE => {
@@ -383,7 +419,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         return Press::Slider(id, track, slider_pct(id, x, track));
                     }
                     s.pressed_id = Some(id);
-                    if !matches!(id, 1 | 3206 | 4096) {
+                    if !matches!(id, 1 | 3206 | 4096 | 5105) {
                         s.active_input = ActiveInput::None;
                     }
                     return Press::Node(id);
@@ -494,6 +530,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                                 ActiveInput::GlobalSearch => &mut s.search_query,
                                 ActiveInput::TraySearch => &mut s.tray_search,
                                 ActiveInput::ShortcutSearch => &mut s.shortcut_search,
+                                ActiveInput::LocationInput => &mut s.location_input,
                                 ActiveInput::None => unreachable!(),
                             };
                             if buf.is_empty() {
@@ -510,8 +547,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                             ActiveInput::GlobalSearch => { s.search_query.pop(); }
                             ActiveInput::TraySearch => { s.tray_search.pop(); }
                             ActiveInput::ShortcutSearch => { s.shortcut_search.pop(); }
+                            ActiveInput::LocationInput => { s.location_input.pop(); }
                             ActiveInput::None => {}
                         });
+                        repaint(h);
+                        return 0;
+                    }
+                    0x0D if input_mode == ActiveInput::LocationInput => {
+                        dispatch(h, 5107, StudioAction::SubmitLocationInput);
                         repaint(h);
                         return 0;
                     }
@@ -559,15 +602,20 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
                 if let Some(c) = ch {
                     if !c.is_control() {
+                        let is_loc = s.active_input == ActiveInput::LocationInput;
+                        let max_chars = if is_loc { 40 } else { 80 };
                         let buf = match s.active_input {
                             ActiveInput::GlobalSearch => &mut s.search_query,
                             ActiveInput::TraySearch => &mut s.tray_search,
                             ActiveInput::ShortcutSearch => &mut s.shortcut_search,
+                            ActiveInput::LocationInput => &mut s.location_input,
                             ActiveInput::None => unreachable!(),
                         };
-                        if buf.len() < 80 {
+                        if buf.chars().count() < max_chars {
                             buf.push(c);
-                            s.scroll.offset = 0;
+                            if !is_loc {
+                                s.scroll.offset = 0;
+                            }
                             return true;
                         }
                     }
@@ -585,6 +633,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
             KillTimer(h, LOGIN_TASK_TIMER);
+            KillTimer(h, GEOCODE_TIMER);
             STUDIO.with_borrow_mut(|s| {
                 *s = StudioState {
                     login_task: std::mem::take(&mut s.login_task),
@@ -592,6 +641,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     ..StudioState::closed()
                 };
             });
+            events::sync_own_window(Some(h));
             crate::residency::after_burst();
         }
         _ => return DefWindowProcW(h, msg, wp, lp),

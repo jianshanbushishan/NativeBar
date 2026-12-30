@@ -2,7 +2,7 @@
 //! Redesigned Calendar flyout painter:
 //! 1) TOP: Notifications card (compact on opening empty, adapts rows to monitor height)
 //! 2) MIDDLE: 方案 C Calendar Badge + 24h Live Clock + Lunar Month Grid + Selected-Day Detail Strip
-//! 3) BOTTOM: Stacked To-Do (with scheduled reminders) + Simplified 2-line Pomodoro
+//! 3) BOTTOM: Calendar-linked Countdowns card (1-row target-bound composer + clickable 2-column grid)
 
 use super::*;
 
@@ -43,8 +43,8 @@ pub(in crate::fly::draw) unsafe fn paint_cal(
         paint_notifs_card(dc, w, cm, &gt, &g, f_small, f_glyph, f_semi, f_gs, f_label, f_tiny);
     }
 
-    paint_calendar_card(dc, w, cm, &gt, &g, f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_label, f_tiny);
-    bottom::paint(dc, w, cm, &gt, &g, f_glyph, f_small, f_semi, f_label, f_tiny);
+    paint_calendar_card(dc, w, cm, &gt, &g, f_txt, f_small, f_glyph, f_gs, f_title, f_big, f_semi, f_label, f_tiny);
+    bottom::paint(dc, w, cm, &gt, &g, f_glyph, f_gs, f_small, f_semi, f_label, f_tiny);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,6 +185,7 @@ unsafe fn paint_calendar_card(
     f_txt: HFONT,
     f_small: HFONT,
     f_glyph: HFONT,
+    f_gs: HFONT,
     f_title: HFONT,
     f_big: HFONT,
     f_semi: HFONT,
@@ -300,27 +301,68 @@ unsafe fn paint_calendar_card(
     let picked = pick_day();
     weeks::paint(dc, cm, gt, &g, picked, f_txt, f_tiny);
 
-    // ---- Selected Day Detail Strip ----
+    // ---- Selected Day Detail Strip / Target-Date Picker Banner ----
     if cm.cal_sel_h > 0 {
         let today = local_ymd();
         fill(dc, r(24, cm.cal_sel_y, w - 24, cm.cal_sel_y + 1), gt.divider, 0);
-        let date_prefix = if picked.0 == today.0 {
-            format!("{}月{}日 {}", picked.1, picked.2, crate::lunar::weekday_short(picked.0, picked.1, picked.2))
+        if cal_cd_input::open() {
+            let strip = r(22, cm.cal_sel_y + 3, w - 22, cm.cal_sel_y + cm.cal_sel_h);
+            draw_bordered_pill(dc, strip, gt.pill_accent_bg, gt.pill_accent_border, sc(12));
+            SelectObject(dc, f_gs);
+            text(dc, "\u{E787}", r(27, cm.cal_sel_y + 3, 42, cm.cal_sel_y + cm.cal_sel_h), gt.accent, DT_CENTER);
+            SelectObject(dc, f_tiny);
+            let hint = t!(
+                "Нажмите будущую дату выше",
+                "Click any future date above to pick target",
+                zh: "点击上方日历任意未来日期切换目标日",
+                tw: "點擊上方日曆任意未來日期切換目標日",
+                ja: "上のカレンダーから目標日を選択"
+            );
+            text(dc, hint, r(42, cm.cal_sel_y + 3, w - 92, cm.cal_sel_y + cm.cal_sel_h), gt.accent, DT_LEFT);
+            let days = cal_cd_input::days_until_target();
+            let live = if days == 0 {
+                t!("Сегодня", "Today", zh: "今日", tw: "今日", ja: "今日").to_string()
+            } else {
+                tf!("Через {days} д.", "In {days}d", zh: "还有 {days} 天", tw: "還有 {days} 天", ja: "あと{days}日")
+            };
+            let badge_rc = r(w - 88, cm.cal_sel_y + 5, w - 26, cm.cal_sel_y + cm.cal_sel_h - 2);
+            fill(dc, badge_rc, gt.accent, badge_rc.bottom - badge_rc.top);
+            text(dc, &live, badge_rc, gt.on_accent, DT_CENTER);
         } else {
-            format!("{}/{}/{}", picked.0, picked.1, picked.2)
-        };
-        let mut parts = vec![date_prefix];
-        if let Some(l) = crate::lunar::from_solar(picked.0, picked.1, picked.2) {
-            parts.push(format!("农历{}", l.month_day()));
-            if let Some(tag) = l.badge_tag() {
-                parts.push(tag.to_string());
+            let delta = days_from_civil(picked.0, picked.1 as u32, picked.2 as u32)
+                - days_from_civil(today.0, today.1 as u32, today.2 as u32);
+            let date_prefix = if picked.0 == today.0 {
+                format!("{}月{}日 {}", picked.1, picked.2, crate::lunar::weekday_short(picked.0, picked.1, picked.2))
+            } else {
+                format!("{}/{}/{}", picked.0, picked.1, picked.2)
+            };
+            let mut parts = vec![date_prefix];
+            if let Some(l) = crate::lunar::from_solar(picked.0, picked.1, picked.2) {
+                parts.push(format!("农历{}", l.month_day()));
+                if let Some(tag) = l.badge_tag() {
+                    parts.push(tag.to_string());
+                }
+            }
+            let detail = parts.join(" · ");
+            SelectObject(dc, f_tiny);
+            if delta >= 0 {
+                let pick_rc = cal_pick_cd_rect(w, cm);
+                draw_bordered_pill(dc, pick_rc, gt.pill_accent_bg, gt.pill_accent_border, pick_rc.bottom - pick_rc.top);
+                g(Act::CdPickSelected, inset(pick_rc, 1), gt.pill_accent_bg, mix(gt.pill_accent_bg, gt.accent, 0.16), (pick_rc.bottom - pick_rc.top - 2).max(2));
+                text(dc, t!("+ Отсчёт", "+ Count", zh: "+ 倒计时", tw: "+ 倒數", ja: "+ 予定"), pick_rc, gt.accent, DT_CENTER);
+                if delta > 0 {
+                    let dist = tf!("+{delta} д.", "+{delta}d", zh: "{delta}天后", tw: "{delta}天後", ja: "あと{delta}日");
+                    text(dc, &dist, r(w - 152, cm.cal_sel_y + 2, w - 96, cm.cal_sel_y + cm.cal_sel_h), gt.accent, DT_RIGHT);
+                    text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 156, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                } else {
+                    text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 98, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                }
+            } else {
+                text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 122, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                if let Some(badge) = day_distance(today, picked) {
+                    text(dc, &badge, r(w - 120, cm.cal_sel_y + 2, w - 24, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_RIGHT);
+                }
             }
         }
-        let detail = parts.join(" · ");
-        SelectObject(dc, f_tiny);
-        text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 122, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
-        let badge = day_distance(today, picked)
-            .unwrap_or_else(|| t!("Сегодня", "Today", zh: "今日", tw: "今日", ja: "今日").to_string());
-        text(dc, &badge, r(w - 120, cm.cal_sel_y + 2, w - 24, cm.cal_sel_y + cm.cal_sel_h), gt.accent, DT_RIGHT);
     }
 }

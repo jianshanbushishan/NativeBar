@@ -86,7 +86,7 @@ fn build_metrics(
 
     let bottom_y = cal_y + cal_h + CARD_GAP;
     let cd_form_y = bottom_y + 34;
-    let cd_form_h = if cd_form_open { 58 } else { 0 };
+    let cd_form_h = if cd_form_open { 32 } else { 0 };
     let cd_list_y = cd_form_y + if cd_form_h > 0 { cd_form_h + 4 } else { 0 };
     let vis = cd_vis_rows.max(1);
     let cd_list_h = CD_ROW_H * vis as i32;
@@ -232,6 +232,12 @@ mod tests {
         let tight = cal_metrics_for(false, false, 3, false, false, false, 3, 653);
         assert!(tight.total_h <= 653, "tight total_h {} exceeded 653", tight.total_h);
         assert!(tight.notif_rows >= 1 && tight.cd_vis_rows >= 1);
+
+        // Single-row Calendar-linked composer stays compact (32 logical px) and fits tight rooms too.
+        let open_form = cal_metrics_for(false, false, 0, false, true, true, 2, 653);
+        assert_eq!(open_form.cd_form_h, 32);
+        assert!(open_form.total_h <= 653, "open composer total_h {} exceeded 653", open_form.total_h);
+        assert!(open_form.cd_list_y > open_form.cd_form_y + open_form.cd_form_h);
     }
 
     #[test]

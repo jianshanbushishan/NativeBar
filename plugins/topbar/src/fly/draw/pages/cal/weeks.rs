@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 //! The month's six weeks in the redesigned calendar: Gregorian day, Lunar/SolarTerm/Festival
-//! sub-label, and a tiny indicator dot on dates with unfinished To-Do items.
+//! sub-label, subtle custom-countdown indicator dots, and active target-date picking state.
 
 use super::*;
 use crate::fly::cal_wheel::glide;
@@ -45,12 +45,24 @@ pub(super) unsafe fn paint(
         RECT { top: c.top + off, bottom: c.bottom + off, ..c }
     };
     let first = days_from_civil(y, m as u32, 1);
+    let today_s = days_from_civil(today.0, today.1 as u32, today.2 as u32);
     let monday = glide::week_day(glide::top_week((y, m)));
     let from = -(go.left.ceil() as i32) - 1;
     let rows = if go.left == 0.0 { 0..6 } else { from..from + 9 };
     let grey = mix(gt.sec, card_bg, 0.55);
     let round = sc(20);
     let on_acc = gt.on_accent;
+    let scale = SCALE.get().max(1.0);
+    let cd_open = cal_cd_input::open();
+    let cd_target = cd_open.then(cal_cd_input::target_date);
+
+    // Precompute zero-allocation day bitmasks for prev / current / next months for countdown dots.
+    let prev_ym = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    let next_ym = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    let mask_prev = crate::countdown::custom_day_mask(prev_ym.0, prev_ym.1);
+    let mask_cur = crate::countdown::custom_day_mask(y, m);
+    let mask_next = crate::countdown::custom_day_mask(next_ym.0, next_ym.1);
+    let dot_sz = sc(3).max(3);
 
     for row in rows {
         let top = cm.cal_grid_y + CAL_ROW_H * row;
@@ -68,12 +80,33 @@ pub(super) unsafe fn paint(
             let is_today = today == date;
             let in_month = (date.0, date.1) == (y, m);
             let is_picked = picked == date;
+            let is_past = day_no < today_s;
+            let is_cd_target = cd_target == Some(date);
+            let cell_rad = if whole { round } else { 0 };
 
-            if is_today {
-                fill(dc, seen, gt.accent, if whole { round } else { 0 });
+            if is_today && is_cd_target {
+                fill(dc, seen, gt.accent, cell_rad);
+                if whole {
+                    let inner = inset(seen, sc(2).max(2));
+                    let ring = RECT { left: inner.left, top: inner.top, right: inner.right - 1, bottom: inner.bottom - 1 };
+                    fill_outline_alpha(dc, ring, 0, argb(on_acc, 225), (1.5 * scale).min(3.0), (round - sc(4)).max(2));
+                }
+            } else if is_cd_target {
+                let target_bg = mix(card_bg, gt.accent, if gt.dark { 0.24 } else { 0.17 });
+                fill(dc, seen, target_bg, cell_rad);
+                if whole {
+                    let ring = RECT { left: seen.left + 1, top: seen.top + 1, right: seen.right - 2, bottom: seen.bottom - 2 };
+                    fill_outline_alpha(dc, ring, 0, argb(gt.accent, 255), (1.8 * scale).min(3.5), (round - 2).max(2));
+                }
+            } else if is_today {
+                fill(dc, seen, gt.accent, cell_rad);
             } else if is_picked {
-                draw_bordered_pill(dc, seen, gt.pill_accent_bg, gt.pill_accent_border, if whole { round } else { 0 });
-            } else if !moving {
+                if cd_open && is_past {
+                    draw_bordered_pill(dc, seen, mix(card_bg, gt.sec, 0.06), gt.card_border, cell_rad);
+                } else {
+                    draw_bordered_pill(dc, seen, gt.pill_accent_bg, gt.pill_accent_border, cell_rad);
+                }
+            } else if !moving && !(cd_open && is_past) {
                 g(Act::CalDay(day_no - first + 1), cell, card_bg, gt.hover_card, round);
             }
 
@@ -83,6 +116,10 @@ pub(super) unsafe fn paint(
 
             let num_ink = if is_today {
                 on_acc
+            } else if is_cd_target {
+                gt.accent
+            } else if cd_open && is_past {
+                if in_month { grey } else { mix(grey, card_bg, 0.35) }
             } else if !in_month {
                 if (date.0, date.1) == go.was { mix(grey, gt.ink, 1.0 - go.lit) } else { grey }
             } else {
@@ -90,6 +127,10 @@ pub(super) unsafe fn paint(
             };
             let sub_ink = if is_today {
                 mix(on_acc, gt.accent, 0.14)
+            } else if is_cd_target {
+                gt.accent
+            } else if cd_open && is_past {
+                mix(grey, card_bg, if in_month { 0.22 } else { 0.45 })
             } else if is_hi && in_month {
                 gt.accent
             } else if in_month {
@@ -105,6 +146,37 @@ pub(super) unsafe fn paint(
             if !sub_text.is_empty() {
                 SelectObject(dc, f_tiny);
                 label(dc, &sub_text, sub_rc, area, sub_ink);
+            }
+
+            // Crisp custom-countdown indicator dot at top-right of the cell.
+            let has_cd = if (date.0, date.1) == (y, m) {
+                (mask_cur & (1u32 << (date.2 as u32 - 1))) != 0
+            } else if (date.0, date.1) == prev_ym {
+                (mask_prev & (1u32 << (date.2 as u32 - 1))) != 0
+            } else if (date.0, date.1) == next_ym {
+                (mask_next & (1u32 << (date.2 as u32 - 1))) != 0
+            } else {
+                crate::countdown::has_custom_on(date)
+            };
+            if has_cd {
+                let dot_rc = RECT {
+                    left: cell.right - sc(8),
+                    top: cell.top + sc(5),
+                    right: cell.right - sc(8) + dot_sz,
+                    bottom: cell.top + sc(5) + dot_sz,
+                };
+                if dot_rc.top >= area.top && dot_rc.bottom <= area.bottom {
+                    let dot_col = if is_today {
+                        on_acc
+                    } else if cd_open && is_past {
+                        mix(gt.accent, card_bg, 0.50)
+                    } else if !in_month {
+                        mix(gt.accent, card_bg, 0.40)
+                    } else {
+                        gt.accent
+                    };
+                    fill(dc, dot_rc, dot_col, dot_sz);
+                }
             }
         }
     }

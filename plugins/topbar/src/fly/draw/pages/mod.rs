@@ -10,6 +10,7 @@ mod quick;
 mod start;
 mod start_bento_widgets;
 mod start_group;
+mod start_popovers;
 mod start_tiles;
 mod wifi;
 

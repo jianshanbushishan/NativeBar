@@ -26,7 +26,7 @@ thread_local! {
 pub(crate) use apps_damage::{invalidate_animation, invalidate_apps};
 pub(crate) use bar::paint;
 pub(crate) use icons::{
-    CHARGING, SAVER, app_mark, app_pill, battery_color, battery_moves, fill, mark_colors, set_mark_color,
+    CHARGING, SAVER, app_mark, app_pill, battery_color, battery_moves, fill, mark_colors,
     task_icon, text, tray_attention,
 };
 pub(crate) use logo::{ResolvedStartLogo, resolve_start_logo, start_logo};

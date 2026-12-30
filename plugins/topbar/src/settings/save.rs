@@ -72,7 +72,6 @@ pub(super) unsafe fn start(studio: &RefCell<StudioState>, job: Request) {
         return;
     }
     state.pending_save = Some(Pending { result, close: false, stop_trial: false });
-    state.set_status(t!("Сохранение…", "Saving…", zh: "正在保存…"), true);
 }
 
 unsafe fn restore_preview() {
@@ -158,22 +157,24 @@ fn account(state: &mut StudioState, result: Outcome) -> Option<(Request, Applied
             if let Some(other) = shortcuts::conflict_for(act, next, &shortcuts::cached_table(), false) {
                 state.set_status(tf!("Конфликт с «{}»", "Conflicts with {}", zh: "警告：与「{}」冲突", other.label()), false);
             } else {
-                state.set_status(tf!("Сохранено: {}", "Saved: {}", zh: "已保存快捷键：{}", next.display()), true);
+                state.status_msg = None;
             }
         }
         Request::Reset(4) | Request::Resolve(..) => {
             state.last_overwritten_shortcut = None;
-            state.set_status(t!("Клавиши сохранены", "Shortcuts saved", zh: "快捷键已保存"), true);
+            state.status_msg = None;
         }
         Request::Reset(6) => {
             state.last_overwritten_shortcut = None;
-            state.set_status(t!("Все настройки сброшены", "All settings reset to defaults", zh: "全部设置已恢复出厂默认"), true);
+            state.status_msg = None;
         }
         Request::Undo(_) => {
             state.last_overwritten_shortcut = None;
-            state.set_status(t!("Изменение отменено", "Change undone", zh: "已撤销更改"), true);
+            state.status_msg = None;
         }
-        Request::Language(_) | Request::Edit(_) | Request::Reset(_) => state.set_status(t!("Сохранено", "Saved", zh: "已保存"), true),
+        Request::Language(_) | Request::Edit(_) | Request::Reset(_) => {
+            state.status_msg = None;
+        }
     }
     Some((job, applied))
 }
@@ -186,11 +187,11 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
         crate::options::set_opt_memory(o, v);
     }
     if user(r"WinRust\start-menu.txt") {
-        let prev_city = crate::weather::current_city_index();
+        let prev_loc = crate::weather::current_location();
         crate::start_prefs::reload();
-        let next_city = crate::weather::current_city_index();
-        if next_city != prev_city {
-            crate::weather::on_city_changed(next_city);
+        let next_loc = crate::weather::current_location();
+        if next_loc != prev_loc {
+            crate::weather::on_location_changed();
         }
     }
     if bar.is_null() { clock_format::reload(); return; }
@@ -211,7 +212,7 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
     let regroup = moved || monitors;
     if !regroup && (changed(Opt::NeverCombine) || changed(Opt::SideTitles)
         || changed(Opt::OwnMonitor) || shared("side.txt")) { refresh_buttons(); }
-    if shared("autodark.txt") || shared("style.txt") {
+    if shared("autodark.txt") || shared("style.txt") || shared("colors.txt") {
         crate::autodark_rt::sync_windows_global_theme(i18n::style::bar_style().light());
     }
     let layout = moved || monitors || applied.options.iter().any(|&(o, _)| actions::opt_needs_relayout(o))

@@ -25,6 +25,30 @@ pub(super) fn needs_start_power_confirm(confirm_on: bool, mac: bool, armed: i32,
     }
 }
 
+/// Applies a Light/Dark color preset from the Start Menu and synchronizes Windows' Apps & System
+/// theme whenever WinRust Studio has `sync_global_apps` ("Sync Windows Theme") enabled.
+fn apply_start_preset(preset: winrust_common::style::ColorPreset) {
+    let cfg = winrust_common::autodark::config();
+    let want_light = !preset.dark;
+    if cfg.mode == winrust_common::autodark::AutoDarkMode::FollowSystem
+        && cfg.sync_global_apps
+        && winrust_common::ipc::sandbox_config_root().is_none()
+    {
+        winrust_common::style::remember_preset(preset);
+        crate::autodark_rt::sync_windows_global_theme(want_light);
+        winrust_common::autodark::refresh_system_theme();
+        let _ = winrust_common::profile::ConfigPatch::default()
+            .style(preset.style())
+            .colors(preset.colors())
+            .commit();
+        winrust_common::style::reload();
+        winrust_common::style::broadcast();
+    } else {
+        preset.apply();
+        crate::autodark_rt::sync_windows_global_theme(want_light);
+    }
+}
+
 pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::CalPrev | Act::CalNext => {
@@ -63,8 +87,10 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             cal_todo_input::set_focused(true);
         }
         Act::TodoDraftRem => {
-            cal_todo_input::toggle_draft_rem();
-            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+            start_bento::set_theme_open(false);
+            start_popovers::set_city_open(false);
+            let anchor_y = ((rect.top as f32) / SCALE.get().max(0.5)).round() as i32;
+            cal_todo_input::toggle_draft_rem(anchor_y);
         }
         Act::TodoAdd => {
             cal_todo_input::submit();
@@ -77,23 +103,31 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::TodoRemind(id) => {
             if let Some(item) = crate::todo::list_for(local_ymd(), true).into_iter().find(|it| it.id == id) {
-                cal_todo_input::toggle_edit_rem(&item);
-                if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+                start_bento::set_theme_open(false);
+                start_popovers::set_city_open(false);
+                let anchor_y = ((rect.top as f32) / SCALE.get().max(0.5)).round() as i32;
+                cal_todo_input::toggle_edit_rem(&item, anchor_y);
             }
         }
-        Act::TodoLinkPomo(id) => crate::pomodoro::toggle_link_todo(id),
+        Act::TodoLinkPomo(id) | Act::PomoUnlink(id) => crate::pomodoro::toggle_link_todo(id),
         Act::TodoDelete(id) => {
             crate::todo::delete(id);
             repaint_bar();
         }
-        Act::RemStep(delta) => cal_todo_input::step_active_rem(delta),
+        Act::RemBackdrop | Act::RemCancel => {
+            cal_todo_input::close_rem_picker();
+        }
+        Act::RemPopover | Act::RemHourBox | Act::RemMinBox => {}
+        Act::RemDatePreset(p) => cal_todo_input::set_rem_date_preset(p),
+        Act::RemDateStep(d) => cal_todo_input::step_rem_date(d),
+        Act::RemTimeQuick(q) => cal_todo_input::apply_rem_time_quick(q),
+        Act::RemHourStep(d) => cal_todo_input::step_rem_hour(d),
+        Act::RemMinStep(d) => cal_todo_input::step_rem_min(d),
         Act::RemClear => {
             cal_todo_input::clear_active_rem();
-            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
         }
         Act::RemApply => {
             cal_todo_input::apply_active_rem();
-            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
         }
         Act::PomoToggle => {
             crate::pomodoro::toggle_run();
@@ -112,26 +146,34 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             repaint_bar();
         }
         Act::CdToggleAdd => cal_cd_input::toggle_open(),
+        Act::CdPickSelected => cal_cd_input::open_for_day(pick_day()),
+        Act::CdTargetJump => cal_cd_input::jump_calendar_to_target(),
         Act::CdInput => cal_cd_input::set_focused(true),
-        Act::CdDateStep(d) => cal_cd_input::step_date(d),
         Act::CdAdd => { cal_cd_input::submit(); }
         Act::CdDelete(id) => { crate::countdown::delete(id); }
+        Act::CdJump(y, m, d) => cal_cd_input::jump_calendar_to((y, m, d)),
         Act::StartPinPage(delta) => { start_bento::step_pin_page(delta); }
         Act::StartPinDot(p) => {
             let b = start_bento::bento_compute();
             start_bento::set_pin_page(p, b.pin_pages);
         }
-        Act::StartWeatherCity => { crate::weather::cycle_city(); }
+        Act::StartWeatherCity => {
+            start_bento::set_theme_open(false);
+            cal_todo_input::close_rem_picker();
+            start_popovers::toggle_city_open();
+        }
+        Act::StartCityBackdrop => start_popovers::set_city_open(false),
+        Act::StartCityPopover => {}
+        Act::StartCityInput => start_popovers::set_city_focused(true),
+        Act::StartCitySearch => { start_popovers::submit_city_search(); }
+        Act::StartCityPick(idx) => { start_popovers::pick_city_candidate(idx); }
         Act::StartPoemNext => { crate::poetry::next(); }
         Act::StartPoemCopy => {
             if crate::shared::set_clip_text(FH.get(), &crate::poetry::copy_text()) {
                 start_bento::mark_poem_copied();
             }
         }
-        Act::StartPoemNote => {
-            crate::poetry::toggle_note();
-            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
-        }
+        Act::StartPoemNote => {} // hover-only floating appreciation card; no layout change
         Act::StartNoteInput => {
             cal_todo_input::set_focused(false);
             start_bento::set_note_focused(true);
@@ -141,11 +183,15 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 start_bento::mark_note_copied();
             }
         }
-        Act::StartThemeToggle => start_bento::toggle_theme_open(),
+        Act::StartThemeToggle => {
+            start_popovers::set_city_open(false);
+            cal_todo_input::close_rem_picker();
+            start_bento::toggle_theme_open();
+        }
         Act::StartThemeBackdrop => start_bento::set_theme_open(false),
         Act::StartThemePick(idx) => {
             if let Some(&preset) = winrust_common::style::COLOR_PRESETS.get(idx) {
-                preset.apply();
+                apply_start_preset(preset);
                 start_bento::set_theme_open(false);
                 let hw = FH.get();
                 if !hw.is_null() {
@@ -153,16 +199,19 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                     apply_flyout_corners(hw, Kind::Start, sc(w), sc(h), 0);
                 }
                 repaint_bar();
+                crate::settings::invalidate();
             }
         }
         Act::StartLightDark => {
-            winrust_common::style::quick_toggle_preset().apply();
+            let preset = *winrust_common::style::quick_toggle_preset();
+            apply_start_preset(preset);
             let hw = FH.get();
             if !hw.is_null() {
                 let (w, h) = size(Kind::Start);
                 apply_flyout_corners(hw, Kind::Start, sc(w), sc(h), 0);
             }
             repaint_bar();
+            crate::settings::invalidate();
         }
         Act::StartOpenSettings => {
             close();
@@ -173,6 +222,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
             SELDAY.set((0, 0, 0));
+            cal_cd_input::sync_picked_date(local_ymd());
         }
         Act::CalDay(d) => {
             // a grey day of the month before or after turns the page to its month

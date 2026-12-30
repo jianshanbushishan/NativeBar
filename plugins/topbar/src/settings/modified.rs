@@ -68,8 +68,13 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     // Tab 5: Habits & System
     push("neverCombine", t!("Не группировать окна", "Never Combine", zh: "从不合并窗口"), StudioAnchor::Interaction, on_off(false), on_off(crate::opt(Opt::NeverCombine) != 0));
     push("wheelBright", t!("Колесо яркости/звука", "Wheel Brightness/Volume", zh: "滚轮调亮度/音量"), StudioAnchor::Interaction, on_off(false), on_off(crate::opt(Opt::WheelBright) != 0));
-    let city = crate::weather::current_city_index();
-    push("location", t!("Город", "Location", zh: "所在城市"), StudioAnchor::SystemSafety, crate::weather::city_short_label(0).into(), crate::weather::city_short_label(city).into());
+    push(
+        "location",
+        t!("Город", "Location", zh: "所在城市"),
+        StudioAnchor::SystemSafety,
+        crate::weather::city_short_label(0).into(),
+        crate::weather::current_display_short(),
+    );
     push("fontPct", t!("Масштаб текста", "Font Scale", zh: "界面字体缩放"), StudioAnchor::SystemSafety, "100%".into(), format!("{}%", match crate::opt(Opt::FontPct) { 0 => 100, v => v }));
     out
 }

@@ -137,6 +137,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         return DefWindowProcW(hw, msg, wp, lp);
     };
     if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none()) {
+        if start_popovers::city_focused()
+            && let Some(result) = start_popovers::city_ime_message(hw, msg, wp, lp)
+        {
+            return result;
+        }
         if cal_todo_input::focused()
             && let Some(result) = cal_todo_input::ime_message(hw, msg, wp, lp)
         {

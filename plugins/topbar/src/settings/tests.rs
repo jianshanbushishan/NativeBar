@@ -104,6 +104,24 @@ fn studio_all_six_tabs_pass_wcag_and_non_overlap_expanded_and_collapsed() {
 }
 
 #[test]
+fn studio_sidebar_version_card_audits_across_font_scales_and_languages() {
+    for lang in [i18n::Lang::Zh, i18n::Lang::En, i18n::Lang::Ru] {
+        for font_pct in [85u32, 100, 125] {
+            for st in [Style::Win11Dark, Style::Win11Light] {
+                let tok = Tokens::for_style(st, false, 1.25, font_pct);
+                let mut state = StudioState { dpi_scale: 1.25, ..StudioState::default() };
+                state.model.as_mut().unwrap().lang = lang;
+                state.model.as_mut().unwrap().tokens = tok;
+                let (_frame, audit) = audit_scene(&tok, (780.0 * 1.25) as i32, (520.0 * 1.25) as i32, |ctx| {
+                    render_studio(&mut state, ctx);
+                });
+                assert!(audit.is_ok(), "lang={lang:?} font_pct={font_pct} st={st:?}: {:?}", audit.violations);
+            }
+        }
+    }
+}
+
+#[test]
 fn studio_search_modified_and_locked_banner_audit_cleanly() {
     let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
     let mut state = StudioState {
@@ -131,11 +149,11 @@ fn studio_has_three_opacity_sliders_location_cities_and_two_languages() {
     let mut s0 = StudioState { active_pillar: 0, ..StudioState::default() };
     let (_f, a) = audit_scene(&tok, 780, 520, |ctx| render_studio(&mut s0, ctx));
     assert!(a.is_ok(), "{:?}", a.violations);
-    for id in [SLIDER_BAR, SLIDER_START, SLIDER_CAL] {
-        assert!(s0.actions.contains_key(&id), "missing opacity slider {id}");
+    for id in [SLIDER_BAR, SLIDER_START, SLIDER_CAL, 1140] {
+        assert!(s0.actions.contains_key(&id), "missing control {id}");
     }
 
-    // Tab 5 exposes exactly 2 languages (Zh & En) and all 8 location city chips
+    // Tab 5 exposes 2 languages (Zh & En) and custom location input without the 8 static preset buttons
     let mut s5 = StudioState { active_pillar: 5, ..StudioState::default() };
     let (_f, a) = audit_scene(&tok, 780, 520, |ctx| render_studio(&mut s5, ctx));
     assert!(a.is_ok(), "{:?}", a.violations);
@@ -145,8 +163,39 @@ fn studio_has_three_opacity_sliders_location_cities_and_two_languages() {
     }).collect();
     assert_eq!(langs.len(), 2);
     assert!(langs.contains(&i18n::Lang::Zh) && langs.contains(&i18n::Lang::En));
+    assert!(matches!(s5.actions.get(&5105), Some(StudioAction::FocusLocationInput)));
+    assert!(matches!(s5.actions.get(&5107), Some(StudioAction::SubmitLocationInput)));
     let cities = s5.actions.values().filter(|act| matches!(act, StudioAction::SetLocation(_))).count();
-    assert_eq!(cities, crate::weather::CITIES.len());
+    assert_eq!(cities, 0);
+}
+
+#[test]
+fn studio_location_input_candidates_audit_cleanly_across_scales() {
+    for scale in [1.0_f32, 1.25, 1.5] {
+        let tok = Tokens::for_style(Style::Win11Dark, false, scale, 100);
+        let w = (780.0 * scale).round() as i32;
+        let h = (520.0 * scale).round() as i32;
+        let mut s = StudioState {
+            dpi_scale: scale,
+            active_pillar: 5,
+            location_input: "苏州".into(),
+            active_input: ActiveInput::LocationInput,
+            ..StudioState::default()
+        };
+        let (_f, a) = audit_scene(&tok, w, h, |ctx| render_studio(&mut s, ctx));
+        assert!(a.is_ok(), "scale={scale} candidates violations: {:?}", a.violations);
+        assert!(s.actions.values().any(|act| matches!(act, StudioAction::SetCustomLocation(n, _, _) if n == "苏州")));
+
+        let mut s_miss = StudioState {
+            dpi_scale: scale,
+            active_pillar: 5,
+            location_input: "NoSuchCity999".into(),
+            active_input: ActiveInput::LocationInput,
+            ..StudioState::default()
+        };
+        let (_f2, a2) = audit_scene(&tok, w, h, |ctx| render_studio(&mut s_miss, ctx));
+        assert!(a2.is_ok(), "scale={scale} miss violations: {:?}", a2.violations);
+    }
 }
 
 #[test]
@@ -181,6 +230,8 @@ fn gpo_lock_allows_navigation_filters_and_restore_only() {
         StudioAction::ClearTraySearch,
         StudioAction::FocusShortcutSearch,
         StudioAction::ClearShortcutSearch,
+        StudioAction::FocusLocationInput,
+        StudioAction::ClearLocationInput,
         StudioAction::DismissStatus,
         StudioAction::StartWatchdog,
         StudioAction::LaunchInstaller,
@@ -198,6 +249,8 @@ fn gpo_lock_allows_navigation_filters_and_restore_only() {
         StudioAction::CollapseAllTrayToOverflow,
         StudioAction::ResetAllShortcuts,
         StudioAction::SetLocation(1),
+        StudioAction::SubmitLocationInput,
+        StudioAction::SetCustomLocation("苏州".into(), 3130, 12059),
         StudioAction::ToggleOpt(Opt::ShowLunar),
         StudioAction::ToggleRunAsAdmin,
         StudioAction::ResetAll,

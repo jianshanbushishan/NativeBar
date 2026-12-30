@@ -54,7 +54,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(
 
     // Left stage: Editorial Weather + Museum Poetry + Precision Pomodoro
     paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny);
-    paint_poetry_card(dc, &b, &gt, &g, f_serif, f_big, f_tiny, f_seal, f_glyph_sm);
+    paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_big, f_tiny, f_seal, f_glyph_sm);
     paint_pomo_card(dc, &b, &gt, &g, f_txt, f_semi, f_tiny);
 
     // Right cabin: Open Pinned Apps grid (no heavy enclosing card border!)
@@ -65,7 +65,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     paint_pins_section(dc, &b, &gt, &pin_items, &apps, active_drag, &g, over, f_txt, f_small, f_semi, f_title, f_tiny);
 
     // Right cabin: Today's To-Do + Optional Media + Optional Scratchpad
-    paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph_sm);
+    paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph);
     paint_media_card(dc, &b, &gt, &g, f_small, f_semi, f_glyph);
     paint_note_card(dc, &b, &gt, &g, f_small, f_semi, f_tiny);
 
@@ -74,9 +74,27 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     // Footer: Circular Portrait + Name | Swatch Pill · Moon/Sun · Gear ... Power Icons
     draw_bento_footer(dc, &b, &gt, w, h, f_glyph, f_small, f_semi, f_tiny, over);
 
+    // Hover tooltips & popovers (suppressed while a modal popover or folder is open)
+    let has_modal = b.theme_pop.is_some() || b.city_pop.is_some() || b.rem_pop.is_some() || OPEN_PIN_GROUP.get().is_some();
+    if !has_modal {
+        start_popovers::paint_poetry_note_popover(dc, &b, &gt, over, f_semi, f_small, f_tiny);
+        start_popovers::paint_todo_action_tooltip(dc, w, &gt, over, f_tiny);
+        start_popovers::paint_power_tooltip(dc, w, h, &gt, over, f_tiny);
+    }
+
     // Floating upward 12-theme MyMusic picker popover
     if b.theme_pop.is_some() {
         paint_theme_popover(dc, &b, &gt, over, f_semi, f_tiny);
+    }
+
+    // Floating Custom City search & selection popover
+    if b.city_pop.is_some() {
+        start_popovers::paint_city_popover(dc, &b, &gt, over, f_small, f_semi, f_tiny);
+    }
+
+    // Floating To-Do Date & Time Reminder popover
+    if b.rem_pop.is_some() {
+        start_popovers::paint_rem_popover(dc, &b, &gt, over, f_semi, f_label, f_small, f_tiny, f_glyph_sm);
     }
 
     // Floating Pinned Folder overlay (independent layer — never shifts layout underneath)
@@ -333,11 +351,9 @@ unsafe fn draw_bento_footer(
         }
     }
 
-    // Power hover or confirm prompt in middle gap
+    // Confirm prompt or status note in middle gap (power hover hints now float above each button)
     let note = NOTE.with_borrow(|n| n.clone());
-    let prompt = if let Some(Act::Power(pw)) = over {
-        Some(power_face(pw).1.to_string())
-    } else if asks_power() {
+    let prompt = if asks_power() {
         Some(crate::power_question(CONFIRM.get() as u8).to_string())
     } else if !note.is_empty() {
         Some(note)

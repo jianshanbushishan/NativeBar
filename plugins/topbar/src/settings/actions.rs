@@ -12,7 +12,14 @@ use winrust_common::{
 pub(super) unsafe fn apply_window_frame(h: HWND) {
     let dark = i32::from(!st::bar_style().light());
     let _ = DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
-    SetWindowTextW(h, wide("WinRust Studio").as_ptr());
+    i18n::reload_lang();
+    let title = window_title();
+    let prev = crate::win_title(h);
+    SetWindowTextW(h, wide(title).as_ptr());
+    winrust_common::icons::apply(h, ICON_RES);
+    if prev != title && IsWindowVisible(h) != 0 {
+        events::sync_own_window(None);
+    }
 }
 
 /// Returns `false` for navigation, disclosure, language switch, and safety restore actions
@@ -33,6 +40,8 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::ClearTraySearch
             | StudioAction::FocusShortcutSearch
             | StudioAction::ClearShortcutSearch
+            | StudioAction::FocusLocationInput
+            | StudioAction::ClearLocationInput
             | StudioAction::DismissStatus
             | StudioAction::StartWatchdog
             | StudioAction::LaunchInstaller
@@ -161,6 +170,55 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             s.shortcut_search.clear();
             s.scroll.offset = 0;
         }
+        StudioAction::FocusLocationInput => studio.borrow_mut().active_input = ActiveInput::LocationInput,
+        StudioAction::ClearLocationInput => {
+            studio.borrow_mut().location_input.clear();
+        }
+        StudioAction::SubmitLocationInput => {
+            let q = studio.borrow().location_input.trim().to_string();
+            if q.is_empty() { return; }
+            if let Some(c) = crate::weather::match_offline_direct(&q) {
+                {
+                    let mut s = studio.borrow_mut();
+                    s.location_input.clear();
+                    s.active_input = ActiveInput::None;
+                }
+                if let Some(idx) = c.preset_idx {
+                    let mut cfg = autodark::config();
+                    cfg.sun_lat_x10 = crate::weather::city_lat_x10(idx);
+                    submit(patch.start_weather_city(idx as u8).autodark(cfg));
+                } else {
+                    let lat_x100 = (c.lat * 100.0).round().clamp(-9000.0, 9000.0) as i32;
+                    let lon_x100 = (c.lon * 100.0).round().clamp(-18000.0, 18000.0) as i32;
+                    let mut cfg = autodark::config();
+                    cfg.sun_lat_x10 = (c.lat * 10.0).round().clamp(-600.0, 600.0) as i16;
+                    submit(patch.start_custom_city(c.name, lat_x100, lon_x100).autodark(cfg));
+                }
+                return;
+            }
+            let (searching, online, _) = crate::weather::geocode_results_for(&q);
+            if let Some(c) = online.into_iter().next() {
+                let lat_x100 = (c.lat * 100.0).round().clamp(-9000.0, 9000.0) as i32;
+                let lon_x100 = (c.lon * 100.0).round().clamp(-18000.0, 18000.0) as i32;
+                let mut cfg = autodark::config();
+                cfg.sun_lat_x10 = (c.lat * 10.0).round().clamp(-600.0, 600.0) as i16;
+                {
+                    let mut s = studio.borrow_mut();
+                    s.location_input.clear();
+                    s.active_input = ActiveInput::None;
+                }
+                submit(patch.start_custom_city(c.name, lat_x100, lon_x100).autodark(cfg));
+                return;
+            }
+            if !searching {
+                crate::weather::request_geocode(&q);
+            }
+            wnd::start_geocode_timer(h);
+            studio.borrow_mut().set_status(
+                t!("Поиск города в сети…", "Searching city online…", zh: "正在联网查找城市…"),
+                true,
+            );
+        }
         StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
         StudioAction::SetGlassPreset(bar, start, cal) => {
             let p = opacity_patch(bar)
@@ -184,7 +242,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             cfg.mode = mode;
             if mode == AutoDarkMode::Schedule {
                 cfg.schedule_kind = ScheduleKind::SunriseSunset;
-                cfg.sun_lat_x10 = crate::weather::city_lat_x10(crate::weather::current_city_index());
+                cfg.sun_lat_x10 = crate::weather::current_lat_x10();
             }
             submit(patch.autodark(cfg));
         }
@@ -192,7 +250,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let mut cfg = autodark::config();
             cfg.schedule_kind = kind;
             if kind == ScheduleKind::SunriseSunset {
-                cfg.sun_lat_x10 = crate::weather::city_lat_x10(crate::weather::current_city_index());
+                cfg.sun_lat_x10 = crate::weather::current_lat_x10();
             }
             submit(patch.autodark(cfg));
         }
@@ -352,7 +410,26 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let idx = idx % crate::weather::CITIES.len();
             let mut cfg = autodark::config();
             cfg.sun_lat_x10 = crate::weather::city_lat_x10(idx);
+            {
+                let mut s = studio.borrow_mut();
+                s.location_input.clear();
+                if s.active_input == ActiveInput::LocationInput {
+                    s.active_input = ActiveInput::None;
+                }
+            }
             submit(patch.start_weather_city(idx as u8).autodark(cfg));
+        }
+        StudioAction::SetCustomLocation(name, lat_x100, lon_x100) => {
+            let mut cfg = autodark::config();
+            cfg.sun_lat_x10 = ((lat_x100 as f32) / 10.0).round().clamp(-600.0, 600.0) as i16;
+            {
+                let mut s = studio.borrow_mut();
+                s.location_input.clear();
+                if s.active_input == ActiveInput::LocationInput {
+                    s.active_input = ActiveInput::None;
+                }
+            }
+            submit(patch.start_custom_city(name, lat_x100, lon_x100).autodark(cfg));
         }
         StudioAction::SetCustomFont(face) => submit(patch.font(&face)),
         StudioAction::SetLang(l) => save::start(studio, save::Request::Language(l)),

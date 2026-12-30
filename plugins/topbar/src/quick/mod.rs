@@ -23,11 +23,11 @@ mod media;
 mod vpn;
 mod hdr;
 
-pub use radios::{refresh, refresh_radios, take_radio_denied, wifi_radio, bluetooth, airplane, has_wifi, has_bluetooth, has_airplane, has_hotspot, set, set_wifi};
+pub use radios::{refresh, refresh_media, refresh_radios, take_radio_denied, wifi_radio, bluetooth, airplane, has_wifi, has_bluetooth, has_airplane, has_hotspot, set, set_wifi};
 pub use system::{energy_saver, set_energy_saver, sticky_keys, filter_keys, set_keys, running, accessibility_on, hotspot, set_hotspot};
 pub use night_light::{NIGHT_STEPS, night_strengths, night_kelvin, set_night_kelvin, night_light, set_night_light};
 pub use media::{MEDIA, media};
-pub(crate) use media::{read_media, media_matches_app};
+pub(crate) use media::{read_media, media_generation, media_matches_app};
 pub(crate) use hdr::{hdr_key, hdr_notice};
 pub use vpn::{vpn, has_vpn, vpn_connecting, toggle_vpn};
 #[cfg(test)]

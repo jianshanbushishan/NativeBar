@@ -47,6 +47,34 @@ unsafe fn arm_changes(hwnd: HWND) {
     if !WIN_DIRTY.get() && SetTimer(hwnd, 8, 30, None) != 0 { WIN_DIRTY.set(true); }
 }
 
+/// Foreground highlight target: own-process chrome (bar, flyouts, menus) clears the active
+/// button highlight, while a listed own-process app window (WinRust Studio) keeps its own.
+fn foreground_target(w: HWND, own_process: bool, listed: bool) -> HWND {
+    if own_process && !listed { null_mut() } else { w }
+}
+
+/// Immediately reconciles taskbar buttons for an own-process top-level window (WinRust Studio).
+/// `SetWinEventHook` sets `WINEVENT_SKIPOWNPROCESS` for show/hide/destroy/minimize so internal
+/// popups never wake the bar; Studio calls here directly on open, close, minimize/restore, and
+/// title updates so its taskbar button appears and vanishes without delay or fallback-icon ghosts.
+pub(crate) unsafe fn sync_own_window(closed: Option<HWND>) {
+    if let Some(w) = closed {
+        icon_service::forget_window(w);
+        drop_target::note_window(w, false);
+    }
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() || CLOSING.load(Relaxed) {
+        return;
+    }
+    PENDING.take();
+    if WIN_DIRTY.replace(false) {
+        KillTimer(bar, 8);
+    }
+    refresh_windows();
+    keep_in_place(bar);
+    repaint_if_changed(bar, false);
+}
+
 /// True only when timer 8 needs to reconsider the geometry and the full view.
 pub(crate) unsafe fn apply_pending(hwnd: HWND) -> bool {
     let mut changes = PENDING.take();
@@ -54,7 +82,7 @@ pub(crate) unsafe fn apply_pending(hwnd: HWND) -> bool {
         if changes.focus.is_some() {
             // The foreground may already have moved again during the coalescing delay.
             let w = GetForegroundWindow();
-            let target = if pid_of(w) == std::process::id() { null_mut() } else { w };
+            let target = foreground_target(w, pid_of(w) == std::process::id(), buttons::model::target(w).is_some());
             changes.focus = Some(target);
             if !target.is_null() { changes.updates.insert(target); }
         }
@@ -166,17 +194,19 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return; // only whole windows (not carets, cursors, parts of controls)
     }
     center_open_with_once(ev, w);
-    if ev == 0x8001 {
+    let bar = BAR.load(Relaxed) as HWND;
+    let known = buttons::model::target(w).is_some();
+    if ev == 0x8001 && (!known || bar.is_null()) {
+        // Keep a listed window's cached icon alive until timer 8 removes its button so
+        // an intermediate paint never flashes IDI_APPLICATION; `icon_service::prune` cleans it up.
         icon_service::forget_window(w);
     }
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
     }
-    let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {
         return;
     }
-    let known = buttons::model::target(w).is_some();
     let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
     let relevant = match ev {
         0x0003 => {
@@ -188,8 +218,16 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 drop_target::note_window(w, true); // the activation history a drag's bring picks from
             }
             if pid == std::process::id() {
-                // Own menus/dialogs temporarily remove the highlight, but retain APP_FG.
-                if !buttons::model::foreground().is_null() {
+                if known {
+                    // Own listed app window (WinRust Studio): keep APP_FG on the last external app,
+                    // dismiss open flyouts, and highlight Studio's own taskbar button.
+                    fly::on_external_foreground();
+                    clear_bar_reveal();
+                    fs_update(bar);
+                    PENDING.with_borrow_mut(|p| p.queue(ev, w, true));
+                    arm_changes(bar);
+                } else if !buttons::model::foreground().is_null() {
+                    // Own menus/dialogs temporarily remove the highlight, but retain APP_FG.
                     PENDING.with_borrow_mut(|p| p.queue(ev, null_mut(), true));
                     arm_changes(bar);
                 }
@@ -354,6 +392,15 @@ mod tests {
         assert!(win_event_relevant(0x800C, false, true, true, false, false));
         assert!(!win_event_relevant(0x800C, false, true, false, false, false));
         assert!(!win_event_relevant(0x800C, false, true, true, true, false));
+    }
+
+    #[test]
+    fn own_process_foreground_keeps_listed_studio_and_clears_unlisted_chrome() {
+        let w = 42usize as HWND;
+        assert_eq!(foreground_target(w, false, false), w);
+        assert_eq!(foreground_target(w, false, true), w);
+        assert_eq!(foreground_target(w, true, false), null_mut());
+        assert_eq!(foreground_target(w, true, true), w);
     }
 
     #[test]

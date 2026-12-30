@@ -1,7 +1,7 @@
 //! Curated offline classical Chinese poetry deck ("案头一诗") for the redesigned Start Menu.
 //! Pure data and state; no network or external assets required.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Poem {
@@ -100,7 +100,6 @@ pub(crate) const POEMS: &[Poem] = &[
 ];
 
 static INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
-static SHOW_NOTE: AtomicBool = AtomicBool::new(false);
 
 fn initial_index() -> usize {
     let (y, m, d) = unsafe {
@@ -131,16 +130,6 @@ pub(crate) fn next() -> &'static Poem {
     let nxt = (cur + 1) % POEMS.len();
     INDEX.store(nxt, Relaxed);
     &POEMS[nxt]
-}
-
-pub(crate) fn show_note() -> bool {
-    SHOW_NOTE.load(Relaxed)
-}
-
-pub(crate) fn toggle_note() -> bool {
-    let next = !SHOW_NOTE.load(Relaxed);
-    SHOW_NOTE.store(next, Relaxed);
-    next
 }
 
 pub(crate) fn copy_text() -> String {

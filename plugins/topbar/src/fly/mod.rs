@@ -29,6 +29,7 @@ mod panel;
 mod panel_keys;
 mod pos;
 mod start_bento;
+mod start_popovers;
 mod state;
 mod sync;
 mod wheel;
@@ -126,21 +127,38 @@ enum Act {
     TodoToggle(u64),
     TodoRemind(u64),
     TodoLinkPomo(u64),
+    PomoUnlink(u64),
     TodoDelete(u64),
-    RemStep(i16),
+    RemBackdrop,
+    RemPopover,
+    RemDatePreset(u8),
+    RemDateStep(i16),
+    RemTimeQuick(u8),
+    RemHourStep(i8),
+    RemMinStep(i8),
+    RemHourBox,
+    RemMinBox,
+    RemCancel,
     RemClear,
     RemApply,
     PomoToggle,
     PomoReset,
     PomoMode(u8),
     CdToggleAdd,
+    CdPickSelected,
+    CdTargetJump,
     CdInput,
-    CdDateStep(i16),
     CdAdd,
     CdDelete(u64),
+    CdJump(i32, i32, i32),
     StartPinPage(i8), // -1 prev, +1 next
     StartPinDot(usize),
     StartWeatherCity,
+    StartCityBackdrop,
+    StartCityPopover,
+    StartCityInput,
+    StartCitySearch,
+    StartCityPick(usize),
     StartPoemNext,
     StartPoemCopy,
     StartPoemNote,
@@ -235,7 +253,7 @@ pub(crate) fn open_kind() -> Option<Kind> {
 }
 
 pub fn has_text_input() -> bool {
-    (FLY.get() == Some(Kind::Start) && (cal_todo_input::focused() || start_bento::note_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
+    (FLY.get() == Some(Kind::Start) && (cal_todo_input::focused() || start_bento::note_focused() || start_popovers::city_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
         || (FLY.get() == Some(Kind::Cal) && cal_cd_input::focused())
         || (FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some()))
 }

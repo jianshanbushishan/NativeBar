@@ -15,8 +15,8 @@ use winrust_ui::{
     TextAlign,
     layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
     widgets::{
-        ButtonKind, UiCtx, draw_button, draw_chip_button, draw_expander_row, draw_segmented_row,
-        draw_switch_tile, row_cells,
+        ButtonKind, UiCtx, draw_button, draw_chip_button, draw_expander_row, draw_search_input,
+        draw_segmented_row, draw_switch_tile, row_cells,
     },
 };
 
@@ -101,7 +101,7 @@ fn draw_habits_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
         ctx,
         col,
         state.is_highlighted(StudioAnchor::Interaction),
-        ('\u{E765}', t!("Окна и мышь", "Window & Mouse Habits", zh: "窗口与鼠标习惯", tw: "視窗與滑鼠習慣"), None),
+        ('\u{E962}', t!("Окна и мышь", "Window & Mouse Habits", zh: "窗口与鼠标习惯", tw: "視窗與滑鼠習慣"), None),
         &[tile_h, row_h, row_h],
         |ctx, inner| {
             let cells = row_cells(inner.next(tile_h), 2, m.gap_row);
@@ -172,8 +172,28 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
     let rm = state.view().reduced_motion;
     let show_notice = hc || rm;
 
-    let city_count = crate::weather::CITIES.len();
-    let city_grid_h = grid_total_height(4, m.ctrl_h, m.px(6), city_count);
+    let loc_q = state.location_input.trim().to_string();
+    let mut loc_candidates = Vec::new();
+    let mut loc_searching = false;
+    let mut loc_err: Option<&'static str> = None;
+    if !loc_q.is_empty() {
+        loc_candidates = crate::weather::search_offline(&loc_q, 4);
+        let (searching, online, err) = crate::weather::geocode_results_for(&loc_q);
+        loc_searching = searching;
+        loc_err = err;
+        for c in online {
+            if loc_candidates.len() >= 4 { break; }
+            if !loc_candidates.iter().any(|x| x.name.eq_ignore_ascii_case(&c.name)) {
+                loc_candidates.push(c);
+            }
+        }
+    }
+    let show_cand_row = !loc_q.is_empty();
+    let cand_h = if !loc_candidates.is_empty() {
+        grid_total_height(2, m.ctrl_h, m.px(6), loc_candidates.len())
+    } else {
+        m.px(22)
+    };
 
     let alive = state.view().live.alive;
     let mem_mb = state.view().live.mem_mb;
@@ -192,7 +212,11 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
     if show_notice {
         heights.push(m.px(22));
     }
-    heights.extend([row_h, m.px(20), city_grid_h, row_h, m.px(32)]);
+    heights.extend([row_h, m.px(20), m.ctrl_h]);
+    if show_cand_row {
+        heights.push(cand_h);
+    }
+    heights.extend([row_h, m.px(32)]);
     if state.expand_system {
         heights.extend([row_h, m.px(48), m.px(40), m.ctrl_h]);
     }
@@ -228,24 +252,22 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
             );
 
             // Unified Location driving both AutoDark Sunrise/Sunset and Start Menu Weather
-            let cur_city = state.view().weather_city;
+            let loc_name = state.view().location_name.clone();
             let sun_cfg = autodark::AutoDarkConfig {
                 schedule_kind: ScheduleKind::SunriseSunset,
-                sun_lat_x10: crate::weather::city_lat_x10(cur_city),
+                sun_lat_x10: state.view().location_lat_x10,
                 ..state.view().auto.clone()
             };
             let (rise, set) = sun_cfg.effective_bounds(state.view().live.day);
             let loc_hdr = inner.next(m.px(20)).inset(m.px(6), 0);
             let (loc_l, loc_r) = loc_hdr.split_right(m.px(164), m.px(8));
-            ctx.cv.text(
-                t!("Город (рассвет/закат и погода)", "Location (Sunrise/Sunset & Weather)", zh: "所在位置（日出日落与天气共用）"),
-                loc_l,
-                m.font_caption,
-                600,
-                ctx.tok.ink_secondary,
-                TextAlign::Left,
-                false,
+            let loc_title = tf!(
+                "Город (сейчас: {})",
+                "Location (current: {})",
+                zh: "所在位置（当前：{}）",
+                loc_name
             );
+            ctx.cv.text(&loc_title, loc_l, m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
             let sun_txt = tf!(
                 "☀ {} · 🌙 {}",
                 "☀ {} · 🌙 {}",
@@ -255,15 +277,59 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
             );
             ctx.cv.text(&sun_txt, loc_r, m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Right, false);
 
-            let cg = inner.next(city_grid_h);
-            let ccells = grid_cells(cg, 4, m.ctrl_h, m.px(6), m.px(6), city_count);
-            for (idx, &cell) in ccells.iter().enumerate() {
-                let id = 5110 + idx as u32;
-                let active = cur_city == idx;
-                let name = crate::weather::city_short_label(idx);
-                let lbl = if active { format!("✓ {name}") } else { name.to_string() };
-                state.bind(id, StudioAction::SetLocation(idx));
-                draw_chip_button(ctx, id, cell, &lbl, active, !state.locked);
+            let (search_r, apply_r) = inner.next(m.ctrl_h).split_right(m.px(108), m.px(6));
+            state.bind(5105, StudioAction::FocusLocationInput);
+            state.bind(5106, StudioAction::ClearLocationInput);
+            draw_search_input(
+                ctx,
+                5105,
+                Some(5106),
+                search_r,
+                &state.location_input,
+                t!("Введите город (напр. Токио)…", "Type any city (e.g. Suzhou, Tokyo)…", zh: "输入任意城市名（如 广州、苏州、Tokyo）…"),
+                state.active_input == ActiveInput::LocationInput,
+            );
+            state.bind(5107, StudioAction::SubmitLocationInput);
+            draw_button(
+                ctx,
+                5107,
+                apply_r,
+                t!("Найти", "Search / Set", zh: "搜索 / 应用"),
+                ButtonKind::Secondary,
+                !state.locked && !loc_q.is_empty(),
+            );
+
+            if show_cand_row {
+                if !loc_candidates.is_empty() {
+                    let cand_r = inner.next(cand_h);
+                    let ccells = grid_cells(cand_r, 2, m.ctrl_h, m.px(6), m.px(6), loc_candidates.len());
+                    for (i, (cand, &cell)) in loc_candidates.iter().zip(ccells.iter()).enumerate() {
+                        let id = 5120 + i as u32;
+                        let lbl = if cand.sub.is_empty() {
+                            cand.name.clone()
+                        } else {
+                            format!("{} · {}", cand.name, cand.sub)
+                        };
+                        let act = if let Some(pidx) = cand.preset_idx {
+                            StudioAction::SetLocation(pidx)
+                        } else {
+                            let lat_x100 = (cand.lat * 100.0).round().clamp(-9000.0, 9000.0) as i32;
+                            let lon_x100 = (cand.lon * 100.0).round().clamp(-18000.0, 18000.0) as i32;
+                            StudioAction::SetCustomLocation(cand.name.clone(), lat_x100, lon_x100)
+                        };
+                        state.bind(id, act);
+                        draw_chip_button(ctx, id, cell, &lbl, false, !state.locked);
+                    }
+                } else {
+                    let status_txt = if loc_searching {
+                        tf!("Поиск «{}»…", "Searching \"{}\"…", zh: "正在联网查找「{}」…", loc_q)
+                    } else if let Some(err) = loc_err {
+                        err.to_string()
+                    } else {
+                        t!("Нажмите «Найти» для поиска в сети", "Click Search / Set to look up online", zh: "点击「搜索 / 应用」联网查找此城市").to_string()
+                    };
+                    ctx.cv.text(&status_txt, inner.next(cand_h).inset(m.px(6), 0), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, false);
+                }
             }
 
             let pcts = [85u32, 100, 110, 125];

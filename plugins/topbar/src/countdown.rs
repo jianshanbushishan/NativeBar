@@ -169,6 +169,31 @@ pub(crate) fn entries(today: (i32, i32, i32), limit: usize) -> Vec<CountdownEntr
     all
 }
 
+/// Pure bitmask of days in `(y, m)` with at least one custom countdown (bit `d - 1` for `d` in `1..=31`).
+fn day_mask(items: &[CustomCountdown], y: i32, m: i32) -> u32 {
+    let mut mask = 0u32;
+    for it in items {
+        if it.date.0 == y && it.date.1 == m && (1..=31).contains(&it.date.2) {
+            mask |= 1u32 << (it.date.2 as u32 - 1);
+        }
+    }
+    mask
+}
+
+/// Zero-allocation bitmask of days `1..=31` in `(y, m)` that have a custom countdown (bit `d - 1`).
+pub(crate) fn custom_day_mask(y: i32, m: i32) -> u32 {
+    #[allow(unused_mut)]
+    let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(not(test))]
+    s.load(&store_path());
+    day_mask(&s.items, y, m)
+}
+
+/// Returns whether any custom countdown targets `date`.
+pub(crate) fn has_custom_on(date: (i32, i32, i32)) -> bool {
+    (1..=31).contains(&date.2) && (custom_day_mask(date.0, date.1) & (1u32 << (date.2 as u32 - 1))) != 0
+}
+
 pub(crate) fn add(name: &str, date: (i32, i32, i32)) -> Option<u64> {
     let name = name.trim();
     if name.is_empty() { return None; }
@@ -223,5 +248,25 @@ mod tests {
         let (back, next) = decode(&encode(&src));
         assert_eq!(back, src);
         assert_eq!(next, 5);
+    }
+
+    #[test]
+    fn custom_day_mask_and_has_custom_on_track_saved_dates() {
+        let items = vec![
+            CustomCountdown { id: 1, date: (2027, 5, 1), name: "劳动节计划".into() },
+            CustomCountdown { id: 2, date: (2027, 5, 31), name: "月底复盘".into() },
+            CustomCountdown { id: 3, date: (2027, 6, 15), name: "年中总结".into() },
+        ];
+        assert_eq!(day_mask(&items, 2027, 5), 1u32 | (1u32 << 30));
+        assert_eq!(day_mask(&items, 2027, 6), 1u32 << 14);
+        assert_eq!(day_mask(&items, 2027, 7), 0);
+
+        let far = (2099, 7, 14);
+        assert!(!has_custom_on(far));
+        let id = add("远期纪念", far).expect("add custom countdown");
+        assert!(has_custom_on(far));
+        assert_ne!(custom_day_mask(2099, 7) & (1u32 << 13), 0);
+        assert!(delete(id));
+        assert!(!has_custom_on(far));
     }
 }

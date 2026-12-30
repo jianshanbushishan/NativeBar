@@ -149,6 +149,33 @@ fn start_icon_reuses_existing_cached_size_while_new_size_loads() {
 }
 
 #[test]
+fn dying_window_reuses_cached_icon_without_queueing_new_work() {
+    let mut s = IconService { host: 1, ..Default::default() };
+    let live = Window { hwnd: 77, pid: 1234 };
+    let mut art = Artwork::default();
+    art.id = "studio".into();
+    let art = Arc::new(art);
+    s.update(live, art.clone(), 1, copy(), 100);
+    let fallback_raw = s.windows[&live].fallback.raw();
+    // Window just closed: GetWindowThreadProcessId returns pid 0 before timer 8 rebuilds BTNS.
+    let dead = Window { hwnd: 77, pid: 0 };
+    assert_eq!(s.window(dead, 24).raw(), fallback_raw);
+    assert!(s.work.lock().unwrap().pending.is_empty(), "must not enqueue work for a dead HWND");
+    // When a rendered image exists for an app with `has_image() == true`, prefer it over fallback.
+    let mut app = Artwork::default();
+    app.id = "app".into();
+    // `is_app_frame` makes `has_image()` true without touching the filesystem.
+    let live2 = Window { hwnd: 88, pid: 5678 };
+    let mut art2 = Artwork::default();
+    art2.id = "uwp".into();
+    let art2 = Arc::new(art2);
+    s.update(live2, art2.clone(), 2, copy(), 100);
+    s.bar.insert(Key::Image(Source::App(art2), 32), copy());
+    assert!(s.window(Window { hwnd: 88, pid: 0 }, 24).0.is_some());
+    assert!(s.work.lock().unwrap().pending.is_empty());
+}
+
+#[test]
 fn a_live_menu_or_card_outlives_eviction_and_shares_the_same_handle() {
     let mut cache = Cache::default();
     cache.insert(path(42, 48), copy());

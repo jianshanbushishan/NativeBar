@@ -458,7 +458,9 @@ mod tests {
         PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
 
         let today = local_ymd();
+        let mut first_todo_id = 0u64;
         if let Some(id1) = crate::todo::add(today, "完善半透磨砂设计稿与阴影层次", Some((14, 30))) {
+            first_todo_id = id1;
             crate::pomodoro::toggle_link_todo(id1);
         }
         if let Some(id2) = crate::todo::add(today, "确认固定应用行列数与悬浮文件夹效果", None) {
@@ -496,6 +498,9 @@ mod tests {
             pr.apply();
             winrust_common::style::reload();
             start_bento::set_theme_open(false);
+            start_popovers::set_city_open(false);
+            cal_todo_input::close_rem_picker();
+            OVER.set(None);
             start_bento::invalidate_cache();
             render(Kind::Start, &format!("start_{tag}.png"));
             if tag == "sunset" {
@@ -503,13 +508,50 @@ mod tests {
                 start_bento::invalidate_cache();
                 render(Kind::Start, "start_sunset_themes.png");
                 start_bento::set_theme_open(false);
+
+                OVER.set(Some(Act::Power(1)));
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_sunset_power_tip.png");
+
+                OVER.set(Some(Act::StartPoemNote));
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_sunset_poetry_hover.png");
+
+                if first_todo_id != 0 {
+                    OVER.set(Some(Act::TodoLinkPomo(first_todo_id)));
+                    start_bento::invalidate_cache();
+                    render(Kind::Start, "start_sunset_todo_hover.png");
+                }
+                OVER.set(None);
+
+                let fake = crate::todo::TodoItem {
+                    id: 1, date: today, text: "完善半透磨砂设计稿".into(),
+                    done: false, reminder: Some((14, 30)), reminded: false, pomos: 0,
+                };
+                cal_todo_input::toggle_edit_rem(&fake, 380);
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_sunset_rem_popover.png");
+                cal_todo_input::close_rem_picker();
+
+                start_popovers::set_city_open(true);
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_sunset_city_popover.png");
+                start_popovers::set_city_open(false);
                 start_bento::invalidate_cache();
             }
             if tag != "iris" {
                 let now = unsafe { display_now() };
                 CAL.set((now.wYear as i32, now.wMonth as i32));
                 SELDAY.set((0, 0, 0));
+                cal_cd_input::reset_on_open();
                 render(Kind::Cal, &format!("cal_{tag}.png"));
+                if tag == "graphite" {
+                    let target = cal_todo_input::shift_day(today, 5);
+                    let _ = crate::countdown::add("项目发布日", target);
+                    cal_cd_input::open_for_day(target);
+                    render(Kind::Cal, "cal_graphite_cd_open.png");
+                    cal_cd_input::reset_on_open();
+                }
             }
         }
 

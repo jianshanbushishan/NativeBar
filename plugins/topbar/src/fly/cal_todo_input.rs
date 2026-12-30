@@ -1,10 +1,24 @@
-//! Owner-drawn To-Do input box, Chinese IME composition, and Calendar flyout UI state.
+//! Owner-drawn To-Do input box, Chinese IME composition, and floating Date+Time reminder state.
 
 use super::*;
 use windows_sys::Win32::UI::Input::Ime::*;
 
-type Day = (i32, i32, i32);
+pub(super) type Day = (i32, i32, i32);
 pub(super) type Moment = (Day, (u8, u8));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RemTarget {
+    Draft,
+    Item(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PendingRem {
+    pub(super) target: RemTarget,
+    pub(super) at: Moment,
+    pub(super) has_existing: bool,
+    pub(super) anchor_y: i32,
+}
 
 fn shift(((y, m, d), (h, min)): Moment, delta: i32) -> Moment {
     let serial = calendar::days_from_civil(y, m as u32, d as u32);
@@ -12,14 +26,20 @@ fn shift(((y, m, d), (h, min)): Moment, delta: i32) -> Moment {
     (cal_wheel::glide::day_date(serial + days), crate::todo::step_hm(h, min, delta))
 }
 
-fn in_fifteen_minutes(day: Option<Day>) -> Moment {
+pub(super) fn shift_day(day: Day, delta_days: i32) -> Day {
+    let serial = calendar::days_from_civil(day.0, day.1 as u32, day.2 as u32);
+    cal_wheel::glide::day_date(serial + delta_days)
+}
+
+fn now_moment() -> Moment {
     let now = unsafe { crate::display_now() };
-    let today = (now.wYear as i32, now.wMonth as i32, now.wDay as i32);
-    let hm = (now.wHour as u8, now.wMinute as u8);
-    // Opening the picker on another day respects that choice. The +15m shortcut
-    // always means fifteen minutes from now, even across New Year.
-    let target = shift((today, hm), 15);
-    match day {
+    ((now.wYear as i32, now.wMonth as i32, now.wDay as i32), (now.wHour as u8, now.wMinute as u8))
+}
+
+fn in_minutes_from_now(mins: i32, fixed_day: Option<Day>) -> Moment {
+    let (today, hm) = now_moment();
+    let target = shift((today, hm), mins);
+    match fixed_day {
         Some(picked) if picked != today => (picked, target.1),
         _ => target,
     }
@@ -33,7 +53,7 @@ fn select(day: Day) {
 #[derive(Default)]
 struct Draft {
     text: String,
-    reminder: Option<(u8, u8)>,
+    reminder: Option<Moment>,
     failed_day: Option<Day>,
 }
 
@@ -42,8 +62,7 @@ thread_local! {
     static TODO_ADD_OPEN: Cell<bool> = const { Cell::new(false) };
     static TODO_DRAFT: RefCell<Draft> = RefCell::default();
     static CAL_PREEDIT: RefCell<String> = const { RefCell::new(String::new()) };
-    static TODO_REM_OPEN: Cell<bool> = const { Cell::new(false) };
-    static TODO_EDIT_REM: Cell<Option<(u64, Moment)>> = const { Cell::new(None) };
+    static PENDING_REM: Cell<Option<PendingRem>> = const { Cell::new(None) };
     static TODO_SHOW_ALL: Cell<bool> = const { Cell::new(false) };
     static TODO_SCROLL: Cell<usize> = const { Cell::new(0) };
     static NOTIF_COLLAPSED: Cell<bool> = const { Cell::new(false) };
@@ -59,20 +78,24 @@ pub(super) fn reset_on_open() {
         TODO_ADD_OPEN.set(false);
     }
     CAL_PREEDIT.set(String::new());
-    TODO_REM_OPEN.set(false);
-    TODO_EDIT_REM.set(None);
+    PENDING_REM.set(None);
     TODO_SCROLL.set(0);
 }
 
 pub(super) fn add_open() -> bool {
-    TODO_ADD_OPEN.get() || TODO_FOCUS.get() || TODO_REM_OPEN.get() || !TODO_DRAFT.with_borrow(|d| d.text.is_empty())
+    TODO_ADD_OPEN.get()
+        || TODO_FOCUS.get()
+        || PENDING_REM.get().is_some_and(|p| p.target == RemTarget::Draft)
+        || !TODO_DRAFT.with_borrow(|d| d.text.is_empty())
 }
 
 pub(super) fn toggle_add_open() {
     if add_open() {
         TODO_ADD_OPEN.set(false);
         set_focused(false);
-        TODO_REM_OPEN.set(false);
+        if PENDING_REM.get().is_some_and(|p| p.target == RemTarget::Draft) {
+            PENDING_REM.set(None);
+        }
     } else {
         TODO_ADD_OPEN.set(true);
         set_focused(true);
@@ -88,10 +111,11 @@ pub(super) fn set_focused(on: bool) {
 
 pub(super) fn draft() -> String { TODO_DRAFT.with_borrow(|d| d.text.clone()) }
 pub(super) fn preedit() -> String { CAL_PREEDIT.with_borrow(Clone::clone) }
-pub(super) fn draft_rem() -> Option<(u8, u8)> { TODO_DRAFT.with_borrow(|d| d.reminder) }
-fn set_draft_rem(reminder: Option<(u8, u8)>) { TODO_DRAFT.with_borrow_mut(|d| d.reminder = reminder); }
-pub(super) fn rem_open() -> bool { TODO_REM_OPEN.get() || TODO_EDIT_REM.get().is_some() }
-pub(super) fn edit_rem() -> Option<(u64, Moment)> { TODO_EDIT_REM.get() }
+pub(super) fn draft_rem_moment() -> Option<Moment> { TODO_DRAFT.with_borrow(|d| d.reminder) }
+pub(super) fn draft_rem() -> Option<(u8, u8)> { TODO_DRAFT.with_borrow(|d| d.reminder.map(|(_, hm)| hm)) }
+fn set_draft_rem_moment(reminder: Option<Moment>) { TODO_DRAFT.with_borrow_mut(|d| d.reminder = reminder); }
+
+pub(super) fn pending_rem() -> Option<PendingRem> { PENDING_REM.get() }
 pub(super) fn show_all() -> bool { TODO_SHOW_ALL.get() }
 pub(super) fn scroll() -> usize { TODO_SCROLL.get() }
 pub(super) fn set_scroll(v: usize) { TODO_SCROLL.set(v); }
@@ -106,75 +130,154 @@ pub(super) fn toggle_show_all() {
     TODO_SCROLL.set(0);
 }
 
-pub(super) fn toggle_draft_rem() {
-    TODO_EDIT_REM.set(None);
-    let open = !TODO_REM_OPEN.get();
-    TODO_REM_OPEN.set(open);
-    if open && draft_rem().is_none() {
-        let (day, hm) = in_fifteen_minutes(Some(pick_day()));
-        select(day);
-        set_draft_rem(Some(hm));
-    }
-}
-
-pub(super) fn toggle_edit_rem(item: &crate::todo::TodoItem) {
-    TODO_REM_OPEN.set(false);
-    if TODO_EDIT_REM.get().is_some_and(|(cur, _)| cur == item.id) {
-        TODO_EDIT_REM.set(None);
+pub(super) fn toggle_draft_rem(anchor_y: i32) {
+    if PENDING_REM.get().is_some_and(|p| p.target == RemTarget::Draft) {
+        PENDING_REM.set(None);
         return;
     }
-    let at = item.reminder.map_or_else(|| in_fifteen_minutes(Some(item.date)), |hm| (item.date, hm));
-    TODO_EDIT_REM.set(Some((item.id, at)));
+    let existing = draft_rem_moment();
+    let at = existing.unwrap_or_else(|| in_minutes_from_now(15, None));
+    PENDING_REM.set(Some(PendingRem {
+        target: RemTarget::Draft,
+        at,
+        has_existing: existing.is_some(),
+        anchor_y,
+    }));
 }
 
-pub(super) fn step_active_rem(delta_mins: i16) {
-    let step = |at| {
-        if delta_mins == i16::MAX { in_fifteen_minutes(None) } else { shift(at, i32::from(delta_mins)) }
-    };
-    if let Some((id, at)) = TODO_EDIT_REM.get() {
-        TODO_EDIT_REM.set(Some((id, step(at))));
-    } else if TODO_REM_OPEN.get() && let Some(hm) = draft_rem() {
-        let (day, next) = step((pick_day(), hm));
-        select(day);
-        set_draft_rem(Some(next));
+pub(super) fn toggle_edit_rem(item: &crate::todo::TodoItem, anchor_y: i32) {
+    if PENDING_REM.get().is_some_and(|p| p.target == RemTarget::Item(item.id)) {
+        PENDING_REM.set(None);
+        return;
+    }
+    let at = item.reminder.map_or_else(|| in_minutes_from_now(15, Some(item.date)), |hm| (item.date, hm));
+    PENDING_REM.set(Some(PendingRem {
+        target: RemTarget::Item(item.id),
+        at,
+        has_existing: item.reminder.is_some(),
+        anchor_y,
+    }));
+}
+
+fn mutate_pending(f: impl FnOnce(&mut Moment)) {
+    if let Some(mut p) = PENDING_REM.get() {
+        f(&mut p.at);
+        PENDING_REM.set(Some(p));
     }
 }
 
-pub(super) fn active_rem_hm() -> (u8, u8) {
-    edit_rem().map(|(_, (_, hm))| hm).or_else(draft_rem).unwrap_or_default()
+/// 0 = today, 1 = tomorrow, 2 = +2d, 3 = +7d
+pub(super) fn set_rem_date_preset(preset: u8) {
+    let today = local_ymd();
+    let delta = match preset {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 7,
+    };
+    let day = shift_day(today, delta);
+    mutate_pending(|at| at.0 = day);
+}
+
+pub(super) fn step_rem_date(delta_days: i16) {
+    let today = local_ymd();
+    let t_ser = calendar::days_from_civil(today.0, today.1 as u32, today.2 as u32);
+    mutate_pending(|at| {
+        let c_ser = calendar::days_from_civil(at.0.0, at.0.1 as u32, at.0.2 as u32);
+        let next = (c_ser + i32::from(delta_days)).max(t_ser);
+        at.0 = cal_wheel::glide::day_date(next);
+    });
+}
+
+/// Quick time shortcuts: 0 => +15m, 1 => +1h, 2 => 09:00, 3 => 14:00, 4 => 18:00, 5 => 21:00
+pub(super) fn apply_rem_time_quick(idx: u8) {
+    mutate_pending(|at| match idx {
+        0 => *at = in_minutes_from_now(15, None),
+        1 => *at = in_minutes_from_now(60, None),
+        2 => at.1 = (9, 0),
+        3 => at.1 = (14, 0),
+        4 => at.1 = (18, 0),
+        _ => at.1 = (21, 0),
+    });
+}
+
+pub(super) fn step_rem_hour(delta: i8) {
+    mutate_pending(|at| {
+        let next = (i32::from(at.1.0) + i32::from(delta)).rem_euclid(24) as u8;
+        at.1.0 = next;
+    });
+}
+
+pub(super) fn step_rem_min(delta: i8) {
+    mutate_pending(|at| {
+        let next = (i32::from(at.1.1) + i32::from(delta)).rem_euclid(60) as u8;
+        at.1.1 = next;
+    });
+}
+
+pub(super) fn active_rem_moment() -> Moment {
+    PENDING_REM.get().map_or_else(|| in_minutes_from_now(15, None), |p| p.at)
 }
 
 pub(super) fn clear_active_rem() {
-    if let Some((id, _)) = TODO_EDIT_REM.get() {
-        if crate::todo::set_reminder(id, None) {
-            TODO_EDIT_REM.set(None);
+    let Some(p) = PENDING_REM.get() else { return };
+    match p.target {
+        RemTarget::Item(id) => {
+            if crate::todo::set_reminder(id, None) {
+                PENDING_REM.set(None);
+            }
         }
-    } else {
-        set_draft_rem(None);
-        TODO_REM_OPEN.set(false);
+        RemTarget::Draft => {
+            set_draft_rem_moment(None);
+            PENDING_REM.set(None);
+        }
     }
 }
 
 pub(super) fn apply_active_rem() {
-    if let Some((id, at)) = TODO_EDIT_REM.get() {
-        if crate::todo::set_reminder(id, Some(at)) {
-            if !show_all() { select(at.0); }
-            TODO_EDIT_REM.set(None);
+    let Some(p) = PENDING_REM.get() else { return };
+    match p.target {
+        RemTarget::Item(id) => {
+            if crate::todo::set_reminder(id, Some(p.at)) {
+                PENDING_REM.set(None);
+            }
         }
-    } else {
-        TODO_REM_OPEN.set(false);
+        RemTarget::Draft => {
+            set_draft_rem_moment(Some(p.at));
+            PENDING_REM.set(None);
+        }
     }
 }
 
 pub(super) fn close_rem_picker() -> bool {
-    let had = rem_open();
-    TODO_REM_OPEN.set(false);
-    TODO_EDIT_REM.set(None);
-    had
+    PENDING_REM.replace(None).is_some()
+}
+
+/// Short human-friendly date tag for the reminder summary badge & row chip.
+pub(super) fn format_rem_day_short(day: Day, today: Day) -> String {
+    let diff = calendar::days_from_civil(day.0, day.1 as u32, day.2 as u32)
+        - calendar::days_from_civil(today.0, today.1 as u32, today.2 as u32);
+    match diff {
+        0 => t!("Сегодня", "Today", zh: "今天", tw: "今天").to_string(),
+        1 => t!("Завтра", "Tomorrow", zh: "明天", tw: "明天").to_string(),
+        2 => t!("Послезавтра", "In 2d", zh: "后天", tw: "後天").to_string(),
+        _ => format!("{}/{}", day.1, day.2),
+    }
+}
+
+/// Full date label inside the date stepper row (e.g. "2026-12-31 周四").
+pub(super) fn format_rem_date_full(day: Day, today: Day) -> String {
+    let wk = crate::lunar::weekday_short(day.0, day.1, day.2);
+    if day.0 == today.0 {
+        format!("{:02}月{:02}日 {wk}", day.1, day.2)
+    } else {
+        format!("{:04}-{:02}-{:02} {wk}", day.0, day.1, day.2)
+    }
 }
 
 pub(super) fn submit() -> bool {
-    submit_with(pick_day(), crate::todo::add)
+    let day = draft_rem_moment().map_or_else(pick_day, |(d, _)| d);
+    submit_with(day, crate::todo::add)
 }
 
 fn submit_with(day: Day, save: impl FnOnce(Day, &str, Option<(u8, u8)>) -> Option<u64>) -> bool {
@@ -183,7 +286,7 @@ fn submit_with(day: Day, save: impl FnOnce(Day, &str, Option<(u8, u8)>) -> Optio
     if save(day, &text, draft_rem()).is_some() {
         TODO_DRAFT.set(Draft::default());
         CAL_PREEDIT.set(String::new());
-        TODO_REM_OPEN.set(false);
+        PENDING_REM.set(None);
         TODO_ADD_OPEN.set(false);
         set_focused(false);
         TODO_SCROLL.set(0);
@@ -311,10 +414,33 @@ mod tests {
     }
 
     #[test]
+    fn floating_reminder_hour_and_minute_wrap_independently_and_cancel_leaves_draft_intact() {
+        reset_on_open();
+        let today = local_ymd();
+        set_draft_rem_moment(Some((today, (10, 30))));
+        toggle_draft_rem(300);
+        assert!(pending_rem().is_some());
+        step_rem_hour(-11);
+        assert_eq!(active_rem_moment().1, (23, 30));
+        step_rem_min(-35);
+        assert_eq!(active_rem_moment().1, (23, 55));
+        set_rem_date_preset(1);
+        assert_eq!(active_rem_moment().0, shift_day(today, 1));
+        assert!(close_rem_picker());
+        assert_eq!(draft_rem_moment(), Some((today, (10, 30))), "canceling must not mutate draft");
+        toggle_draft_rem(300);
+        apply_rem_time_quick(3);
+        assert_eq!(active_rem_moment().1, (14, 0));
+        apply_active_rem();
+        assert_eq!(draft_rem(), Some((14, 0)));
+        reset_on_open();
+    }
+
+    #[test]
     fn failed_add_keeps_text_date_and_reminder_until_success() {
         let date = (2026, 12, 31);
         TODO_DRAFT.set(Draft { text: "保留".into(), ..Draft::default() });
-        set_draft_rem(Some((23, 51)));
+        set_draft_rem_moment(Some((date, (23, 51))));
         assert!(!submit_with(date, |_, _, _| None));
         assert!(focused());
         reset_on_open();

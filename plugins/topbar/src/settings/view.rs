@@ -41,6 +41,27 @@ impl LiveStatus {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StartPrefsView {
+    pub pin_cols: u8,
+    pub pin_rows: u8,
+    pub show_weather: bool,
+    pub show_poetry: bool,
+    pub show_pomo: bool,
+    pub show_todo: bool,
+    pub show_media: bool,
+    pub show_note: bool,
+}
+
+impl StartPrefsView {
+    pub fn cols(self) -> usize {
+        self.pin_cols.clamp(winrust_common::startmenu::MIN_PIN_COLS, winrust_common::startmenu::MAX_PIN_COLS) as usize
+    }
+    pub fn rows(self) -> usize {
+        self.pin_rows.clamp(winrust_common::startmenu::MIN_PIN_ROWS, winrust_common::startmenu::MAX_PIN_ROWS) as usize
+    }
+}
+
 pub(super) struct StudioViewModel {
     pub changes: Rc<[modified::ModifiedEntry]>,
     pub tray: TraySnapshot,
@@ -65,8 +86,11 @@ pub(super) struct StudioViewModel {
     pub align_left: bool,
     pub start_left: bool,
     pub tray_all: bool,
-    pub start_prefs: winrust_common::startmenu::StartPrefs,
+    pub start_prefs: StartPrefsView,
+    #[allow(dead_code)]
     pub weather_city: usize,
+    pub location_name: String,
+    pub location_lat_x10: i16,
     pub active_color_preset: Option<usize>,
     pub power: &'static [u8],
     pub reduced_motion: bool,
@@ -86,8 +110,21 @@ impl StudioViewModel {
             shortcuts::conflict_for(a, shortcuts[a as usize], &shortcuts, false).is_some()
         });
         let opts = crate::OPTS.map(|(o, _)| crate::opt(o));
-        let start_prefs = crate::start_prefs::current();
-        let weather_city = (start_prefs.weather_city as usize) % crate::weather::CITIES.len();
+        let sp = crate::start_prefs::current();
+        let weather_city = (sp.weather_city as usize) % crate::weather::CITIES.len();
+        let (_, loc_lat, _, _) = crate::weather::current_location();
+        let location_name = crate::weather::current_display_short();
+        let location_lat_x10 = (loc_lat * 10.0).round().clamp(-600.0, 600.0) as i16;
+        let start_prefs = StartPrefsView {
+            pin_cols: sp.pin_cols,
+            pin_rows: sp.pin_rows,
+            show_weather: sp.show_weather,
+            show_poetry: sp.show_poetry,
+            show_pomo: sp.show_pomo,
+            show_todo: sp.show_todo,
+            show_media: sp.show_media,
+            show_note: sp.show_note,
+        };
         Self {
             changes: modified::collect_modified().into(),
             tray: TraySnapshot::capture(),
@@ -113,6 +150,8 @@ impl StudioViewModel {
             tray_all: st::tray_all(),
             start_prefs,
             weather_city,
+            location_name,
+            location_lat_x10,
             active_color_preset: st::match_preset(st::bar_style(), st::custom_colors()),
             power: crate::fly::base_power_order(),
             reduced_motion: !winrust_common::motion::enabled(),

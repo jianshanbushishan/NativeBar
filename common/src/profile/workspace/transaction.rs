@@ -17,7 +17,7 @@ const COLORS: &str = "colors.txt";
 const LOOKS: &str = "windows-looks.txt";
 const DARK: &str = "autodark.txt";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct StartEdit {
     pin_cols: Option<u8>,
     pin_rows: Option<u8>,
@@ -28,6 +28,9 @@ struct StartEdit {
     show_media: Option<bool>,
     show_note: Option<bool>,
     weather_city: Option<u8>,
+    weather_city_name: Option<String>,
+    weather_lat_x100: Option<i32>,
+    weather_lon_x100: Option<i32>,
 }
 
 impl StartEdit {
@@ -42,6 +45,13 @@ impl StartEdit {
         if let Some(v) = self.show_media { p.show_media = v; }
         if let Some(v) = self.show_note { p.show_note = v; }
         if let Some(v) = self.weather_city { p.weather_city = v.min(15); }
+        if let Some(v) = &self.weather_city_name { p.weather_city_name = startmenu::sanitize_city_name(v); }
+        if let Some(v) = self.weather_lat_x100 { p.weather_lat_x100 = v.clamp(-9000, 9000); }
+        if let Some(v) = self.weather_lon_x100 { p.weather_lon_x100 = v.clamp(-18000, 18000); }
+        if p.weather_city_name.is_empty() {
+            p.weather_lat_x100 = 0;
+            p.weather_lon_x100 = 0;
+        }
     }
 }
 
@@ -109,7 +119,20 @@ impl ConfigPatch {
     pub fn start_todo(mut self, on: bool) -> Self { self.start.show_todo = Some(on); self }
     pub fn start_media(mut self, on: bool) -> Self { self.start.show_media = Some(on); self }
     pub fn start_note(mut self, on: bool) -> Self { self.start.show_note = Some(on); self }
-    pub fn start_weather_city(mut self, city: u8) -> Self { self.start.weather_city = Some(city); self }
+    pub fn start_weather_city(mut self, city: u8) -> Self {
+        self.start.weather_city = Some(city);
+        self.start.weather_city_name = Some(String::new());
+        self.start.weather_lat_x100 = Some(0);
+        self.start.weather_lon_x100 = Some(0);
+        self
+    }
+
+    pub fn start_custom_city(mut self, name: impl Into<String>, lat_x100: i32, lon_x100: i32) -> Self {
+        self.start.weather_city_name = Some(startmenu::sanitize_city_name(&name.into()));
+        self.start.weather_lat_x100 = Some(lat_x100.clamp(-9000, 9000));
+        self.start.weather_lon_x100 = Some(lon_x100.clamp(-18000, 18000));
+        self
+    }
 
     pub fn style(self, v: Style) -> Self { self.text("style.txt", v.name()).text(LOOKS, "") }
     pub fn opacity(self, v: u8) -> Self { self.text("bar-opacity.txt", v.min(100)).text(LOOKS, "") }
@@ -245,11 +268,10 @@ impl ConfigPatch {
             Ok(())
         };
         if !self.start.is_empty() {
-            let start = self.start;
             edit(User, START, &|s| {
                 let mut prefs = startmenu::parse(s.text()?);
-                start.apply(&mut prefs);
-                Ok(Some(startmenu::encode(prefs).into_bytes()))
+                self.start.apply(&mut prefs);
+                Ok(Some(startmenu::encode(&prefs).into_bytes()))
             })?;
         }
         if !self.colors.is_empty() {
@@ -350,6 +372,14 @@ fn restore_slot<T: Copy + Eq>(name: &str, current: &mut T, saved: T, expected: T
     Ok(())
 }
 
+fn restore_eq<T: Clone + Eq>(name: &str, current: &mut T, saved: &T, expected: &T) -> io::Result<()> {
+    if saved != expected {
+        if current != expected && current != saved { return Err(conflict(name)); }
+        *current = saved.clone();
+    }
+    Ok(())
+}
+
 fn revert_map<V: Copy + Eq>(name: &str,
     mut current: HashMap<String, V>, old: HashMap<String, V>, expected: HashMap<String, V>,
 ) -> io::Result<HashMap<String, V>> {
@@ -405,7 +435,10 @@ fn merge_undo(store: &SettingsStore, current: &Setting, expected: &Setting, old:
             restore_slot(START, &mut cur.show_media, saved.show_media, applied.show_media)?;
             restore_slot(START, &mut cur.show_note, saved.show_note, applied.show_note)?;
             restore_slot(START, &mut cur.weather_city, saved.weather_city, applied.weather_city)?;
-            Some(startmenu::encode(cur).into_bytes())
+            restore_eq(START, &mut cur.weather_city_name, &saved.weather_city_name, &applied.weather_city_name)?;
+            restore_slot(START, &mut cur.weather_lat_x100, saved.weather_lat_x100, applied.weather_lat_x100)?;
+            restore_slot(START, &mut cur.weather_lon_x100, saved.weather_lon_x100, applied.weather_lon_x100)?;
+            Some(startmenu::encode(&cur).into_bytes())
         }
         _ => return Err(conflict(old.name)),
     };
@@ -604,6 +637,27 @@ mod tests {
         f.commit(&grid_edit.undo);
         let prefs3 = startmenu::parse(&f.text(START));
         assert_eq!((prefs3.pin_cols, prefs3.pin_rows, prefs3.show_media, prefs3.show_weather), (4, 2, false, false));
+    }
+
+    #[test]
+    fn start_custom_city_edits_merge_and_undo_cleanly() {
+        let f = Fixture::new();
+        let custom_edit = f.commit(&ConfigPatch::default().start_custom_city("苏州", 3130, 12059));
+        let p1 = startmenu::parse(&f.text(START));
+        assert_eq!((p1.weather_city_name.as_str(), p1.weather_lat_x100, p1.weather_lon_x100), ("苏州", 3130, 12059));
+
+        f.commit(&ConfigPatch::default().start_poetry(false));
+        let preset_edit = f.commit(&ConfigPatch::default().start_weather_city(2));
+        let p2 = startmenu::parse(&f.text(START));
+        assert_eq!((p2.weather_city, p2.weather_city_name.as_str(), p2.weather_lat_x100, p2.weather_lon_x100), (2, "", 0, 0));
+
+        f.commit(&preset_edit.undo);
+        let p3 = startmenu::parse(&f.text(START));
+        assert_eq!((p3.weather_city, p3.weather_city_name.as_str(), p3.weather_lat_x100, p3.show_poetry), (0, "苏州", 3130, false));
+
+        f.commit(&custom_edit.undo);
+        let p4 = startmenu::parse(&f.text(START));
+        assert_eq!((p4.weather_city_name.as_str(), p4.weather_lat_x100, p4.weather_lon_x100, p4.show_poetry), ("", 0, 0, false));
     }
 
     #[test]

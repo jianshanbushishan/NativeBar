@@ -124,9 +124,54 @@ pub(super) fn note_buttons(w: i32, cm: CalMetrics, count: usize) -> (RECT, Optio
     (button(dnd_right - 64, dnd_right), clear.then(|| button(right - 68, right)))
 }
 
+/// Whether `day` is today or a future civil date relative to `today`.
+pub(super) fn day_ge_today(day: (i32, i32, i32), today: (i32, i32, i32)) -> bool {
+    days_from_civil(day.0, day.1 as u32, day.2 as u32) >= days_from_civil(today.0, today.1 as u32, today.2 as u32)
+}
+
+/// Selected-day "+ Countdown" pill rect in the calendar detail strip (DPI-scaled physical px).
+pub(super) fn cal_pick_cd_rect(w: i32, cm: CalMetrics) -> RECT {
+    r(w - 92, cm.cal_sel_y + 3, w - 22, cm.cal_sel_y + cm.cal_sel_h - 1)
+}
+
+/// Logical Y top of the single-row Calendar-linked countdown composer inside `cm.cd_form_y..`.
+pub(super) fn cd_form_row_y(cm: CalMetrics) -> i32 {
+    cm.cd_form_y + 2
+}
+
+/// Non-overlapping hit/draw rects for the 1-row countdown composer:
+/// `(target_date_chip, name_input, save_button)` in DPI-scaled physical px.
+pub(super) fn cd_form_rects(w: i32, cm: CalMetrics) -> (RECT, RECT, RECT) {
+    let fy = cd_form_row_y(cm);
+    (
+        r(22, fy, 120, fy + 28),
+        r(126, fy, w - 72, fy + 28),
+        r(w - 66, fy, w - 22, fy + 28),
+    )
+}
+
+/// Visual and hit rects for countdown tile `idx`: `(card_rc, jump_hit_rc, delete_rc)`.
+/// For custom tiles, `jump_hit_rc` stops left of `delete_rc` so hit rects never overlap.
+pub(super) fn cd_tile_rects(w: i32, cm: CalMetrics, idx: usize, has_delete: bool) -> (RECT, RECT, Option<RECT>) {
+    let tile_gap = 6;
+    let tile_w = (w - 44 - tile_gap) / 2;
+    let (col, row) = ((idx % CD_COLS) as i32, (idx / CD_COLS) as i32);
+    let tx = 22 + col * (tile_w + tile_gap);
+    let ty = cm.cd_list_y + CD_ROW_H * row;
+    let card_rc = r(tx, ty + 2, tx + tile_w, ty + CD_ROW_H - 4);
+    if has_delete {
+        let jump_rc = r(tx, ty + 2, tx + tile_w - 24, ty + CD_ROW_H - 4);
+        let del_rc = r(tx + tile_w - 22, ty + 3, tx + tile_w - 3, ty + 22);
+        (card_rc, jump_rc, Some(del_rc))
+    } else {
+        (card_rc, card_rc, None)
+    }
+}
+
 /// All non-overlapping hit-test rectangles for `Kind::Cal`.
 pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
     let cm = active_cal_metrics();
+    let today = local_ymd();
     let mut v = Vec::new();
 
     // Card 1 (TOP): Notifications
@@ -141,7 +186,7 @@ pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
         }
     }
 
-    // Card 2 (MIDDLE): Month navigation + 42 calendar day cells
+    // Card 2 (MIDDLE): Month navigation + 42 calendar day cells + Selected-Day "+ Countdown" pill
     if browsing_away() {
         v.push((r(w - 138, cm.cal_y + 63, w - 88, cm.cal_y + 87), Act::CalToday));
     }
@@ -156,28 +201,24 @@ pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
         let t = cm.cal_grid_y + CAL_ROW_H * row;
         (r(l, t, l + CAL_CELL_W, t + CAL_CELL_H), Act::CalDay(d))
     }));
+    if cm.cal_sel_h > 0 && !cal_cd_input::open() && day_ge_today(pick_day(), today) {
+        v.push((cal_pick_cd_rect(w, cm), Act::CdPickSelected));
+    }
 
-    // Card 3 (BOTTOM): Countdowns (2-column tile grid)
+    // Card 3 (BOTTOM): Countdowns (1-row Calendar-linked composer + clickable 2-column tile grid)
     v.push((r(w - 94, cm.bottom_y + 8, w - 22, cm.bottom_y + 30), Act::CdToggleAdd));
     if cm.cd_form_h > 0 {
-        let fy = cm.cd_form_y;
-        v.push((r(22, fy, w - 74, fy + 26), Act::CdInput));
-        v.push((r(w - 68, fy, w - 22, fy + 26), Act::CdAdd));
-        let dy = fy + 30;
-        v.push((r(22, dy, 56, dy + 24), Act::CdDateStep(-7)));
-        v.push((r(60, dy, 92, dy + 24), Act::CdDateStep(-1)));
-        v.push((r(w - 92, dy, w - 60, dy + 24), Act::CdDateStep(1)));
-        v.push((r(w - 56, dy, w - 22, dy + 24), Act::CdDateStep(7)));
+        let (chip_rc, in_rc, ok_rc) = cd_form_rects(w, cm);
+        v.push((chip_rc, Act::CdTargetJump));
+        v.push((in_rc, Act::CdInput));
+        v.push((ok_rc, Act::CdAdd));
     }
-    let cds = crate::countdown::entries(local_ymd(), CD_COLS * cm.cd_vis_rows);
-    let tile_gap = 6;
-    let tile_w = (w - 44 - tile_gap) / 2;
+    let cds = crate::countdown::entries(today, CD_COLS * cm.cd_vis_rows);
     for (i, item) in cds.iter().enumerate() {
-        if let Some(id) = item.custom_id {
-            let (col, row) = ((i % CD_COLS) as i32, (i / CD_COLS) as i32);
-            let tx = 22 + col * (tile_w + tile_gap);
-            let ty = cm.cd_list_y + CD_ROW_H * row;
-            v.push((r(tx + tile_w - 22, ty + 2, tx + tile_w - 2, ty + 22), Act::CdDelete(id)));
+        let (_, jump_rc, del_rc) = cd_tile_rects(w, cm, i, item.custom_id.is_some());
+        v.push((jump_rc, Act::CdJump(item.date.0, item.date.1, item.date.2)));
+        if let (Some(id), Some(del_rc)) = (item.custom_id, del_rc) {
+            v.push((del_rc, Act::CdDelete(id)));
         }
     }
     v
@@ -594,5 +635,70 @@ mod tests {
         assert_eq!(note_start(1, 0, 0, rows), 0);
         assert_eq!(note_start(0, 4, 2, 2), 2);
         assert_eq!(note_start(2, 4, 5, 2), 2);
+    }
+
+    #[test]
+    fn countdown_composer_and_strip_hit_rects_never_overlap_across_scales() {
+        let overlaps = |a: RECT, b: RECT| a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        let prev_scale = SCALE.get();
+        let prev_room = BAR_ROOM.replace(0);
+        let prev_cal = CAL.get();
+        let prev_sel = SELDAY.get();
+        let prev_fly = FLY.replace(None);
+        cal_cd_input::reset_on_open();
+
+        let today = local_ymd();
+        let today_s = days_from_civil(today.0, today.1 as u32, today.2 as u32);
+        let past = crate::lunar::civil_from_days(today_s - 3);
+        let future = crate::lunar::civil_from_days(today_s + 2);
+        let custom_id = crate::countdown::add("测试倒计时", today);
+
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            SCALE.set(scale);
+            // Closed composer on today/future shows CdPickSelected and clickable CdJump + CdDelete
+            CAL.set((future.0, future.1));
+            SELDAY.set(future);
+            cal_cd_input::reset_on_open();
+            let closed = cal_rects(CAL_W);
+            assert!(closed.iter().any(|(_, a)| *a == Act::CdPickSelected));
+            assert!(closed.iter().any(|(_, a)| matches!(a, Act::CdJump(_, _, _))));
+            if let Some(id) = custom_id {
+                assert!(closed.iter().any(|(_, a)| *a == Act::CdDelete(id)));
+            }
+            for (i, &(a, aa)) in closed.iter().enumerate() {
+                for &(b, ab) in &closed[i + 1..] {
+                    assert!(!overlaps(a, b), "closed scale {scale}: {aa:?} overlapped {ab:?}");
+                }
+            }
+
+            // Closed composer on past date hides CdPickSelected
+            CAL.set((past.0, past.1));
+            SELDAY.set(past);
+            let closed_past = cal_rects(CAL_W);
+            assert!(!closed_past.iter().any(|(_, a)| *a == Act::CdPickSelected));
+
+            // Open composer replaces CdPickSelected with 1-row CdTargetJump + CdInput + CdAdd
+            cal_cd_input::open_for_day(future);
+            let open = cal_rects(CAL_W);
+            assert!(!open.iter().any(|(_, a)| *a == Act::CdPickSelected));
+            assert!(open.iter().any(|(_, a)| *a == Act::CdTargetJump));
+            assert!(open.iter().any(|(_, a)| *a == Act::CdInput));
+            assert!(open.iter().any(|(_, a)| *a == Act::CdAdd));
+            for (i, &(a, aa)) in open.iter().enumerate() {
+                for &(b, ab) in &open[i + 1..] {
+                    assert!(!overlaps(a, b), "open scale {scale}: {aa:?} overlapped {ab:?}");
+                }
+            }
+        }
+
+        if let Some(id) = custom_id {
+            crate::countdown::delete(id);
+        }
+        cal_cd_input::reset_on_open();
+        FLY.set(prev_fly);
+        SELDAY.set(prev_sel);
+        CAL.set(prev_cal);
+        BAR_ROOM.set(prev_room);
+        SCALE.set(prev_scale);
     }
 }

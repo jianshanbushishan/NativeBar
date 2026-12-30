@@ -76,6 +76,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 refresh_calendar();
             } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the floating folder overlay
+            } else if k == Kind::Start && start_popovers::city_open() {
+                start_popovers::set_city_open(false); // Esc closes the floating city picker
             } else if k == Kind::Start && start_bento::theme_open() {
                 start_bento::set_theme_open(false); // Esc closes the 12-theme picker
             } else if k == Kind::Start && cal_todo_input::handle_escape() {
@@ -118,6 +120,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 refresh_calendar();
             } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
                 handle_group_rename_char(hw, c);
+            } else if k == Kind::Start && start_popovers::city_focused() {
+                start_popovers::handle_city_char(hw, c);
             } else if k == Kind::Start && cal_todo_input::focused() {
                 cal_todo_input::handle_char(hw, c);
                 resize_state_panel(hw, Kind::Start);

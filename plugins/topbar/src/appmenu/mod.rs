@@ -23,14 +23,10 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         DiffUser,
         CopyPath,
         Pin,
-        Left,
-        Right,
         Start,
         Monitor,
         Close,
         Kill,
-        Color,
-        NoColor,
         Jump(usize),
         Caption,
     }
@@ -120,25 +116,9 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ar: "تثبيت على الشريط", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列", uk: "Закріпити на панелі", pl: "Przypnij do paska")), A::Pin));
         }
     }
-    if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
-        let n = PINS.with_borrow(|p| p.len());
-        let movable = !crate::options::locked(); // locked: the pins stand where they stand
-        if p > 0 && movable {
-            items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ar: "نقل إلى أعلى", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben verschieben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移", uk: "Угору", pl: "Przenieś w górę") } else { t!("Сдвинуть влево", "Move left", ar: "نقل إلى اليسار", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移", uk: "Зсунути ліворуч", pl: "Przenieś w lewo") }), A::Left));
-        }
-        if p + 1 < n && movable {
-            items.push((fly::MItem::new(if vert() { t!("Ниже", "Move down", ar: "نقل إلى أسفل", ja: "下へ移動", pt: "Mover para baixo", zh: "下移", es: "Mover abajo", de: "Nach unten verschieben", fr: "Déplacer vers le bas", tr: "Aşağı taşı", tw: "下移", uk: "Нижче", pl: "Przenieś w dół") } else { t!("Сдвинуть вправо", "Move right", ar: "نقل إلى اليمين", ja: "右へ移動", pt: "Mover para a direita", zh: "右移", es: "Mover a la derecha", de: "Nach rechts verschieben", fr: "Déplacer vers la droite", tr: "Sağa taşı", tw: "右移", uk: "Зсунути праворуч", pl: "Przenieś w prawo") }), A::Right));
-        }
-    }
     if !launch.is_empty() {
         let s = fly::start_pinned(&launch);
         items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ar: "الإزالة من ابدأ", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除", uk: "Прибрати з «Пуску»", pl: "Usuń z menu Start") } else { t!("Добавить в Пуск", "Add to Start", ar: "الإضافة إلى ابدأ", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zum Startmenü hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가", uk: "Додати до Пуску", pl: "Dodaj do menu Start") }), A::Start));
-    }
-    if !exe.is_empty() && opt(Opt::IndicatorStyle) < 3 {
-        items.push((fly::MItem::new(t!("Цвет метки…", "Mark colour…", ar: "لون العلامة…", ja: "印の色…", pt: "Cor da marca…", zh: "标记颜色…", es: "Color de la marca…", tw: "標記色彩…", uk: "Колір позначки…", fr: "Couleur du repère…", de: "Farbe der Markierung…", tr: "İşaret rengi…", pl: "Kolor znacznika…")), A::Color));
-        if mark_colors(|m| m.contains_key(&exe)) {
-            items.push((fly::MItem::new(t!("Обычный цвет метки", "Default mark colour", ar: "لون العلامة الافتراضي", ja: "印の色を既定に戻す", pt: "Cor padrão da marca", zh: "默认标记颜色", es: "Color de marca predeterminado", tw: "預設標記色彩", uk: "Типовий колір мітки", fr: "Couleur de repère par défaut", de: "Standardfarbe der Markierung", tr: "Varsayılan işaret rengi", pl: "Domyślny kolor znacznika")), A::NoColor));
-        }
     }
     if !wins.is_empty() {
         if GetSystemMetrics(SM_CMONITORS) > 1 {
@@ -193,25 +173,8 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                 }
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
             }
-            Some(a @ (A::Left | A::Right)) => {
-                // by path again; the new order is saved and load_pins takes it
-                if let Some(p) = PINS.with_borrow(|p| p.iter().position(|x| wstr_of(&x.lnk) == lnk)) {
-                    let to = if matches!(a, A::Left) { p.wrapping_sub(1) } else { p + 1 };
-                    if PINS.with_borrow_mut(|v| (to < v.len()).then(|| v.swap(p, to))).is_some() {
-                        let pins: Vec<DragButton> = PINS.with_borrow(|v| v.iter().map(|p| DragButton::Pin(p.lnk.clone())).collect());
-                        BUTTON_ORDER.with_borrow_mut(|order| {
-                            let mut pins = pins.into_iter();
-                            for entry in order.iter_mut() { if matches!(entry, DragButton::Pin(_)) { if let Some(pin) = pins.next() { *entry = pin; } } }
-                        });
-                        save_pin_order();
-                        refresh_buttons();
-                    }
-                }
-            }
             Some(A::Start) => fly::start_toggle(&launch),
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
-            Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
-            Some(A::NoColor) => set_mark_color(&exe, None),
             Some(A::Jump(j)) => {
                 if let Some((target, args, _)) = jumps.get(j) {
                     AllowSetForegroundWindow(u32::MAX); // ASFW_ANY: the window it opens may come to the front

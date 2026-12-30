@@ -153,17 +153,6 @@ pub(super) unsafe fn mark_color(wins: &[HWND]) -> Option<u32> {
     })
 }
 
-pub(crate) fn set_mark_color(exe: &str, c: Option<u32>) {
-    mark_colors(|m| {
-        match c { Some(c) => _ = m.insert(exe.to_string(), c), None => _ = m.remove(exe) }
-        let _ = std::fs::write(appdata_file("topbar-app-colors.txt"), m.iter().map(|(k, v)| format!("{k}\t{v:06X}\n")).collect::<String>());
-    });
-    unsafe {
-        InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
-        second::invalidate();
-    }
-}
-
 /// The running-app mark in the chosen style (Settings: Running app mark). `r` is the default pill, `along` the button's
 /// length along the bar. Returns false when nothing was drawn or the mark is not the pill (no second pill next to it).
 pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], col: u32, active: bool, vertical: bool) -> bool {

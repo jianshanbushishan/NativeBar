@@ -58,6 +58,13 @@ enum Source {
     Pin(u64), // unique shortcut instance, not its current slot
     App(Arc<Artwork>), // immutable content incl. AUMID, executable, relaunch resource
     Start(Arc<[u16]>, u64),
+    OwnRes(u16), // embedded PE icon resource for an own-process window (e.g. WinRust Studio)
+}
+
+unsafe fn load_own_icon(res: u16, px: i32) -> HICON {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LoadImageW};
+    if px <= 0 { return null_mut(); }
+    LoadImageW(GetModuleHandleW(null()), res as usize as *const u16, IMAGE_ICON, px, px, 0) as HICON
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -104,6 +111,7 @@ impl Job {
             }
             Key::Image(Source::Start(path, _), px) => lnk_icon_at(path, *px),
             Key::Image(Source::App(art), px) => art.render(*px),
+            Key::Image(Source::OwnRes(res), px) => load_own_icon(*res, *px),
         };
         Some(ResultData::Icon(Owned(raw as usize)))
     }
@@ -327,7 +335,40 @@ impl IconService {
         meta
     }
 
+    fn cached_dying_window(&mut self, hwnd: usize, px: i32) -> Icon {
+        let Some(meta) = self.windows.iter().find(|(k, _)| k.hwnd == hwnd).map(|(_, m)| m) else {
+            return Icon::default();
+        };
+        let fallback = meta.fallback.clone();
+        if !meta.art.has_image() || px <= 0 { return fallback; }
+        let source = Source::App(meta.art.clone());
+        let key = Key::Image(source, px);
+        if let Some(icon) = self.bar.lookup(&key, false) && icon.0.is_some() {
+            return icon;
+        }
+        self.bar.entries.iter().find_map(|(other, e)| match (other, &key) {
+            (Key::Image(a, _), Key::Image(b, _)) if a == b && e.failures == 0 && e.icon.0.is_some() => Some(e.icon.clone()),
+            _ => None,
+        }).unwrap_or(fallback)
+    }
+
     fn window(&mut self, win: Window, px: i32) -> Icon {
+        if px > 0 && settings::is_hwnd(win.hwnd as HWND) {
+            let key = Key::Image(Source::OwnRes(settings::ICON_RES), px);
+            if let Some(icon) = self.bar.lookup(&key, true) && icon.0.is_some() {
+                return icon;
+            }
+            let raw = unsafe { load_own_icon(settings::ICON_RES, px) };
+            if !raw.is_null() {
+                self.bar.insert(key.clone(), Owned(raw as usize));
+                if let Some(icon) = self.bar.lookup(&key, true) {
+                    return icon;
+                }
+            }
+        }
+        if win.pid == 0 {
+            return self.cached_dying_window(win.hwnd, px);
+        }
         let Some(meta) = self.meta(win, true) else { return Icon::default() };
         let fallback = meta.fallback.clone();
         if !meta.art.has_image() { return fallback; }
@@ -432,12 +473,14 @@ pub(crate) fn forget_window(w: HWND) {
     SERVICE.with_borrow_mut(|s| {
         let old = s.windows.len();
         s.windows.retain(|win, _| win.hwnd != w as usize);
+        let drop_own = !settings::has_window();
         let gone = |k: &Key| match k {
             Key::Inspect(win) => win.hwnd == w as usize,
             Key::Image(Source::App(art), _) if old != s.windows.len() => !s.windows.values().any(|m| &m.art == art),
+            Key::Image(Source::OwnRes(_), _) => drop_own,
             _ => false,
         };
-        if old != s.windows.len() { s.bar.entries.retain(|k, _| !gone(k)); }
+        if old != s.windows.len() || drop_own { s.bar.entries.retain(|k, _| !gone(k)); }
         s.work.lock().unwrap().cancel(gone);
     });
 }
@@ -453,8 +496,17 @@ pub(crate) fn forget_pin(id: u64) {
 pub(crate) fn prune() {
     SERVICE.with_borrow_mut(|s| {
         let live: HashSet<_> = BTNS.with_borrow(|buttons| buttons.iter().flat_map(|b| b.wins.iter().map(|&w| w as usize)).collect());
+        let old = s.windows.len();
         s.windows.retain(|win, _| live.contains(&win.hwnd));
-        s.work.lock().unwrap().cancel(|key| matches!(key, Key::Inspect(w) if !live.contains(&w.hwnd)));
+        let drop_own = !settings::has_window();
+        let gone = |k: &Key| match k {
+            Key::Inspect(w) => !live.contains(&w.hwnd),
+            Key::Image(Source::App(art), _) if old != s.windows.len() => !s.windows.values().any(|m| &m.art == art),
+            Key::Image(Source::OwnRes(_), _) => drop_own,
+            _ => false,
+        };
+        if old != s.windows.len() || drop_own { s.bar.entries.retain(|k, _| !gone(k)); }
+        s.work.lock().unwrap().cancel(gone);
     });
 }
 

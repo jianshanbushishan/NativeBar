@@ -96,6 +96,9 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 cal_todo_input::reset_on_open();
                 crate::todo::load_once();
                 crate::weather::trigger_refresh_if_stale();
+                if crate::start_prefs::current().show_media {
+                    crate::quick::refresh_media();
+                }
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
                 crate::start_prefs::poll_disk();

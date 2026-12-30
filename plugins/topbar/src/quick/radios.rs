@@ -28,6 +28,14 @@ pub fn refresh() {
     }));
 }
 
+/// Refreshes SMTC media playback state on a background MTA thread (used when Start Menu opens with Now Playing).
+pub fn refresh_media() {
+    static MEDIA_BUSY: AtomicBool = AtomicBool::new(false);
+    crate::shared::spawn_one(&MEDIA_BUSY, || in_mta(|| {
+        read_media();
+    }));
+}
+
 pub fn refresh_radios() {
     if BUSY.swap(true, Relaxed) {
         return;

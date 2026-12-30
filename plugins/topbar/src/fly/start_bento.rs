@@ -25,8 +25,11 @@ struct BentoKey {
     todo_add_open: bool,
     todo_scroll: usize,
     rem_open: bool,
+    rem_anchor_y: i32,
+    rem_has_existing: bool,
     pomo_linked: Option<u64>,
-    poem_note: bool,
+    city_open: bool,
+    weather_gen: u64,
     theme_open: bool,
     confirm: i32,
     hidden_power: u32,
@@ -35,6 +38,7 @@ struct BentoKey {
 
 impl BentoKey {
     fn current() -> Self {
+        let pending_rem = cal_todo_input::pending_rem();
         Self {
             scale_bits: SCALE.get().to_bits(),
             room: BAR_ROOM.get(),
@@ -45,9 +49,12 @@ impl BentoKey {
             todo_show_all: cal_todo_input::show_all(),
             todo_add_open: cal_todo_input::add_open(),
             todo_scroll: cal_todo_input::scroll(),
-            rem_open: cal_todo_input::rem_open(),
+            rem_open: pending_rem.is_some(),
+            rem_anchor_y: pending_rem.map_or(0, |p| p.anchor_y),
+            rem_has_existing: pending_rem.is_some_and(|p| p.has_existing),
             pomo_linked: crate::pomodoro::snapshot().linked_todo,
-            poem_note: crate::poetry::show_note(),
+            city_open: start_popovers::city_open(),
+            weather_gen: crate::weather::generation(),
             theme_open: THEME_OPEN.get(),
             confirm: CONFIRM.get(),
             hidden_power: opt(Opt::HideStartPower),
@@ -62,6 +69,7 @@ struct TickStamp {
     pomo_run: bool,
     weather_gen: u64,
     todo_gen: u64,
+    media_gen: u64,
     poem_copied: bool,
     note_copied: bool,
 }
@@ -82,6 +90,7 @@ pub(super) fn reset_on_open() {
     THEME_OPEN.set(false);
     NOTE_FOCUS.set(false);
     NOTE_PREEDIT.set(String::new());
+    start_popovers::reset_on_open();
     BENTO_CACHE.set(None);
     LAST_TICK.set(None);
 }
@@ -90,7 +99,7 @@ pub(super) fn invalidate_cache() {
     BENTO_CACHE.set(None);
 }
 
-/// Returns true only when live Start widgets (Pomodoro countdown, background weather fetch, To-Do, or copy badge) changed.
+/// Returns true only when live Start widgets (Pomodoro countdown, background weather/geocode fetch, To-Do, SMTC media, or copy badge) changed.
 pub(super) fn tick_dirty() -> bool {
     let pomo = crate::pomodoro::snapshot();
     let cur = TickStamp {
@@ -98,6 +107,7 @@ pub(super) fn tick_dirty() -> bool {
         pomo_run: pomo.running,
         weather_gen: crate::weather::generation(),
         todo_gen: crate::todo::generation(),
+        media_gen: crate::quick::media_generation(),
         poem_copied: poem_recently_copied(),
         note_copied: note_recently_copied(),
     };
@@ -187,7 +197,6 @@ pub(super) struct BentoLayout {
     pub(super) todo_input: RECT,
     pub(super) todo_draft_rem: RECT,
     pub(super) todo_add: RECT,
-    pub(super) rem_bar_y: Option<i32>,
     pub(super) todo_list_y: i32,
     pub(super) todo_vis_rows: usize,
     // Right column: Optional Media & Scratchpad
@@ -204,9 +213,11 @@ pub(super) struct BentoLayout {
     pub(super) theme_btn: RECT,
     pub(super) light_dark_btn: RECT,
     pub(super) settings_btn: RECT,
-    // Upward 12-theme picker popover
+    // Floating popovers (zero layout shift)
     pub(super) theme_pop: Option<RECT>,
     pub(super) theme_items: Vec<(RECT, usize)>,
+    pub(super) city_pop: Option<start_popovers::CityPopoverLayout>,
+    pub(super) rem_pop: Option<start_popovers::RemPopoverLayout>,
 }
 
 fn lrect(l: i32, t: i32, rr: i32, b: i32) -> RECT {
@@ -240,8 +251,7 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
     let weather_city = weather.map_or(lrect(0, 0, 0, 0), |c| lrect(c.left + 12, c.top + 8, c.left + 132, c.top + 30));
 
     let poetry = if prefs.show_poetry {
-        let ph = if crate::poetry::show_note() { 176 } else { 146 };
-        let rc = lrect(lx, ly, lr, ly + ph);
+        let rc = lrect(lx, ly, lr, ly + 146);
         ly = rc.bottom + BENTO_ROW_GAP;
         Some(rc)
     } else {
@@ -324,12 +334,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
 
     // Today's To-Do card: collapsible inline input matching V2 design + flush alignment with left column
     let todo_add_open = cal_todo_input::add_open();
-    let rem_open = cal_todo_input::rem_open();
     let room_px = match BAR_ROOM.get() { 0 => unsafe { pop_room() }, other => other };
     let room = ((room_px as f32) / SCALE.get().max(0.5)).floor() as i32;
     let extra_right_h = (if prefs.show_media { 66 + BENTO_ROW_GAP } else { 0 })
         + (if prefs.show_note { 78 + BENTO_ROW_GAP } else { 0 });
-    let header_and_input = 42 + if todo_add_open { 34 } else { 0 } + if rem_open { 30 } else { 0 } + 10;
+    let header_and_input = 42 + if todo_add_open { 34 } else { 0 } + 10;
     let left_target_bot = (ly - BENTO_ROW_GAP - extra_right_h).min(room.max(460) - BENTO_FOOT_H - extra_right_h - BENTO_ROW_GAP);
     let fit_to_left = ((left_target_bot - ry - header_and_input) / TODO_ROW_H_BENTO).clamp(1, 8) as usize;
     let mut todo_vis_rows = if prefs.show_media || prefs.show_note {
@@ -345,12 +354,10 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
             todo_vis_rows -= 1;
         }
     }
-    let (todo_card, todo_scope, todo_add_toggle, todo_input, todo_draft_rem, todo_add, rem_bar_y, todo_list_y) = if prefs.show_todo {
+    let (todo_card, todo_scope, todo_add_toggle, todo_input, todo_draft_rem, todo_add, todo_list_y) = if prefs.show_todo {
         let top = ry;
         let in_y = top + 40;
-        let after_in = in_y + if todo_add_open { 34 } else { 0 };
-        let rb_y = rem_open.then_some(after_in);
-        let list_y = after_in + if rem_open { 30 } else { 0 };
+        let list_y = in_y + if todo_add_open { 34 } else { 0 };
         let list_h = TODO_ROW_H_BENTO * todo_vis_rows as i32;
         let min_bot = list_y + list_h + 10;
         let bot = min_bot.max(left_target_bot);
@@ -360,14 +367,13 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
             Some(card),
             lrect(rr - 134, top + 9, rr - 82, top + 33),
             lrect(rr - 76, top + 9, rr - 14, top + 33),
-            if todo_add_open { lrect(rx + 14, in_y, rr - 120, in_y + 28) } else { lrect(0, 0, 0, 0) },
-            if todo_add_open { lrect(rr - 114, in_y, rr - 64, in_y + 28) } else { lrect(0, 0, 0, 0) },
+            if todo_add_open { lrect(rx + 14, in_y, rr - 126, in_y + 28) } else { lrect(0, 0, 0, 0) },
+            if todo_add_open { lrect(rr - 120, in_y, rr - 64, in_y + 28) } else { lrect(0, 0, 0, 0) },
             if todo_add_open { lrect(rr - 58, in_y, rr - 14, in_y + 28) } else { lrect(0, 0, 0, 0) },
-            rb_y,
             list_y,
         )
     } else {
-        (None, lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), None, 0)
+        (None, lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), 0)
     };
 
     // Optional SMTC Media card
@@ -438,6 +444,9 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         (None, Vec::new())
     };
 
+    let city_pop = start_popovers::compute_city_popover(weather_city, w, footer_y);
+    let rem_pop = start_popovers::compute_rem_popover(todo_card, w, footer_y);
+
     BentoLayout {
         w, h: total_h, cabin_x,
         weather, weather_city,
@@ -445,11 +454,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         pomo, pomo_toggle, pomo_reset, pomo_focus, pomo_break, pomo_unlink,
         pins_card, pin_rows, pin_page: page, pin_pages, pin_total,
         pin_prev, pin_next, pin_dots, pin_tiles,
-        todo_card, todo_scope, todo_add_toggle, todo_add_open, todo_input, todo_draft_rem, todo_add, rem_bar_y, todo_list_y, todo_vis_rows,
+        todo_card, todo_scope, todo_add_toggle, todo_add_open, todo_input, todo_draft_rem, todo_add, todo_list_y, todo_vis_rows,
         media_card, media_btns,
         note_card, note_input, note_copy,
         footer_y, avatar_rc, user_rc, divider_x, theme_btn, light_dark_btn, settings_btn,
-        theme_pop, theme_items,
+        theme_pop, theme_items, city_pop, rem_pop,
     }
 }
 
@@ -485,6 +494,17 @@ pub(super) fn bento_hits() -> Vec<(RECT, Act)> {
     bento_cached().1.as_ref().clone()
 }
 
+/// Physical hit/draw rects `(bell, link_pomo, delete)` for a To-Do row at logical `row_y`.
+pub(super) fn todo_row_action_rects(card: RECT, row_y: i32) -> (RECT, RECT, RECT) {
+    let top = row_y + 4;
+    let bot = row_y + TODO_ROW_H_BENTO - 4;
+    (
+        r(card.right - 102, top, card.right - 76, bot),
+        r(card.right - 72, top, card.right - 46, bot),
+        r(card.right - 42, top, card.right - 16, bot),
+    )
+}
+
 pub(super) fn bento_hit_at(x: i32, y: i32) -> Option<(RECT, Act)> {
     let (_, hits) = bento_cached();
     hits.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).copied()
@@ -508,7 +528,7 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
         v.push((to_phys(b.pomo_focus), Act::PomoMode(0)));
         v.push((to_phys(b.pomo_break), Act::PomoMode(1)));
         if let Some((urc, id)) = b.pomo_unlink {
-            v.push((to_phys(urc), Act::TodoLinkPomo(id)));
+            v.push((to_phys(urc), Act::PomoUnlink(id)));
         }
     }
 
@@ -527,26 +547,16 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
             v.push((to_phys(b.todo_draft_rem), Act::TodoDraftRem));
             v.push((to_phys(b.todo_add), Act::TodoAdd));
         }
-        if let Some(ry) = b.rem_bar_y {
-            let l = tc.left + 14;
-            let rr = tc.right - 14;
-            v.push((r(l, ry, l + 36, ry + 24), Act::RemStep(-60)));
-            v.push((r(l + 40, ry, l + 76, ry + 24), Act::RemStep(60)));
-            v.push((r(l + 136, ry, l + 170, ry + 24), Act::RemStep(-5)));
-            v.push((r(l + 174, ry, l + 208, ry + 24), Act::RemStep(5)));
-            v.push((r(l + 214, ry, l + 260, ry + 24), Act::RemStep(i16::MAX)));
-            v.push((r(rr - 98, ry, rr - 52, ry + 24), Act::RemClear));
-            v.push((r(rr - 46, ry, rr, ry + 24), Act::RemApply));
-        }
         let todos = crate::todo::list_for(local_ymd(), cal_todo_input::show_all());
         let start = cal_todo_input::scroll().min(todos.len().saturating_sub(b.todo_vis_rows));
         for (i, item) in todos.iter().skip(start).take(b.todo_vis_rows).enumerate() {
             let row_y = b.todo_list_y + TODO_ROW_H_BENTO * i as i32;
+            let (bell_rc, link_rc, del_rc) = todo_row_action_rects(tc, row_y);
             v.push((r(tc.left + 10, row_y + 2, tc.right - 10, row_y + TODO_ROW_H_BENTO - 2), Act::TodoRow(item.id)));
             v.push((r(tc.left + 14, row_y + 4, tc.left + 40, row_y + TODO_ROW_H_BENTO - 4), Act::TodoToggle(item.id)));
-            v.push((r(tc.right - 90, row_y + 4, tc.right - 68, row_y + TODO_ROW_H_BENTO - 4), Act::TodoRemind(item.id)));
-            v.push((r(tc.right - 64, row_y + 4, tc.right - 42, row_y + TODO_ROW_H_BENTO - 4), Act::TodoLinkPomo(item.id)));
-            v.push((r(tc.right - 38, row_y + 4, tc.right - 14, row_y + TODO_ROW_H_BENTO - 4), Act::TodoDelete(item.id)));
+            v.push((bell_rc, Act::TodoRemind(item.id)));
+            v.push((link_rc, Act::TodoLinkPomo(item.id)));
+            v.push((del_rc, Act::TodoDelete(item.id)));
         }
     }
 
@@ -576,6 +586,16 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
         for &(irc, idx) in &b.theme_items {
             v.push((to_phys(irc), Act::StartThemePick(idx)));
         }
+    }
+
+    // Floating Custom City Picker overlay
+    if let Some(cp) = &b.city_pop {
+        start_popovers::push_city_hits(&mut v, b.w, b.h, cp);
+    }
+
+    // Floating To-Do Date & Time Reminder overlay
+    if let Some(rp) = &b.rem_pop {
+        start_popovers::push_rem_hits(&mut v, b.w, b.h, rp);
     }
 
     // Floating Pinned Folder overlay (topmost; never shifts Bento layout underneath)
@@ -612,6 +632,18 @@ pub(super) unsafe fn wheel_bento(hw: HWND, delta: i16) {
     let mut pt = POINT::default();
     let have_pt = GetCursorPos(&mut pt) != 0 && ScreenToClient(hw, &mut pt) != 0;
     let b = bento_compute();
+    if let Some(rp) = &b.rem_pop {
+        if have_pt {
+            let steps = start_wheel_steps(delta);
+            if steps != 0 && start_popovers::wheel_rem_popover(rp, pt, steps) {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        return;
+    }
+    if b.city_pop.is_some() || b.theme_pop.is_some() {
+        return;
+    }
     let in_rect = |rc: RECT| have_pt && pt.x >= sc(rc.left) && pt.x < sc(rc.right) && pt.y >= sc(rc.top) && pt.y < sc(rc.bottom);
     if let Some(tc) = b.todo_card && in_rect(tc) {
         let steps = start_wheel_steps(delta);
@@ -831,6 +863,56 @@ mod tests {
         assert!(opened_hits.iter().any(|(_, a)| *a == Act::TodoDraftRem));
         assert!(opened_hits.iter().any(|(_, a)| *a == Act::TodoAdd));
 
+        cal_todo_input::reset_on_open();
+        SCALE.set(prev_scale);
+        BAR_ROOM.set(prev_room);
+        invalidate_cache();
+    }
+
+    #[test]
+    fn floating_reminder_and_city_popovers_never_shift_bento_layout() {
+        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_scale = SCALE.replace(1.0);
+        let prev_room = BAR_ROOM.replace(900);
+        reset_on_open();
+        cal_todo_input::reset_on_open();
+
+        let rt = |o: Option<RECT>| o.map(|r| (r.left, r.top, r.right, r.bottom));
+        let base = bento_compute();
+        let fake_item = crate::todo::TodoItem {
+            id: 99,
+            date: local_ymd(),
+            text: "Test".into(),
+            done: false,
+            reminder: Some((14, 30)),
+            reminded: false,
+            pomos: 0,
+        };
+        cal_todo_input::toggle_edit_rem(&fake_item, 360);
+        let with_rem = bento_compute();
+        assert_eq!(base.h, with_rem.h, "floating reminder popover must never resize Start");
+        assert_eq!(rt(base.todo_card), rt(with_rem.todo_card), "floating reminder popover must never shift To-Do card");
+        assert_eq!(rt(base.poetry), rt(with_rem.poetry));
+        let rhits = bento_hits();
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemBackdrop));
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemDatePreset(1)));
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemHourStep(1)));
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemMinStep(5)));
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemClear));
+        assert!(rhits.iter().any(|(_, a)| *a == Act::RemApply));
+        cal_todo_input::close_rem_picker();
+
+        start_popovers::set_city_open(true);
+        let with_city = bento_compute();
+        assert_eq!(base.h, with_city.h, "floating city picker must never resize Start");
+        assert_eq!(rt(base.weather), rt(with_city.weather));
+        let chits = bento_hits();
+        assert!(chits.iter().any(|(_, a)| *a == Act::StartCityBackdrop));
+        assert!(chits.iter().any(|(_, a)| *a == Act::StartCityInput));
+        assert!(chits.iter().any(|(_, a)| *a == Act::StartCitySearch));
+        assert!(chits.iter().any(|(_, a)| *a == Act::StartCityPick(0)));
+
+        reset_on_open();
         cal_todo_input::reset_on_open();
         SCALE.set(prev_scale);
         BAR_ROOM.set(prev_room);

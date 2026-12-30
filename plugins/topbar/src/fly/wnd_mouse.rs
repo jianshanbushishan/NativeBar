@@ -59,7 +59,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     InvalidateRect(hw, null(), 0);
                 }
             } else if !PIN_DRAG.get().is_some_and(|d| d.active) && (k == Kind::Cal || now_ms().saturating_sub(T0.get()) >= 220) {
-                if k == Kind::Cal {
+                if matches!(k, Kind::Cal | Kind::Start) {
                     let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
                     TrackMouseEvent(&mut track);
                 }
@@ -70,8 +70,10 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 }
             }
         }
-        WM_MOUSELEAVE if k == Kind::Cal => {
-            if OVER.take().is_some() { InvalidateRect(hw, null(), 0); }
+        WM_MOUSELEAVE if matches!(k, Kind::Cal | Kind::Start) => {
+            if let Some(old) = OVER.take() {
+                hover_changed(hw, k, Some(old), None);
+            }
         }
         WM_LBUTTONDOWN => {
             let hit = act_at(k, x, y);
@@ -85,8 +87,11 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 if !matches!(hit, Some((_, Act::StartNoteInput))) {
                     start_bento::set_note_focused(false);
                 }
+                if !matches!(hit, Some((_, Act::StartCityInput))) {
+                    start_popovers::set_city_focused(false);
+                }
             }
-            if k == Kind::Cal && !matches!(hit, Some((_, Act::CdInput))) {
+            if k == Kind::Cal && !matches!(hit, Some((_, Act::CdInput | Act::CalDay(_) | Act::CdPickSelected | Act::CdToggleAdd | Act::CdTargetJump))) {
                 cal_cd_input::set_focused(false);
             }
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {

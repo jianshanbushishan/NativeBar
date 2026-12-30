@@ -23,6 +23,7 @@ use winrust_ui::{
     },
 };
 
+pub(crate) const ICON_RES: u16 = 2;
 const CLASS: &str = "WinRustBarSettings";
 
 pub(super) const SLIDER_BAR: u32 = 1011;
@@ -50,8 +51,8 @@ mod tests;
 pub(crate) use dialogs::ask_color;
 pub(crate) use save::{READY as SAVE_READY, TIMER as SAVE_TIMER, apply as apply_settings};
 pub(crate) use wnd::{
-    bar_settings, can_reclaim, defer_trial_stop, finish_save, invalidate, is_open, open_studio_at,
-    refresh_live, tray_changed,
+    bar_settings, can_reclaim, defer_trial_stop, finish_save, has_window, invalidate, is_hwnd,
+    is_open, open_studio_at, refresh_live, tray_changed,
 };
 
 pub(crate) fn style_name(s: Style) -> &'static str {
@@ -132,7 +133,7 @@ pub(super) const TAB_COUNT: usize = 6;
 pub(super) fn tab_meta(idx: usize) -> (char, &'static str) {
     match idx {
         0 => ('\u{E790}', t!("Внешний вид", "Appearance", zh: "外观与半透", tw: "外觀與半透")),
-        1 => ('\u{E740}', t!("Положение", "Layout", zh: "位置与布局", tw: "位置與版面")),
+        1 => ('\u{E90C}', t!("Положение", "Layout", zh: "位置与布局", tw: "位置與版面")),
         2 => ('\u{E8A9}', t!("Пуск и часы", "Start & Clock", zh: "开始与时钟", tw: "開始與時鐘")),
         3 => ('\u{E712}', t!("Трей", "System Tray", zh: "系统托盘", tw: "系統匣")),
         4 => ('\u{E92E}', t!("Клавиши", "Shortcuts", zh: "快捷键", tw: "快捷鍵")),
@@ -146,6 +147,7 @@ pub(super) enum ActiveInput {
     GlobalSearch,
     TraySearch,
     ShortcutSearch,
+    LocationInput,
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +163,9 @@ pub(super) enum StudioAction {
     ClearTraySearch,
     FocusShortcutSearch,
     ClearShortcutSearch,
+    FocusLocationInput,
+    ClearLocationInput,
+    SubmitLocationInput,
     UndoLast,
     SetGlassPreset(u8, u8, u8),
     StepOpacity(i16),
@@ -209,6 +214,7 @@ pub(super) enum StudioAction {
     ToggleOpt(Opt),
     SetOpt(Opt, u32),
     SetLocation(usize),
+    SetCustomLocation(String, i32, i32),
     SetCustomFont(String),
     SetLang(i18n::Lang),
     ToggleRunAsAdmin,
@@ -222,6 +228,7 @@ pub(super) enum StudioAction {
 /// Complete encapsulated mutable state for the WinRust Studio window (ADR-0002).
 pub(super) struct StudioState {
     pub(super) hwnd: HWND,
+    pub(super) was_iconic: bool,
     pub(super) dpi_scale: f32,
     pub(super) active_pillar: usize,
     pub(super) show_modified_only: bool,
@@ -234,6 +241,7 @@ pub(super) struct StudioState {
     pub(super) tray_search: String,
     pub(super) shortcut_group: u8,
     pub(super) shortcut_search: String,
+    pub(super) location_input: String,
     login_task: pillar_system::LoginTask,
     pending_save: Option<save::Pending>,
     model: Option<view::StudioViewModel>,
@@ -276,6 +284,7 @@ impl StudioState {
     fn closed() -> Self {
         Self {
             hwnd: null_mut(),
+            was_iconic: false,
             dpi_scale: 1.0,
             active_pillar: 0,
             show_modified_only: false,
@@ -288,6 +297,7 @@ impl StudioState {
             tray_search: String::new(),
             shortcut_group: 0,
             shortcut_search: String::new(),
+            location_input: String::new(),
             login_task: pillar_system::LoginTask::default(),
             pending_save: None,
             model: None,
@@ -367,6 +377,16 @@ fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
         (t!("Окна и жесты мыши", "Window & Mouse Habits", zh: "窗口分组与鼠标滚轮/中键"), "combine wheel middle click group 合并 滚轮 亮度 音量 中键 分组", StudioAnchor::Interaction),
         (t!("Город, язык, шрифт и сброс", "Location, Language, Font & Reset", zh: "所在位置、中英语言、字体与出厂重置"), "location city sunrise sunset weather lang chinese english font admin reset 位置 城市 日出 日落 天气 语言 中文 英文 字体 管理员 重置", StudioAnchor::SystemSafety),
     ]
+}
+
+pub(super) fn window_title() -> &'static str {
+    t!(
+        "Настройки панели",
+        "Taskbar Settings",
+        zh: "任务栏设置",
+        tw: "工作列設定",
+        ja: "タスクバーの設定"
+    )
 }
 
 /// Pure scene renderer shared between live `WM_PAINT` and headless `winrust_ui::headless::audit_scene`.
@@ -449,11 +469,25 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         );
     }
 
-    // Sidebar bottom trial / watchdog recovery card
+    // Sidebar bottom version & build-time metadata + optional trial / watchdog recovery card above it
+    let nav_bottom = side_r.top + m.px(10) + nav.total_height();
+    let meta_h = m.px(50);
+    let meta_r = RectI::new(
+        side_r.left + m.px(10),
+        side_r.bottom - m.px(10) - meta_h,
+        side_r.right - m.px(10),
+        side_r.bottom - m.px(10),
+    );
+    let mut cards_bottom = side_r.bottom - m.px(10);
+    if meta_r.top > nav_bottom + m.px(6) {
+        draw_sidebar_version_meta(ctx, meta_r);
+        cards_bottom = meta_r.top - m.px(8);
+    }
+
     if let Some(rem) = state.view().live.remaining {
         let card_h = m.px(78);
-        let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
-        if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
+        let bot_r = RectI::new(side_r.left + m.px(10), cards_bottom - card_h, side_r.right - m.px(10), cards_bottom);
+        if bot_r.top > nav_bottom + m.px(8) {
             draw_card_shell(ctx, bot_r, false);
             let mut bc = FlexCol::new(bot_r.inset(m.px(10), m.px(8)), m.px(5));
             let msg = tf!("Проба: {:02}:{:02}", "Trial {:02}:{:02}", zh: "试用 {:02}:{:02}", rem / 60, rem % 60);
@@ -464,8 +498,8 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
         }
     } else if !state.view().live.alive {
         let card_h = m.px(64);
-        let bot_r = RectI::new(side_r.left + m.px(10), side_r.bottom - m.px(10) - card_h, side_r.right - m.px(10), side_r.bottom - m.px(10));
-        if bot_r.top > side_r.top + nav.total_height() + m.px(8) {
+        let bot_r = RectI::new(side_r.left + m.px(10), cards_bottom - card_h, side_r.right - m.px(10), cards_bottom);
+        if bot_r.top > nav_bottom + m.px(8) {
             ctx.cv.round_box(bot_r, m.radius_card, Some(ctx.tok.bg_card), Some((ctx.tok.warn, 1.2)));
             let mut bc = FlexCol::new(bot_r.inset(m.px(10), m.px(8)), m.px(6));
             ctx.cv.text(t!("Защита на паузе", "Recovery paused", zh: "保护已暂停"), bc.next(m.px(18)), m.font_caption, 650, ctx.tok.warn, TextAlign::Left, false);
@@ -609,6 +643,54 @@ pub(super) fn draw_card_block(
     winrust_ui::widgets::draw_section_header(ctx, hr, header.0, header.1, header.2);
     draw_rows(ctx, &mut inner);
     card
+}
+
+/// Compact sidebar version badge and build-time card with clear typographic hierarchy.
+fn draw_sidebar_version_meta(ctx: &mut UiCtx<'_>, r: RectI) {
+    let m = ctx.tok.metrics;
+    let card_bg = if ctx.tok.high_contrast {
+        ctx.tok.bg_card
+    } else {
+        winrust_common::style::mix(ctx.tok.bg_sidebar, ctx.tok.bg_card, 0.72)
+    };
+    ctx.cv.round_box(r, m.radius_ctrl, Some(card_bg), Some((ctx.tok.border_subtle, 1.0)));
+
+    let inner = r.inset(m.px(9), m.px(7));
+    let mut mc = FlexCol::new(inner, m.px(4));
+    let title_font = ((m.font_caption as f32) * 0.94).round().max(10.0) as i32;
+    let meta_font = ((m.font_caption as f32) * 0.84).round().max(10.0) as i32;
+
+    let row1 = mc.next(m.px(18));
+    let ver = env!("WINRUST_VERSION");
+    let (vw, _) = ctx.cv.measure(ver, meta_font, 650, 0, false);
+    let pill_w = (vw + m.px(10)).min(inner.w() / 2);
+    let pill_h = m.px(16).min(row1.h());
+    let (name_r, raw_pill) = row1.split_right(pill_w, m.px(4));
+    let pill_r = RectI::from_xywh(raw_pill.left, row1.top + (row1.h() - pill_h) / 2, pill_w, pill_h);
+    let pill_bg = if ctx.tok.high_contrast {
+        ctx.tok.accent_soft
+    } else {
+        winrust_common::style::mix(card_bg, ctx.tok.accent, if ctx.tok.is_light { 0.14 } else { 0.22 })
+    };
+    let pill_fg = winrust_ui::ensure_contrast(ctx.tok.accent, pill_bg, 4.6);
+    ctx.cv.round_box(pill_r, m.radius_pill, Some(pill_bg), None);
+    ctx.cv.text(ver, pill_r, meta_font, 650, pill_fg, TextAlign::Center, false);
+    ctx.cv.text("WinRust Bar", name_r, title_font, 600, ctx.tok.ink_primary, TextAlign::Left, false);
+
+    let row2 = mc.next(m.px(14));
+    let build_lbl = t!("Сборка", "Built", zh: "构建", tw: "建置", ja: "ビルド");
+    let build_time = env!("WINRUST_BUILD_TIME");
+    let (lw, _) = ctx.cv.measure(build_lbl, meta_font, 450, 0, false);
+    let (tw, _) = ctx.cv.measure(build_time, meta_font, 450, 0, false);
+    if lw + m.px(4) + tw <= row2.w() {
+        let (lbl_r, time_r) = row2.split_right(tw, m.px(4));
+        ctx.cv.text(build_lbl, lbl_r, meta_font, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
+        ctx.cv.text(build_time, time_r, meta_font, 450, ctx.tok.ink_secondary, TextAlign::Right, false);
+    } else {
+        let (icon_r, time_r) = row2.split_left(m.px(12), m.px(3));
+        ctx.cv.glyph('\u{E823}', icon_r, meta_font, ctx.tok.ink_secondary);
+        ctx.cv.text(build_time, time_r, meta_font, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
+    }
 }
 
 /// Converts a `COLORREF` to a readable `#RRGGBB` label for color-picker buttons.

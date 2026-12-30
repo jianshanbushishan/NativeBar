@@ -24,7 +24,9 @@ mod storage {
     }
 
     pub(crate) fn current() -> StartPrefs {
-        if let Some((_, prefs)) = *STATE.lock().unwrap_or_else(|e| e.into_inner()) { return prefs; }
+        if let Some((_, prefs)) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return prefs.clone();
+        }
         reload()
     }
 
@@ -44,7 +46,7 @@ mod storage {
     pub(crate) fn reload() -> StartPrefs {
         let prefs = startmenu::load();
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        *state = Some((stamp(), prefs));
+        *state = Some((stamp(), prefs.clone()));
         GENERATION.fetch_add(1, Relaxed);
         prefs
     }
@@ -58,14 +60,14 @@ mod storage {
 #[cfg(test)]
 mod storage {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
-        static PREFS: Cell<StartPrefs> = Cell::new(StartPrefs::default());
+        static PREFS: RefCell<StartPrefs> = RefCell::new(StartPrefs::default());
         static VERSION: Cell<u64> = const { Cell::new(1) };
     }
 
-    pub(crate) fn current() -> StartPrefs { PREFS.get() }
+    pub(crate) fn current() -> StartPrefs { PREFS.with_borrow(Clone::clone) }
     pub(crate) fn poll_disk() -> bool { false }
     pub(crate) fn reload() -> StartPrefs { current() }
     pub(crate) fn generation() -> u64 { VERSION.get() }

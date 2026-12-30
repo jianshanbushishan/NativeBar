@@ -21,7 +21,7 @@ fn glyph(item: BarMenuItem) -> &'static str {
         ShowDesktop => "\u{E7F4}",
         TaskMgr => "\u{E9D9}",
         Lock => "\u{E72E}",
-        BarSettings => "\u{E91B}",
+        BarSettings => "\u{E9E9}",
         WinSettings => "\u{E713}",
         Personalization => "\u{E771}",
         Hardware => "\u{E88E}",
