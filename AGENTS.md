@@ -1,6 +1,6 @@
 # WinRust: Instructions for Coding Agents
 
-**WinRust Bar 1.0** (`plugin-launcher` v0.11.1, Rust 1.95+, edition 2024, Windows x64/ARM64 MSVC `+crt-static`) is a lightweight, native Win32 taskbar replacement suite (~7 MB resident — zero Electron, zero .NET, zero WebView2). User docs live in `README.md` and `README.zh.md`.
+**WinRust Bar 1.0** (`plugin-launcher` v0.11.2, Rust 1.95+, edition 2024, Windows x64/ARM64 MSVC `+crt-static`) is a lightweight, native Win32 taskbar replacement suite (~7 MB resident — zero Electron, zero .NET, zero WebView2). User docs live in `README.md` and `README.zh.md`.
 
 ## Read First, by Task
 
