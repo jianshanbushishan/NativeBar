@@ -20,6 +20,7 @@ pub(crate) fn wake() {
 }
 
 pub(super) unsafe fn start(hwnd: HWND) {
+    winrust_common::style::watch_changes();
     SCHEDULE.with_borrow_mut(|s| s.start(now_ms()));
     SetTimer(hwnd, 1, 1000, None);
     wake();
@@ -266,6 +267,9 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
             keep_in_place(hwnd);
         }
     }
+    // Check after refresh_status so an Explorer exit re-arms the brightness
+    // watcher on this sweep. Slides must not stall language recovery.
+    if work.status { lang::poll_parked(hwnd); }
     // Reconciliation deadlines must survive slides even when the animation defers painting.
     if work.reconcile {
         refresh_windows();

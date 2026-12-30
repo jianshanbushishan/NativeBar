@@ -161,14 +161,14 @@ fn present_recovers_from_silent_opacity_switches_without_calling_layer() {
             let alpha = bar_alpha_of(pct);
             let per_pixel = alpha < 255;
             std::slice::from_raw_parts_mut(bits, 64 * 24).fill(0x0012_3456);
-            let bg = if per_pixel { take_background(bits, 64, 24) } else { Vec::new() };
+            let bg = if per_pixel { take_background(bits, 64, 24) } else { Default::default() };
             *bits = 0x00EE_F2FF; // simulated drawn icon/text pixel
             assert!(present(w, wdc, dc, bits, &bg, cr, alpha, per_pixel), "pct={pct} present failed");
             assert!(layer_matches(w, per_pixel), "pct={pct} layered mode mismatch");
             if per_pixel {
                 BG_SNAP.set(bg);
             } else {
-                assert_eq!(BG_SNAP.with_borrow(Vec::capacity), 0, "opaque bars release the snapshot");
+                assert_eq!(BG_SNAP.with_borrow(|b| b.colors.capacity()), 0, "opaque bars release the snapshot");
             }
             if pct == 0 {
                 assert_eq!(composite_pixel(0x0012_3456, 0x0012_3456, alpha) >> 24, 1);
@@ -195,16 +195,47 @@ fn a_bar_painted_inside_another_bars_frame_leaves_its_background_alone() {
         std::slice::from_raw_parts_mut(other, 1800).fill(0x0044_5566);
         let bg = take_background(bits, 40, 20);
         let inner = take_background(other, 60, 30);
-        assert_eq!(inner.len(), 1800);
+        assert_eq!(inner.colors.len(), 30);
         BG_SNAP.set(inner);
-        assert!(bg.len() == 800 && bg.iter().all(|&p| p == 0x0011_2233), "the outer frame keeps its own background");
+        assert!(bg.colors.len() == 20 && bg.colors.iter().all(|&p| p == 0x0011_2233), "the outer frame keeps its own background");
         let gone = 1usize as windows_sys::Win32::Foundation::HWND; // no such window: nothing on the screen is repainted
         let cr = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 40, bottom: 20 };
-        assert!(!present(gone, scr, dc, bits, &vec![0; 1800], cr, 102, true), "a background of another size is refused");
+        assert!(!present(gone, scr, dc, bits, &BG_SNAP.take(), cr, 102, true), "a background of another size is refused");
         frame_buffer(&upper, scr, 50, 20, true); // a resize inside the frame frees `bits`
         assert!(!present(gone, scr, dc, bits, &bg, cr, 102, true), "pixels that are gone are not touched");
         upper.get().release();
         lower.get().release();
+        ReleaseDC(null_mut(), scr);
+    }
+}
+
+#[test]
+fn only_idle_large_dibs_are_released_and_recreated_after_nested_paints() {
+    use super::{FRAME, FRAME_DUE, PaintGuard, release_idle_frames};
+    unsafe {
+        let scr = GetDC(null_mut());
+        let outer = PaintGuard::enter(null_mut());
+        let (_, bits) = FRAME.with(|s| frame_buffer(s, scr, 3840, 96, true));
+        assert!(!bits.is_null());
+        drop(PaintGuard::enter(null_mut()));
+        release_idle_frames(u64::MAX);
+        assert!(!FRAME.get().bmp.is_null());
+        drop(outer);
+        let due = FRAME_DUE.get().unwrap();
+        release_idle_frames(due - 1);
+        assert!(!FRAME.get().bmp.is_null());
+        release_idle_frames(due);
+        assert!(FRAME.get().bmp.is_null() && FRAME.get().dc.is_null());
+        assert_eq!(FRAME_DUE.get(), None);
+        let (dc, bits) = FRAME.with(|s| frame_buffer(s, scr, 3840, 96, true));
+        assert!(!dc.is_null() && !bits.is_null());
+        FRAME.replace(FrameBuf::EMPTY).release();
+        for (w, h, dib) in [(128, 32, true), (3840, 96, false)] {
+            let slot = Cell::new(FrameBuf::EMPTY);
+            frame_buffer(&slot, scr, w, h, dib);
+            assert!(!super::surface::release_large_dib(&slot));
+            slot.get().release();
+        }
         ReleaseDC(null_mut(), scr);
     }
 }

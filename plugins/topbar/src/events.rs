@@ -5,6 +5,7 @@ use super::*;
 
 thread_local! {
     static PENDING: RefCell<Changes> = RefCell::new(Changes::default());
+    static LAST_VIEW: Cell<Option<BarView>> = const { Cell::new(None) };
     static TASKBAR_SHOWS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     pub(super) static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
 }
@@ -109,9 +110,29 @@ pub(super) unsafe fn app_window() -> HWND {
     if IsWindow(last) != 0 { last } else { fg }
 }
 
-/// Whether a view signature change warrants repainting the bar.
-pub(crate) fn should_repaint(sig: u64, last: u64) -> bool {
-    sig != last
+/// Only the main bar has the network, volume and battery group. A simultaneous
+/// clock change still needs to reach the clocks on the other monitors.
+#[derive(Clone, Copy)]
+struct BarView {
+    shared: u64,
+    network: NetworkIcon,
+    volume: (&'static str, bool),
+    battery: Option<(i32, bool, u32)>,
+    clock: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Damage {
+    All,
+    Local { status: bool, clocks: bool },
+}
+
+impl BarView {
+    fn damage(self, last: Option<Self>) -> Damage {
+        let Some(old) = last.filter(|v| v.shared == self.shared) else { return Damage::All };
+        let status = old.network != self.network || old.volume != self.volume || old.battery != self.battery;
+        Damage::Local { status, clocks: old.clock != self.clock }
+    }
 }
 
 /// Repaints (GDI+, the costly part) only when something shown changed.
@@ -128,15 +149,23 @@ pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
             arm_changes(hwnd);
         }
     }
-    let (last, old_clock) = SIG.get();
-    let s = view_sig();
-    let clock = if bar_timer::clock_visible() { key_of(clock_texts_on(vert())) } else { 0 };
-    SIG.set((s, clock));
-    if should_repaint(s, last) {
-        InvalidateRect(hwnd, null(), 0);
-        second::invalidate();
-    } else if clock != old_clock {
-        paint::apps_damage::invalidate_clocks(hwnd);
+    let (pct, ac) = BAT.get();
+    let view = BarView {
+        shared: view_sig(),
+        network: net().into(),
+        volume: volume_icon(VOL.get()),
+        battery: (pct >= 0).then(|| (pct, ac, battery_color(pct, ac, SAVER.load(Relaxed), icon_ink()))),
+        clock: if bar_timer::clock_visible() { key_of(clock_texts_on(vert())) } else { 0 },
+    };
+    match view.damage(LAST_VIEW.replace(Some(view))) {
+        Damage::All => {
+            InvalidateRect(hwnd, null(), 0);
+            second::invalidate();
+        }
+        Damage::Local { status, clocks } => {
+            if status { InvalidateRect(hwnd, null(), 0); }
+            if clocks { paint::apps_damage::invalidate_clocks((!status).then_some(hwnd)); }
+        }
     }
 }
 
@@ -279,14 +308,14 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     }
 }
 
-/// Status and layout signature. Incremental window changes already dirtied their
+/// Shared layout signature. Incremental window changes already dirtied their
 /// physical button cells. Only a changed projection needs a complete bar redraw.
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     buttons::model::revision().hash(&mut h);
     let p = pal();
-    (uncombine(), BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed)).hash(&mut h);
+    (uncombine(), EXPLORER_UP.load(Relaxed)).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| p.revision.hash(&mut h)));
     // Icon pixels are invalidated directly by the tray host, independently of layout.
@@ -346,10 +375,43 @@ mod tests {
     }
 
     #[test]
-    fn should_repaint_only_when_signature_changes() {
-        assert!(!should_repaint(42, 42));
-        assert!(should_repaint(43, 42));
-        assert!(should_repaint(0, u64::MAX));
+    fn status_damage_tracks_visible_arcs_glyphs_and_route_changes() {
+        let view = |q, volume| BarView {
+            shared: 42, network: link(q, true, false).into(), volume: volume_icon((volume, false)),
+            battery: None, clock: 10,
+        };
+        let idle = Damage::Local { status: false, clocks: false };
+        let primary = Damage::Local { status: true, clocks: false };
+        for (lo, hi) in [(1, 33), (34, 66), (67, 100)] {
+            let old = view(lo, lo);
+            assert_eq!(view(hi, hi).damage(Some(old)), idle);
+            if hi < 100 {
+                assert_eq!(view(hi + 1, hi).damage(Some(old)), primary);
+                assert_eq!(view(hi, hi + 1).damage(Some(old)), primary);
+            }
+        }
+        let old = view(75, 0);
+        for network in [link(75, true, true), link(75, false, false), Link::Offline] {
+            assert_eq!(BarView { network: network.into(), ..old }.damage(Some(old)), primary);
+        }
+        let muted = BarView { volume: volume_icon((0, true)), ..old };
+        assert_eq!(muted.damage(Some(old)), primary);
+        assert_eq!(BarView { volume: volume_icon((98, true)), ..old }.damage(Some(muted)), idle);
+        assert_eq!(view(75, 1).damage(Some(old)), primary);
+    }
+
+    #[test]
+    fn clock_damage_survives_simultaneous_primary_status_updates() {
+        let old = BarView {
+            shared: 42, network: NetworkIcon::Cable, volume: volume_icon((20, false)),
+            battery: None, clock: 10,
+        };
+        assert_eq!(old.damage(None), Damage::All);
+        let new = BarView { clock: 11, ..old };
+        assert_eq!(new.damage(Some(old)), Damage::Local { status: false, clocks: true });
+        let plugged = BarView { battery: Some((75, true, GOOD)), ..new };
+        assert_eq!(plugged.damage(Some(old)), Damage::Local { status: true, clocks: true });
+        assert_eq!(BarView { shared: 43, ..plugged }.damage(Some(old)), Damage::All);
     }
 
     #[test]

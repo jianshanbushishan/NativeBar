@@ -90,22 +90,49 @@ pub(crate) unsafe fn chevron(dc: HDC, cx: i32, cy: i32, s: i32, deg: f32, c: u32
     GdipDeleteGraphics(g);
 }
 
+/// Compare the actual glyph, including the wired route and the warning mark.
+/// Keep the raw signal strength in Link for the panels and tooltip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetworkIcon {
+    Wifi(i32),
+    NoInternet(i32),
+    Offline,
+    Cable,
+}
+
+impl From<Link> for NetworkIcon {
+    fn from(link: Link) -> Self {
+        match link {
+            Link::Wifi(q) => Self::Wifi(arcs_lit(q)),
+            Link::NoInternet(q) => Self::NoInternet(arcs_lit(q)),
+            Link::Offline => Self::Offline,
+            Link::Cable => Self::Cable,
+        }
+    }
+}
+
 /// The network icon of the bar and the panels, for the current state.
 pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT) {
     let (on, off) = (icon_ink(), mix(pal().dim, pal().bg, 0.45));
-    match net() {
-        Link::Wifi(q) => wifi_glyph(dc, cx, cy, s, arcs_lit(q), on, off, 0),
-        Link::NoInternet(q) => wifi_glyph(dc, cx, cy, s, arcs_lit(q), mix(on, pal().bg, 0.3), off, 2),
-        Link::Offline => wifi_glyph(dc, cx, cy, s, 0, on, mix(pal().dim, pal().bg, 0.2), 1),
-        Link::Cable => {
+    match NetworkIcon::from(net()) {
+        NetworkIcon::Wifi(lit) => wifi_glyph(dc, cx, cy, s, lit, on, off, 0),
+        NetworkIcon::NoInternet(lit) => wifi_glyph(dc, cx, cy, s, lit, mix(on, pal().bg, 0.3), off, 2),
+        NetworkIcon::Offline => wifi_glyph(dc, cx, cy, s, 0, on, mix(pal().dim, pal().bg, 0.2), 1),
+        NetworkIcon::Cable => {
             SelectObject(dc, f_glyph);
             text(dc, "\u{E839}", RECT { left: cx - s, top: cy - s, right: cx + s, bottom: cy + s }, on, DT_CENTER);
         }
     }
 }
 
+/// Muting also changes the colour, even at zero volume.
+pub(crate) fn volume_icon((vol, muted): (i32, bool)) -> (&'static str, bool) {
+    let glyph = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+    (glyph, muted)
+}
+
 mod volume;
 mod wifi;
 
-pub(crate) use volume::{begin_volume_drag, end_volume_drag, poll_volume, read_volume, handle_volume_read, set_volume, add_volume, toggle_mute};
+pub(crate) use volume::{begin_volume_drag, end_volume_drag, poll_volume, volume_push_ready, read_volume, handle_volume_read, set_volume, add_volume, toggle_mute};
 pub(crate) use wifi::{wlan_present, wlan_radio_on, set_wlan_radio, wlan_iface_radio_on, read_wifi, show_wifi, net};

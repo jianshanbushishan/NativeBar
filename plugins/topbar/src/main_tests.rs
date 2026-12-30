@@ -636,17 +636,17 @@ mod opacity_tests {
         unsafe {
             let mut pixels = vec![0xFF12_3456u32; 40 * 20]; // a stand-in back buffer with alpha set
             let bits = pixels.as_mut_ptr();
-            let mut buf = Vec::new();
+            let mut buf = Default::default();
             background(bits, 40, 20, &mut buf);
-            assert_eq!(buf.len(), 40 * 20);
-            assert!(buf.iter().all(|&p| p == 0x0012_3456)); // alpha masked, colour kept
+            assert_eq!(buf.colors.len(), 20);
+            assert!(buf.colors.iter().all(|&p| p == 0x0012_3456)); // alpha masked, colour kept
             assert!(pixels.iter().all(|&p| p & 0xFF00_0000 == 0)); // masked in the back buffer too
             pixels.fill(0xFFAB_CDEF); // the pixels of a later frame
             background(bits, 40, 20, &mut buf);
-            assert!(buf.iter().all(|&p| p == 0x00AB_CDEF)); // refilled, not the first frame's
+            assert!(buf.colors.iter().all(|&p| p == 0x00AB_CDEF)); // refilled, not the first frame's
             background(bits, 20, 10, &mut buf); // a smaller bar into the same, roomier buffer
-            assert_eq!(buf.len(), 20 * 10);
-            assert!(buf.iter().all(|&p| p == 0x00AB_CDEF));
+            assert_eq!(buf.colors.len(), 10);
+            assert!(buf.colors.iter().all(|&p| p == 0x00AB_CDEF));
         }
     }
 
@@ -669,7 +669,7 @@ mod opacity_tests {
             let _profiler = dhat::Profiler::builder().testing().build();
 
             // NEW: one buffer reused across frames, exactly as BG_SNAP does in the paint path
-            let mut buf = Vec::new();
+            let mut buf = Default::default();
             let before = dhat::HeapStats::get();
             for _ in 0..frames {
                 background(bits, width, height, &mut buf);
@@ -688,7 +688,7 @@ mod opacity_tests {
             let (new_a, new_b) = (after_new.total_blocks - before.total_blocks, after_new.total_bytes - before.total_bytes);
             let (old_a, old_b) = (after_old.total_blocks - after_new.total_blocks, after_old.total_bytes - after_new.total_bytes);
             println!("\n=== background() snapshot: {}x{} bar ({} B/frame) x {} frames ===", width, height, frame_bytes, frames);
-            println!("NEW (reuse buffer): {:>4} allocs, {:>9} B total - one {} B buffer kept alive", new_a, new_b, frame_bytes);
+            println!("NEW (reuse buffer): {:>4} allocs, {:>9} B total - one {} B buffer kept alive", new_a, new_b, buf.colors.capacity() * 4);
             println!("OLD (to_vec/frame): {:>4} allocs, {:>9} B total - {:.1} MB of churn", old_a, old_b, old_b as f64 / 1e6);
             println!("=> the fix drops {} allocations and {:.1} MB of per-frame churn down to a single reused buffer.\n", old_a.saturating_sub(new_a), old_b as f64 / 1e6);
 
@@ -713,7 +713,7 @@ mod opacity_tests {
                 let dc = CreateCompatibleDC(wdc);
                 let (bmp, bits) = back_buffer(wdc, 40, 20, per_pixel);
                 let old = SelectObject(dc, bmp);
-                let mut bg = Vec::new();
+                let mut bg = Default::default();
                 background(bits, 40, 20, &mut bg);
                 assert!(present(w, wdc, dc, bits, &bg, RECT { left: 0, top: 0, right: 40, bottom: 20 }, 128, per_pixel));
                 if per_pixel {

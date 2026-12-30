@@ -17,11 +17,15 @@ fn sample(stage: &str) {
             more = Thread32Next(snapshot, &mut entry);
         }
         CloseHandle(snapshot);
-        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: size, ..Default::default() };
-        assert_ne!(K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), size), 0);
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        let mut m = PROCESS_MEMORY_COUNTERS_EX2 { cb: size, ..Default::default() };
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), size) == 0 {
+            m.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            assert_ne!(K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), m.cb), 0);
+        }
         let mib = |bytes: usize| bytes as f64 / 1048576.;
-        eprintln!("{stage:20} WS {:6.2} MiB  private {:6.2} MiB  threads {count}", mib(m.WorkingSetSize), mib(m.PrivateUsage));
+        let private = if m.PrivateWorkingSetSize == 0 { "n/a".to_string() } else { format!("{:.2} MiB", mib(m.PrivateWorkingSetSize)) };
+        eprintln!("{stage:20} WS {:6.2} MiB  commit {:6.2} MiB  private resident {private}  threads {count}", mib(m.WorkingSetSize), mib(m.PrivateUsage));
     }
 }
 
@@ -48,7 +52,7 @@ fn bench_resident() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         sample("STA");
-        let bar = frame(3840, 72);
+        let bar = frame(3840, 96);
         sample("bar");
         read_wifi();
         read_volume();
@@ -68,5 +72,12 @@ fn bench_resident() {
         assert!(residency::reclaim());
         sample("after heap reclaim");
         drop(bar);
+        i18n::dwrite::release_idle_resources();
+        assert!(residency::reclaim());
+        sample("after graphics idle");
+        let started = std::time::Instant::now();
+        let _bar = frame(3840, 96);
+        eprintln!("first frame after idle {:?}", started.elapsed());
+        sample("bar redrawn");
     }
 }

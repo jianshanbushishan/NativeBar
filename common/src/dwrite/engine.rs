@@ -201,3 +201,10 @@ pub fn premultiplied_scope(enabled: bool) -> PremultipliedGuard {
 pub(super) fn is_premultiplied() -> bool {
     PREMULTIPLIED.get()
 }
+
+/// Release on the owning UI thread, outside the TLS destructor and its loader
+/// lock. Do not initialize the engine just to release it, or drop it while borrowed.
+pub(super) fn release_idle() {
+    let engine = ENGINE.with(|cell| cell.try_borrow_mut().ok()?.0.take());
+    drop(engine);
+}

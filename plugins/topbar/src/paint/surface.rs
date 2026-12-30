@@ -21,6 +21,14 @@ impl FrameBuf {
     pub(crate) const EMPTY: Self = Self { dc: null_mut(), bmp: null_mut(), bits: null_mut(), w: 0, h: 0, dib: false };
 }
 
+/// Keep small surfaces hot. A 4K bar at 200% has a 1.4 MiB scratch DIB.
+pub(super) fn release_large_dib(slot: &Cell<FrameBuf>) -> bool {
+    let f = slot.get();
+    if !f.dib || f.w.saturating_mul(f.h) < 128 * 1024 { return false; }
+    unsafe { slot.replace(FrameBuf::EMPTY).release(); }
+    true
+}
+
 pub(crate) fn key_of(v: impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -145,21 +153,62 @@ pub(crate) unsafe fn frame_buffer(slot: &Cell<FrameBuf>, wdc: HDC, w: i32, h: i3
     (f.dc, f.bits)
 }
 
-/// The background alone, into `out`, which the caller keeps across paints (BG_SNAP); empty without a back buffer.
-pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32, out: &mut Vec<u32>) {
-    out.clear();
-    if bits.is_null() {
+/// Normal bar gradients repeat one colour per row or column. Preserve every pixel
+/// for other backgrounds and keep dimensions so nested resizes cannot reuse a stale strip.
+#[derive(Default)]
+pub(crate) struct Backdrop {
+    size: (i32, i32),
+    pub(crate) colors: Vec<u32>,
+}
+
+impl Backdrop {
+    pub(crate) const EMPTY: Self = Self { size: (0, 0), colors: Vec::new() };
+
+    fn composite(&self, pixels: &mut [u32], alpha: u8) {
+        let width = self.size.0 as usize;
+        let blend = |row: &mut [u32]| {
+            for (p, &b) in row.iter_mut().zip(&self.colors) { *p = composite_pixel(b, *p, alpha); }
+        };
+        if self.colors.len() == pixels.len() {
+            blend(pixels);
+        } else if self.size.0 >= self.size.1 {
+            for (row, &b) in pixels.chunks_exact_mut(width).zip(&self.colors) {
+                let base = composite_pixel(b, b, alpha);
+                for p in row { *p = if *p == b { base } else { composite_pixel(b, *p, alpha) }; }
+            }
+        } else {
+            pixels.chunks_exact_mut(width).for_each(blend);
+        }
+    }
+}
+
+pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32, out: &mut Backdrop) {
+    if bits.is_null() || w <= 0 || h <= 0 {
+        *out = Backdrop::EMPTY;
         return;
     }
     GdiFlush();
-    let px = std::slice::from_raw_parts_mut(bits, (w.max(1) * h.max(1)) as usize);
+    out.size = (w, h);
+    let (width, height) = (w as usize, h as usize);
+    let px = std::slice::from_raw_parts_mut(bits, width * height);
     px.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
-    out.extend_from_slice(px);
+    let colors = &mut out.colors;
+    colors.clear();
+    let mut rows = px.chunks_exact(width);
+    if w >= h && rows.clone().all(|row| row.iter().all(|&p| p == row[0])) {
+        colors.extend(rows.map(|row| row[0]));
+    } else if w < h && rows.all(|row| row == &px[..width]) {
+        colors.extend_from_slice(&px[..width]);
+    } else {
+        colors.extend_from_slice(px);
+        return;
+    }
+    if colors.capacity() > colors.len().max(1024) * 4 { colors.shrink_to_fit(); }
 }
 
 /// The background of the frame being drawn, for `present`. The buffer kept in BG_SNAP is taken out while the frame is drawn:
 /// asking a window for its icon lets another bar paint in between, and it must not change this bar's background.
-pub(crate) unsafe fn take_background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
+pub(crate) unsafe fn take_background(bits: *mut u32, w: i32, h: i32) -> Backdrop {
     let mut bg = BG_SNAP.take();
     background(bits, w, h, &mut bg);
     bg
@@ -195,9 +244,9 @@ pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
 }
 
 /// Puts the back buffer on screen (plain copy or per-pixel `alpha`).
-pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, per_pixel: bool) -> bool {
+pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &Backdrop, cr: RECT, alpha: u8, per_pixel: bool) -> bool {
     if !per_pixel || bits.is_null() {
-        // Opaque bars no longer need the last translucent frame's full-size pixel copy.
+        // Opaque bars no longer need the translucent backdrop.
         if !per_pixel { drop(BG_SNAP.take()); }
         if !layer_matches(hwnd, false) {
             reset_layered(hwnd);
@@ -205,13 +254,13 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
         }
         return BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY) != 0;
     }
-    if !buffer_is_current(dc, bits, cr.right, cr.bottom) || bg.len() != (cr.right.max(0) * cr.bottom.max(0)) as usize {
+    if cr.right <= 0 || cr.bottom <= 0 || bg.size != (cr.right, cr.bottom) || !buffer_is_current(dc, bits, cr.right, cr.bottom) {
         InvalidateRect(hwnd, null(), 0); // the bar changed under this frame: draw it again
         return false;
     }
     GdiFlush();
-    let px = std::slice::from_raw_parts_mut(bits, bg.len());
-    px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
+    let px = std::slice::from_raw_parts_mut(bits, cr.right as usize * cr.bottom as usize);
+    bg.composite(px, alpha);
     let (size, from) = (SIZE { cx: cr.right, cy: cr.bottom }, POINT { x: 0, y: 0 });
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     let ulw = || UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0;
@@ -275,4 +324,36 @@ pub(super) unsafe fn paint_damage(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32,
         pblend: &blend, dwFlags: ULW_ALPHA, prcDirty: &d, ..zeroed()
     };
     UpdateLayeredWindowIndirect(hwnd, &info) != 0
+}
+
+#[test]
+fn compact_backdrop_matches_full_composition_on_both_axes_and_irregular_fills() {
+    let mut bg = Backdrop::EMPTY;
+    for (w, h) in [(3840, 96), (96, 2160), (3, 3), (1, 1), (1, 5), (8, 1)] {
+        for reverse in [false, true] {
+            let mut input: Vec<u32> = (0..w*h).map(|i| {
+                let offset = if w >= h { i / w } else { i % w };
+                0xff00_0000 | ((if reverse { w.min(h)-1-offset } else { offset }) * 32769)
+            }).collect();
+            unsafe { background(input.as_mut_ptr(), w as i32, h as i32, &mut bg); }
+            assert_eq!(bg.colors.len(), w.min(h) as usize);
+            for a in [1, 128, 254] {
+                let mut fg = input.clone();
+                for (n, p) in fg.iter_mut().enumerate().step_by(17) {
+                    *p = if n % 2 == 0 { 0xffffff } else { 0x8010_2030 };
+                }
+                let expected: Vec<_> = input.iter().zip(&fg).map(|(&b,&p)| composite_pixel(b,p,a)).collect();
+                bg.composite(&mut fg, a);
+                assert!(fg == expected);
+            }
+            if w > 1 && h > 1 {
+                input[0] ^= 1;
+                unsafe { background(input.as_mut_ptr(), w as i32, h as i32, &mut bg); }
+                assert!(bg.colors == input);
+                let expected: Vec<_> = input.iter().map(|&b| composite_pixel(b,b,128)).collect();
+                bg.composite(&mut input, 128);
+                assert!(input == expected);
+            }
+        }
+    }
 }

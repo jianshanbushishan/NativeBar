@@ -78,6 +78,12 @@ impl Region {
     }
 }
 
+pub(super) fn only_clock_pending(hwnd: HWND) -> bool {
+    FRAMES.with_borrow(|frames| frames.get(&hwnd).is_some_and(|f| {
+        f.ready && matches!(f.pending.as_slice(), [slot] if slot.index == CLOCK_SLOT)
+    }))
+}
+
 /// BeginPaint validates the whole update region and retains only its bounding
 /// box. For one cell the later rcPaint check suffices. For separated cells an
 /// unrelated invalidation in the gap would disappear without this check.
@@ -153,7 +159,8 @@ fn same_extent(r: RECT, vertical: bool, extent: i32) -> bool {
     extent > 0 && previous == extent
 }
 
-pub(crate) unsafe fn invalidate_clocks(hwnd: HWND) {
+/// Omit the primary when a simultaneous status change already dirtied the whole bar.
+pub(crate) unsafe fn invalidate_clocks(primary: Option<HWND>) {
     let mark = |bar| {
         let extent = if vert() { super::vert_clock_h() } else { clock_width_for() };
         let same = FRAMES.with_borrow(|frames| frames.get(&bar)
@@ -162,7 +169,7 @@ pub(crate) unsafe fn invalidate_clocks(hwnd: HWND) {
         if same { invalidate(bar, CLOCK_SLOT); }
         else { InvalidateRect(bar, null(), 0); }
     };
-    if opt(Opt::NoClock) == 0 { mark(hwnd); }
+    if let Some(hwnd) = primary && opt(Opt::NoClock) == 0 { mark(hwnd); }
     if opt(Opt::SecondNoClock) == 0 {
         for (bar, _) in second::bars() { second::at_monitor(bar, || mark(bar)); }
     }
@@ -403,4 +410,29 @@ mod tests {
         frame.ready = false;
         assert!(frame.queue(1, 5).is_none());
     }
+}
+
+#[test]
+fn one_quiet_minute_tick_can_release_early_but_activity_keeps_buffers_hot() {
+    use super::{FRAME_DUE, FRAME_QUIET_MS, PaintGuard};
+    let w = null_mut();
+    let slot = Slot { index: CLOCK_SLOT, button: RECT::default(), damage: RECT::default(), labeled: false };
+    let pending = |items: Vec<Slot>| FRAMES.with_borrow_mut(|f| {
+        f.insert(w, AppFrame { ready: true, pending: items, ..Default::default() });
+    });
+    pending(vec![slot]);
+    assert!(only_clock_pending(w));
+    FRAME_DUE.set(None);
+    drop(PaintGuard { outer: true, minute_only: true });
+    let early = FRAME_DUE.get().unwrap();
+    assert!(early <= unsafe { now_ms() });
+    // Even a second clock request before the sweep is treated as a burst.
+    drop(PaintGuard::enter(w));
+    assert!(FRAME_DUE.get().unwrap() >= early + FRAME_QUIET_MS);
+    pending(vec![slot, Slot { index: 1, ..slot }]);
+    assert!(!only_clock_pending(w));
+    pending(Vec::new());
+    assert!(!only_clock_pending(w));
+    FRAMES.with_borrow_mut(|f| f.remove(&w));
+    FRAME_DUE.set(None);
 }

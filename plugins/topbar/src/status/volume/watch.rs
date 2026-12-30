@@ -18,6 +18,12 @@ use windows::{
     core::{PCWSTR, implement},
 };
 
+// Only the periodic safety check uses this hint. User actions, default device
+// changes and endpoint callbacks always wake the worker immediately.
+static PUSH_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn volume_push_ready() -> bool { PUSH_READY.load(Relaxed) }
+
 #[implement(IAudioEndpointVolumeCallback)]
 struct EndpointCallback {
     generation: u64,
@@ -116,6 +122,7 @@ struct AudioWatcher {
 
 impl Drop for AudioWatcher {
     fn drop(&mut self) {
+        PUSH_READY.store(false, Relaxed);
         self.bound = None;
         self.drop_enumerator();
     }
@@ -220,6 +227,8 @@ impl AudioWatcher {
             }
             snap.vol = Self::read_endpoint(&bound.ep).unwrap_or((-1, false));
         }
+        PUSH_READY.store(snap.vol.0 >= 0 && self.en.is_some()
+            && self.bound.as_ref().is_some_and(|bound| bound.cb.is_some()), Relaxed);
         if hub().finish_read(turn, snap) { post_volume_read(); }
     }
 }

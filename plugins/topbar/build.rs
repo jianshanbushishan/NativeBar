@@ -67,6 +67,10 @@ fn main() {
     // stopped the exe before main (#390). Every Wlan* call asks winrust_common::wlan_api() first.
     // /DELAYLOAD is an MSVC linker flag: the GNU toolchain has no delayimp, so there the DLLs are ordinary imports.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rerun-if-changed=topbar.manifest");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("topbar.manifest");
+        println!("cargo:rustc-link-arg-bin=topbar=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=topbar=/MANIFESTINPUT:{}", manifest.display());
         println!("cargo:rustc-link-arg-bin=topbar=/DELAYLOAD:wlanapi.dll");
         // The graphics backend, file chooser and device panels are optional paths.
         // Keep their DLL initialization out of the default GDI Start menu launch.

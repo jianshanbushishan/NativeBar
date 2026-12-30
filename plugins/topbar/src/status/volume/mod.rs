@@ -8,6 +8,7 @@ mod watch;
 
 use state::VolumeSync;
 use watch::spawn_watcher;
+pub(crate) use watch::volume_push_ready;
 
 /// Unique Core Audio event context GUID for volume/mute writes made by topbar itself so `OnNotify` does not echo
 /// our own UI actions back as external changes while dragging the slider or scrolling the bar.

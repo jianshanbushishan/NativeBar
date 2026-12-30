@@ -1,5 +1,5 @@
 use super::*;
-use super::layouts::{LANG_TRY, input_thread, update_own_switch};
+use super::layouts::{LANG_TRY, input_layout, update_own_switch};
 use super::menu::follow_in_picker;
 use std::sync::mpsc;
 use windows_sys::Win32::{System::{SystemServices::LANG_CHINESE, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
@@ -73,8 +73,7 @@ pub(crate) fn lang_retry(before: usize, now: usize, asked: isize, current: isize
 /// Asks the app in front to switch to layout `next` (the bar's own thread cannot change another app's language).
 pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
     let w = app_window();
-    let tid = input_thread(w);
-    let cur = GetKeyboardLayout(tid);
+    let (tid, cur) = input_layout(w);
     let target = focused_window(tid, w);
     PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, next as isize);
     LANG_TRY.set((tid, cur as usize, next as usize, target as isize));
@@ -100,7 +99,33 @@ pub(crate) fn is_chinese(layout: HKL) -> bool {
 // keyboard hook runs before the new IME state is visible. Stable Chinese layouts
 // use the same fallback cadence as other layouts. No key is recorded.
 static WATCH_IME: AtomicBool = AtomicBool::new(false);
+static WAKE_ON_INPUT: AtomicBool = AtomicBool::new(false);
 const TRANSITION_MS: u64 = 1_200;
+const IDLE_MS: u32 = 3_000;
+
+fn claim_wake(armed: &AtomicBool) -> bool {
+    armed.load(Relaxed) && armed.swap(false, Relaxed)
+}
+
+#[test]
+fn only_the_first_keystroke_after_parking_posts_a_wakeup() {
+    let armed = AtomicBool::new(false);
+    assert!(!claim_wake(&armed));
+    for _ in 0..2 {
+        armed.store(true, Relaxed);
+        assert_eq!((0..128).filter(|_| claim_wake(&armed)).count(), 1);
+    }
+}
+
+// The keyboard hook runs on a different thread. A plain key only resumes
+// polling. Shift and foreground changes still request fast transition probes.
+// The status sweep also resumes polling if the post or hook fails.
+pub(crate) unsafe fn wake_on_input() {
+    if claim_wake(&WAKE_ON_INPUT) {
+        let bar = BAR.load(Relaxed) as HWND;
+        if !bar.is_null() { PostMessageW(bar, WM_TIMER, LANG_TIMER, 0); }
+    }
+}
 
 pub(crate) unsafe fn shift_released() {
     if WATCH_IME.load(Relaxed) {
@@ -151,17 +176,59 @@ pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
     if chinese || drag_active { LANG_FAST_MS } else { LANG_IDLE_MS }
 }
 
-/// Adjusts `LANG_TIMER` between fast (80 ms) and idle (500 ms) cadences without re-arming when unchanged.
-pub(crate) unsafe fn poll_language(bar: HWND) {
-    let chinese = request_label();
-    sync_poll_rate(bar, chinese);
+/// Let the existing status sweep cover a stationary desktop. The timer is
+/// also used for non-OLE drag detection and the Explorer-less brightness OSD.
+pub(crate) unsafe fn poll_parked(bar: HWND) {
+    if LANG_POLL.get() == 0 { poll_language(bar); }
 }
 
-unsafe fn sync_poll_rate(bar: HWND, chinese: bool) {
+pub(crate) unsafe fn poll_language(bar: HWND) {
+    // A key hook can post before GetLastInputInfo reflects the key.
+    let resumed = LANG_POLL.get() == 0 && !WAKE_ON_INPUT.load(Relaxed);
+    let idle = if resumed { None } else { input_idle_ms() };
+    let chinese = request_label(idle);
+    sync_poll_rate(bar, chinese, idle);
+}
+
+unsafe fn input_idle_ms() -> Option<u32> {
+    let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    (GetLastInputInfo(&mut input) != 0).then(|| {
+        let ticks = windows_sys::Win32::System::SystemInformation::GetTickCount64() as u32;
+        ticks.wrapping_sub(input.dwTime)
+    })
+}
+
+fn can_park(elapsed: u64, idle: Option<u32>, misses: u32, needs_drag_poll: bool, explorer: bool, flyout: bool) -> bool {
+    !needs_drag_poll && explorer && !flyout && elapsed >= TRANSITION_MS && misses == 0
+        && idle.is_some_and(|ms| ms >= IDLE_MS)
+}
+
+#[test]
+fn stationary_desktop_shares_status_wakeups_only_when_other_consumers_are_idle() {
+    let idle = Some(IDLE_MS);
+    assert!(can_park(TRANSITION_MS, idle, 0, false, true, false));
+    assert!(!can_park(TRANSITION_MS - 1, idle, 0, false, true, false));
+    assert!(!can_park(TRANSITION_MS, Some(IDLE_MS - 1), 0, false, true, false));
+    assert!(!can_park(TRANSITION_MS, None, 0, false, true, false));
+    assert!(!can_park(TRANSITION_MS, idle, 1, false, true, false));
+    assert!(!can_park(TRANSITION_MS, idle, 0, true, true, false));
+    assert!(!can_park(TRANSITION_MS, idle, 0, false, false, false));
+    assert!(!can_park(TRANSITION_MS, idle, 0, false, true, true));
+}
+
+unsafe fn sync_poll_rate(bar: HWND, chinese: bool, idle: Option<u32>) {
     WATCH_IME.store(chinese, Relaxed);
-    let ms = cadence(chinese, drop_target::drag_active(), now_ms().saturating_sub(LAST_TRANSITION.get()));
-    if LANG_POLL.replace(ms) != ms {
-        SetTimer(bar, LANG_TIMER, ms, None);
+    let elapsed = now_ms().saturating_sub(LAST_TRANSITION.get());
+    let park = can_park(elapsed, idle, LANG_MISSES.get(), drop_target::needs_poll(), EXPLORER_UP.load(Relaxed), fly::any_open());
+    let ms = if park { 0 } else { cadence(chinese, drop_target::drag_active(), elapsed) };
+    if LANG_POLL.get() != ms {
+        if park {
+            KillTimer(bar, LANG_TIMER);
+        } else if SetTimer(bar, LANG_TIMER, ms, None) == 0 {
+            return;
+        }
+        LANG_POLL.set(ms);
+        WAKE_ON_INPUT.store(park, Relaxed);
     }
 }
 
@@ -190,7 +257,7 @@ pub(crate) unsafe fn init(bar: HWND) {
     thread::spawn(move || {
         while let Ok(target) = rx.recv() {
             let target = target as HWND;
-            let layout = GetKeyboardLayout(input_thread(target));
+            let layout = input_layout(target).1;
             let label = lang_name(target, layout);
             LANG_RESULT.lock().unwrap_or_else(|e| e.into_inner()).replace((target as isize, layout as isize, label));
             if PostMessageW(bar as HWND, LANG_READY, 0, 0) == 0 {
@@ -201,32 +268,61 @@ pub(crate) unsafe fn init(bar: HWND) {
 }
 
 pub(crate) unsafe fn stop() {
+    WAKE_ON_INPUT.store(false, Relaxed);
     LANG_WORK.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 pub(crate) unsafe fn refresh_lang() {
     LAST_TRANSITION.set(now_ms());
-    let chinese = request_label();
+    let chinese = request_label(None);
     let bar = BAR.load(Relaxed) as HWND;
-    if !bar.is_null() { sync_poll_rate(bar, chinese); }
+    if !bar.is_null() { sync_poll_rate(bar, chinese, None); }
+}
+
+// A stable, idle IME still needs a periodic fallback for programmatic
+// changes. Focus, Shift, failed queries and actual input bypass this gate.
+fn can_defer_ime(stable_ms: u64, since_query: u64, idle_ms: Option<u32>, misses: u32) -> bool {
+    stable_ms >= TRANSITION_MS && since_query < u64::from(IDLE_MS) && misses == 0
+        && idle_ms.is_some_and(|idle| idle >= IDLE_MS)
+}
+
+#[test]
+fn idle_ime_keeps_a_fallback_and_resumes_immediately() {
+    assert!(can_defer_ime(5000, 500, Some(4000), 0));
+    assert!(!can_defer_ime(5000, 3000, Some(8000), 0));
+    assert!(!can_defer_ime(0, 500, Some(4000), 0));
+    assert!(!can_defer_ime(5000, 500, Some(10), 0));
+    assert!(!can_defer_ime(5000, 500, Some(4000), 1));
+    assert!(!can_defer_ime(5000, 500, None, 0));
 }
 
 /// The timer can choose its cadence from this same foreground/layout sample.
-unsafe fn request_label() -> bool {
+unsafe fn request_label(idle: Option<u32>) -> bool {
     follow_in_picker(); // before the skip below: Win+Space in the open menu leaves the app's own layout as it was
     let target = lang_target();
-    let layout = GetKeyboardLayout(input_thread(target));
+    let layout = input_layout(target).1;
     // Non-IME layouts cannot change their indicator without target or HKL changing; skip idle worker wakeups.
     let chinese = is_chinese(layout);
-    observe_target((target as isize, layout as isize), now_ms());
-    if !chinese && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
-        return false;
+    let now = now_ms();
+    let source = (target as isize, layout as isize);
+    observe_target(source, now);
+    if LANG_SOURCE.get() == Some(source) {
+        if !chinese { return false; }
+        // A parked timer gets just one chance per sweep. Don't skip it on
+        // sub-millisecond phase jitter between two consecutive 3 s pulses.
+        let since_query = now.saturating_sub(LAST_QUERY.get());
+        if (LANG_POLL.get() != 0 || since_query < u64::from(IDLE_MS - LANG_IDLE_MS))
+            && can_defer_ime(now.saturating_sub(LAST_TRANSITION.get()), since_query, idle, LANG_MISSES.get()) {
+            return true;
+        }
     }
     if LANG_BUSY.swap(true, Relaxed) {
         return chinese;
     }
     if LANG_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|tx| tx.send(target as isize).is_err()) {
         LANG_BUSY.store(false, Relaxed);
+    } else {
+        LAST_QUERY.set(now);
     }
     chinese
 }
@@ -238,8 +334,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
         return;
     };
     let target = lang_target();
-    let layout = GetKeyboardLayout(input_thread(target));
-    sync_poll_rate(bar, is_chinese(layout));
+    let layout = input_layout(target).1;
     let source = (result.0, result.1);
     if source != (target as isize, layout as isize) {
         refresh_lang();
@@ -248,7 +343,9 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
     update_own_switch(source);
     let changed = profile::update(layout);
     if changed { LANG_SOURCE.set(None); }
-    if update_language_label(&result) || changed {
+    let label_changed = update_language_label(&result);
+    sync_poll_rate(bar, is_chinese(layout), input_idle_ms());
+    if label_changed || changed {
         InvalidateRect(bar, null(), 0);
     }
 }
@@ -257,8 +354,8 @@ thread_local! {
     pub(crate) static LANG_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static LANG_SOURCE: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
     static OBSERVED: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
+    static LAST_QUERY: Cell<u64> = const { Cell::new(0) };
     static LAST_TRANSITION: Cell<u64> = const { Cell::new(0) };
     static LANG_POLL: Cell<u32> = const { Cell::new(LANG_IDLE_MS) }; // the period LANG_TIMER runs at
     static LANG_MISSES: Cell<u32> = const { Cell::new(0) }; // consecutive label-less queries for LANG_SOURCE
-    pub(crate) static SIG: Cell<(u64, u64)> = const { Cell::new((0, 0)) }; // independent bar and clock signatures
 }

@@ -56,9 +56,11 @@ pub(crate) unsafe fn update_known(wins: &std::collections::HashSet<HWND>, focus:
     Some(dirty)
 }
 
-/// Whether this 1 s status tick should poll the volume worker (always at startup, every 3 s while visible/active).
-pub(crate) fn should_poll_volume(tick: u32, hidden: bool, fly_open: bool) -> bool {
-    tick == 0 || ((!hidden || fly_open) && tick.is_multiple_of(3))
+/// Keep a 3 s fallback during interaction and for drivers without callbacks.
+/// With both notification registrations live, a slower check repairs missed events.
+fn should_poll_volume(tick: u32, hidden: bool, fly_open: bool, push_ready: bool) -> bool {
+    let interval = if push_ready && !fly_open { 15 } else { 3 };
+    tick == 0 || ((!hidden || fly_open) && tick.is_multiple_of(interval))
 }
 
 /// Whether this 1 s status tick should poll Wi-Fi/network state (always at startup, every 6 s while visible/active).
@@ -123,7 +125,8 @@ pub(crate) fn refresh_status() {
     unsafe {
         refresh_battery(ticks.clone().any(|t| should_poll_power_overlay(t, true, false)));
         let fly_open = fly::any_open();
-        if ticks.clone().any(|t| should_poll_volume(t, false, fly_open)) {
+        let push_ready = volume_push_ready();
+        if ticks.clone().any(|t| should_poll_volume(t, false, fly_open, push_ready)) {
             poll_volume();
         }
         let up = !find_other("Shell_TrayWnd").is_null();
@@ -206,9 +209,12 @@ fn has_hotplug_device() -> Option<bool> {
             if !caps_ok {
                 continue;
             }
-            let (mut status, mut problem): (u32, u32) = (0, 0);
-            let started = CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) == 0 && status & DN_STARTED != 0;
-            if is_hotplug_device(caps, started) {
+            // Most nodes can be ruled out by capabilities alone. Only a
+            // removable, non-ejectable candidate needs the second CM call.
+            if is_hotplug_device(caps, || {
+                let (mut status, mut problem): (u32, u32) = (0, 0);
+                CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) == 0 && status & DN_STARTED != 0
+            }) {
                 found = Some(true);
                 break;
             }
@@ -219,11 +225,11 @@ fn has_hotplug_device() -> Option<bool> {
 }
 
 /// hotplug.dll's rule for a device that belongs under the Safely Remove Hardware icon.
-fn is_hotplug_device(capabilities: u32, started: bool) -> bool {
+fn is_hotplug_device(capabilities: u32, started: impl FnOnce() -> bool) -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{CM_DEVCAP_DOCKDEVICE, CM_DEVCAP_EJECTSUPPORTED, CM_DEVCAP_REMOVABLE, CM_DEVCAP_SURPRISEREMOVALOK};
     capabilities & CM_DEVCAP_REMOVABLE != 0
         && capabilities & (CM_DEVCAP_DOCKDEVICE | CM_DEVCAP_SURPRISEREMOVALOK) == 0
-        && (started || capabilities & CM_DEVCAP_EJECTSUPPORTED != 0)
+        && (capabilities & CM_DEVCAP_EJECTSUPPORTED != 0 || started())
 }
 
 /// Whether this tray icon is Windows' Safely Remove Hardware icon: hotplug.dll registers it from a window of class
@@ -338,24 +344,30 @@ mod tests {
         const EJECT: u32 = 2;
         const DOCK: u32 = 8;
         const SURPRISE: u32 = 128;
-        assert!(is_hotplug_device(REMOVABLE, true), "USB disk: removable and started");
-        assert!(is_hotplug_device(REMOVABLE | EJECT, false), "eject-supported counts before it has started");
-        assert!(!is_hotplug_device(EJECT, true), "ejectable but not removable");
-        assert!(!is_hotplug_device(REMOVABLE | SURPRISE, true), "surprise-removal device such as a USB mouse: no icon");
-        assert!(!is_hotplug_device(REMOVABLE | DOCK, true), "dock device");
-        assert!(!is_hotplug_device(REMOVABLE, false), "not started and not eject-supported");
+        let unnecessary = || -> bool { panic!("capabilities alone decide this device") };
+        assert!(is_hotplug_device(REMOVABLE, || true), "USB disk: removable and started");
+        assert!(is_hotplug_device(REMOVABLE | EJECT, unnecessary), "eject-supported counts before it has started");
+        assert!(!is_hotplug_device(EJECT, unnecessary), "ejectable but not removable");
+        assert!(!is_hotplug_device(REMOVABLE | SURPRISE, unnecessary), "surprise-removal device such as a USB mouse: no icon");
+        assert!(!is_hotplug_device(REMOVABLE | DOCK, unnecessary), "dock device");
+        assert!(!is_hotplug_device(REMOVABLE, || false), "not started and not eject-supported");
     }
 
     #[test]
     fn status_polling_gates_respect_hidden_widgets_and_cadence() {
         // Volume: tick 0 seeds state; hidden widgets skip idle polls unless a flyout is active.
-        assert!(should_poll_volume(0, true, false));
-        assert!(!should_poll_volume(3, true, false));
-        assert!(should_poll_volume(3, true, true));
-        assert!(should_poll_volume(3, false, false));
-        assert!(!should_poll_volume(1, false, false));
-        assert!(!should_poll_volume(2, false, false));
-        assert!(should_poll_volume(6, false, false));
+        let polls = |open, ready| (1..=60).filter(|&t| should_poll_volume(t, false, open, ready)).count();
+        assert_eq!(polls(false, true), 4);
+        assert_eq!(polls(true, true), 20);
+        assert_eq!(polls(false, false), 20);
+        assert!(elapsed_ticks(14, 16).any(|t| should_poll_volume(t, false, false, true)));
+        assert!(should_poll_volume(0, true, false, false));
+        assert!(!should_poll_volume(3, true, false, false));
+        assert!(should_poll_volume(3, true, true, false));
+        assert!(should_poll_volume(3, false, false, false));
+        assert!(!should_poll_volume(1, false, false, false));
+        assert!(!should_poll_volume(2, false, false, false));
+        assert!(should_poll_volume(6, false, false, false));
 
         // Wi-Fi: tick 0 seeds state; polls every 6 s when visible or flyout open, skipped when hidden & idle.
         assert!(should_poll_wifi(0, true, false));

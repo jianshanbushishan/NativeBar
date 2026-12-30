@@ -5,6 +5,7 @@ use super::HOT;
 use super::layout::*;
 
 pub(super) unsafe fn paint(hwnd: HWND) {
+    let _paint = crate::paint::PaintGuard::enter(hwnd);
     let mut ps: PAINTSTRUCT = zeroed();
     let app_damage = paint::apps_damage::check_update(hwnd);
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -37,7 +38,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let of = SelectObject(dc, f_txt);
     background(dc, cr);
     winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
-    let bg = if per_pixel { take_background(bits, cr.right, cr.bottom) } else { Vec::new() };
+    let bg = if per_pixel { take_background(bits, cr.right, cr.bottom) } else { Default::default() };
 
     if vert() {
         vertical::paint_vert(hwnd, dc, cr, [f_txt, f_small, f_glyph, f_bold]);
@@ -51,7 +52,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         BG_SNAP.set(bg);
         result
     } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel)
+        present(hwnd, wdc, dc, bits, &Default::default(), cr, alpha, per_pixel)
     };
     paint::apps_damage::finish(hwnd, presented);
     SelectObject(dc, of);

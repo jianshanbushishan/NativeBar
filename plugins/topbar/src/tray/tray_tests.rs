@@ -225,6 +225,32 @@ mod tray_cases {
     }
 
     #[test]
+    fn repeating_add_reuses_the_slot_but_new_or_hidden_icons_need_layout() {
+        unsafe {
+            let owner = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0,
+                0, 0, 0, 0, HWND_MESSAGE, null_mut(), GetModuleHandleW(null()), null());
+            assert!(!owner.is_null());
+            TAPPS.set(Vec::new());
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+            assert!(!icon.is_null());
+            let mut m = [0u8; TRAY_DATA];
+            m[12..16].copy_from_slice(&(owner as i32).to_le_bytes());
+            m[20] = 2; // NIF_ICON
+            m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+            assert_eq!(tray_update(&m), (true, true, None));
+            assert_eq!(tray_update(&m), (true, true, Some(0)));
+            m[20] |= 8; // NIF_STATE
+            m[288] = 1;
+            m[292] = 1;
+            assert_eq!(tray_update(&m), (true, true, None));
+            m[4] = 2; // NIM_DELETE releases the last copied icon
+            assert_eq!(tray_update(&m), (true, true, None));
+            assert!(TAPPS.with_borrow(|t| t.is_empty()));
+            DestroyWindow(owner);
+        }
+    }
+
+    #[test]
     fn a_modify_before_add_fails_and_delete_of_a_missing_icon_succeeds() {
         unsafe {
             let w = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),

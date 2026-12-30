@@ -64,8 +64,11 @@ impl Scheduler {
             let second = 1000 - wall_ms % 1000;
             countdown.map_or(second, |c| second.min(c.finish_ms))
         } else {
-            let deadline = self.status.min(self.reconcile);
-            deadline.saturating_sub(now).min(u64::from(60_000 - wall_ms % 60_000)) as u32
+            // After an interactive burst the 3 s sweep may be out of phase with
+            // the 30 s scan. Bring one sweep forward to the scan so subsequent
+            // scans share a wakeup, without postponing either deadline.
+            self.status = self.status.min(self.reconcile);
+            self.status.saturating_sub(now).min(u64::from(60_000 - wall_ms % 60_000)) as u32
         };
         delay.clamp(10, 60_000)
     }
@@ -92,6 +95,37 @@ mod tests {
             at += u64::from(s.next(at, at as u32 % 60000, IDLE, None));
         }
         assert_eq!((minutes, status, scans), (10, 200, 19));
+    }
+
+    #[test]
+    fn idle_after_interaction_shares_scan_wakeups_without_delaying_status() {
+        let mut s = Scheduler::default();
+        s.start(0);
+        let fast = Demand { status_ms: 1000, ..IDLE };
+        // Return to idle one second out of phase with the next scan.
+        let stamp = |at: u64| [2026, 12, 29, 8, ((at + 317) / 60_000) as u16];
+        s.due(60_000, stamp(60_000), 0, fast, false);
+        let (mut at, mut last_status, mut scans) = (61_000, 60_000, 0);
+        let mut wakes = 0;
+        while at <= 660_000 {
+            let wall = at + 317;
+            let work = s.due(at, stamp(at), (wall / 1000 % 60) as u16, IDLE, false);
+            assert_eq!(work.clock, wall.is_multiple_of(60_000));
+            if work.status {
+                assert!(at - last_status <= 3000);
+                last_status = at;
+            }
+            if work.reconcile {
+                scans += 1;
+                assert_eq!(at, 60_000 + scans * 30_000);
+                assert!(work.status);
+            }
+            wakes += 1;
+            let now = at + 17;
+            at = now + u64::from(s.next(now, ((now + 317) % 60_000) as u32, IDLE, None));
+        }
+        // 201 status sweeps (one brought forward) and 10 minute boundaries.
+        assert_eq!((scans, wakes), (20, 211));
     }
 
     #[test]

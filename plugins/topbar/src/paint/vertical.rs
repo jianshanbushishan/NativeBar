@@ -71,8 +71,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     SelectObject(dc, f_stat);
     let y1 = y0 + sc(net_slot());
     if vol_slot() > 0 {
-        let (vol, muted) = VOL.get();
-        let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+        let (vg, muted) = volume_icon(VOL.get());
         text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { icon_ink() }, DT_CENTER);
     }
     let (pct, ac) = BAT.get();

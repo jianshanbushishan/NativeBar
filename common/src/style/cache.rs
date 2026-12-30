@@ -41,10 +41,98 @@ impl Folder {
     }
 }
 
+// The bar owns a single non-recursive change handle. Sample its signalled state
+// on existing cache checks, without a waiter thread or a separate timer.
+#[cfg(windows)]
+mod watch {
+    use std::{os::windows::ffi::OsStrExt, path::Path, sync::{Mutex, OnceLock}};
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Storage::FileSystem::{
+            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+            FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+        },
+        System::Threading::WaitForSingleObject,
+    };
+
+    static WATCH: OnceLock<Mutex<Option<Watch>>> = OnceLock::new();
+
+    struct Watch(usize);
+    impl Drop for Watch {
+        fn drop(&mut self) { unsafe { FindCloseChangeNotification(self.0 as HANDLE); } }
+    }
+    impl Watch {
+        fn open(path: &Path) -> Option<Self> {
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mask = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+            let h = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, mask) };
+            (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(Self(h as usize))
+        }
+
+        fn changed(&mut self, wait_ms: u32) -> Option<bool> {
+            let h = self.0 as HANDLE;
+            match unsafe { WaitForSingleObject(h, wait_ms) } {
+                WAIT_TIMEOUT => Some(false),
+                WAIT_OBJECT_0 if unsafe { FindNextChangeNotification(h) } != 0 => Some(true),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn start() {
+        WATCH.get_or_init(|| Mutex::new(super::data_dir().as_deref().and_then(Watch::open)));
+    }
+
+    pub(super) fn changed() -> Option<bool> {
+        let mut guard = WATCH.get()?.lock().ok()?;
+        let changed = guard.as_mut()?.changed(0);
+        if changed.is_none() { *guard = None; }
+        changed
+    }
+
+    #[test]
+    fn directory_notifications_rearm_for_in_place_edits_and_renames() {
+        let dir = std::env::temp_dir().join(format!("winrust-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("style.txt");
+        std::fs::write(&file, "old").unwrap();
+        let mut watch = Watch::open(&dir).unwrap();
+        assert_eq!(watch.changed(0), Some(false));
+        std::fs::write(&file, "new value").unwrap();
+        assert_eq!(watch.changed(2000), Some(true));
+        std::fs::rename(&file, dir.join("other.txt")).unwrap();
+        assert_eq!(watch.changed(2000), Some(true));
+        drop(watch);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Call once after selecting the bar's permanent configuration directory.
+pub fn watch_changes() {
+    #[cfg(windows)]
+    watch::start();
+}
+
 /// Whether a value of %ProgramData%\WinRust read at `at` may have changed on the disk.
 pub(super) fn stale(at: u64) -> bool {
     static DATA: Folder = Folder::new();
-    DATA.stale(at, now_ms(), || {
+    let now = now_ms();
+    #[cfg(windows)]
+    if at != 0 && now >= at && now - at <= 60_000 {
+        static WATCH_CHECKED: AtomicU64 = AtomicU64::new(0);
+        if now - at <= 1000 { return false; }
+        let checked = WATCH_CHECKED.load(Relaxed);
+        if checked != 0 && now >= checked && now - checked <= 1000 {
+            return DATA.moved.load(Relaxed) >= at;
+        }
+        if let Some(changed) = watch::changed() {
+            if changed { DATA.moved.store(now, Relaxed); }
+            WATCH_CHECKED.store(now, Relaxed);
+            return DATA.moved.load(Relaxed) >= at;
+        }
+    }
+    if now < at { return true; }
+    DATA.stale(at, now, || {
         let t = data_dir().and_then(|d| d.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok());
         t.map_or(0, |d| d.as_nanos() as u64)
     })

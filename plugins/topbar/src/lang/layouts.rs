@@ -61,20 +61,22 @@ use windows_sys::Win32::{System::SystemServices::LANG_CHINESE, UI::Input::Ime::I
 pub(crate) unsafe fn layouts() -> (Vec<HKL>, HKL) {
     let mut l: [HKL; 32] = [null_mut(); 32];
     let n = GetKeyboardLayoutList(32, l.as_mut_ptr()).clamp(0, 32) as usize;
-    (l[..n].to_vec(), GetKeyboardLayout(input_thread(app_window())))
+    (l[..n].to_vec(), input_layout(app_window()).1)
 }
 
 /// The thread whose layout window `w` types with. A console window reports the thread of the program inside it, which has no
 /// layout (0): its input runs in conhost, the owner of its IME window.
-pub(super) unsafe fn input_thread(w: HWND) -> u32 {
+pub(super) unsafe fn input_layout(w: HWND) -> (u32, HKL) {
     let tid = GetWindowThreadProcessId(w, null_mut());
-    if GetKeyboardLayout(tid).is_null() {
+    let layout = GetKeyboardLayout(tid);
+    if layout.is_null() {
         let ime = ImmGetDefaultIMEWnd(w);
         if !ime.is_null() {
-            return GetWindowThreadProcessId(ime, null_mut());
+            let owner = GetWindowThreadProcessId(ime, null_mut());
+            return (owner, GetKeyboardLayout(owner));
         }
     }
-    tid
+    (tid, layout)
 }
 
 /// How an HKL points at a KLID: a direct 16-bit id (`%08X`), or a `Layout Id` to look up under Keyboard Layouts.

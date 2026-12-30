@@ -16,8 +16,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
-        if !down0 && k.flags & LLKHF_INJECTED == 0 && matches!(k.vkCode as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) {
-            crate::lang::shift_released();
+        if k.flags & LLKHF_INJECTED == 0 {
+            if down0 {
+                crate::lang::wake_on_input();
+            } else if matches!(k.vkCode as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) {
+                crate::lang::shift_released();
+            }
         }
         // without explorer nobody handles the volume keys (injected events are skipped below, so take them before that check)
         if !EXPLORER_UP.load(Relaxed) {

@@ -37,6 +37,7 @@ pub use storage::{SHARED_FILES, data_dir, data_file, read_or_missing, write_atom
 pub use windows_looks::{WindowsLooks, refresh_windows_look, windows_looks};
 
 use bar::{invalidate_all as invalidate_bar, invalidate_opacity};
+pub use cache::watch_changes;
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
 use corners::{invalidate_corners, square_with};
 use fonts::invalidate_fonts;

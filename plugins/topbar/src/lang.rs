@@ -14,7 +14,7 @@ use layouts::{KlidHint, keyboard_tag, klid_hint, layout_short, one_service_each}
 pub(crate) use menu::{lang_menu, own_foreground, next_lang, preview_picker};
 #[cfg(test)]
 use menu::{row_to_mark, switch_label};
-pub(crate) use worker::{shift_released, lang_target, LangRetry, lang_retry, set_lang, init, stop, refresh_lang, lang_ready, poll_language, LANG_LABEL, SIG, LANG_IDLE_MS};
+pub(crate) use worker::{shift_released, wake_on_input, lang_target, LangRetry, lang_retry, set_lang, init, stop, refresh_lang, lang_ready, poll_language, poll_parked, LANG_LABEL, LANG_IDLE_MS};
 #[cfg(test)]
 use worker::LANG_FAST_MS;
 #[cfg(test)]

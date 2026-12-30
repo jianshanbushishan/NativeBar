@@ -6,6 +6,7 @@ use super::surface::{bg_layer, frame_buffer};
 use super::vertical::paint_vert;
 
 pub(crate) unsafe fn paint(hwnd: HWND) {
+    let _paint = crate::paint::PaintGuard::enter(hwnd);
     let mut ps: PAINTSTRUCT = zeroed();
     let app_damage = super::apps_damage::check_update(hwnd);
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -27,7 +28,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     BUSY.set(false); super::strip::note_frame(cr, alpha);
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
-    let bg = if per_pixel { take_background(bits, cr.right, h) } else { Vec::new() };
+    let bg = if per_pixel { take_background(bits, cr.right, h) } else { Default::default() };
     let _pm = winrust_common::dwrite::premultiplied_scope(alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
@@ -135,8 +136,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     SelectObject(dc, f_stat);
     let xv = x + sc(net_slot());
     if vol_slot() > 0 {
-        let (vol, muted) = VOL.get();
-        let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+        let (vg, muted) = volume_icon(VOL.get());
         text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { icon_ink() }, DT_CENTER);
     }
     let (pct, ac) = BAT.get();
@@ -165,7 +165,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel); BG_SNAP.set(bg);
         result
     } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel)
+        present(hwnd, wdc, dc, bits, &Default::default(), cr, alpha, per_pixel)
     };
     paint::apps_damage::finish(hwnd, presented && !BUSY.get() && !BUTTON_DRAG.with_borrow(|d| d.is_some()));
     SelectObject(dc, of);

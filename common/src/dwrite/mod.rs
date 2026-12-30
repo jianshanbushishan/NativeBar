@@ -9,7 +9,7 @@ mod engine;
 mod render;
 
 pub use engine::{PremultipliedGuard, premultiplied_scope};
-pub use render::{begin_text_frame, finish_text_frame, flush_text_frame, draw_text, draw_text_clipped, measure_text};
+pub use render::{release_idle_resources, begin_text_frame, finish_text_frame, flush_text_frame, draw_text, draw_text_clipped, measure_text};
 
 /// Create a layout for a software canvas that owns its own Direct2D draw pass.
 /// Share the same font fallback, optical sizes, alignment and trimming as draw_text.

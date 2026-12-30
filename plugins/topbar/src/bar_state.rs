@@ -121,7 +121,7 @@ thread_local! {
     pub(crate) static TRAYFLY: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(crate) static HOT: Cell<i32> = const { Cell::new(NONE) };
     pub(crate) static ORDER: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
-    pub(crate) static BG_SNAP: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static BG_SNAP: RefCell<crate::paint::Backdrop> = const { RefCell::new(crate::paint::Backdrop::EMPTY) };
     pub(crate) static HV: RefCell<HashMap<i32, (f32, u64)>> = RefCell::new(HashMap::new());
     pub(crate) static BUSY: Cell<bool> = const { Cell::new(false) };
     pub(crate) static BAR_P: Cell<f32> = const { Cell::new(0.0) };

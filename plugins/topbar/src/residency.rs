@@ -33,8 +33,10 @@ fn queue_if_due(due: &AtomicU64, now: u64, last: u64, submit: impl FnOnce() -> b
 /// locks, so never do it in the window procedure or while a panel is open.
 pub(crate) fn on_tick() {
     thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-    if DUE.load(Relaxed) == 0 || crate::fly::any_open() || !crate::settings::can_reclaim() { return; }
+    if crate::fly::any_open() || !crate::settings::can_reclaim() { return; }
     let now = unsafe { crate::now_ms() };
+    crate::paint::release_idle_frames(now);
+    if DUE.load(Relaxed) == 0 { return; }
     unsafe extern "system" fn run(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
         reclaim();
     }

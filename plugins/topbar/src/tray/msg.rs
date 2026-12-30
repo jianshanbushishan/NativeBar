@@ -194,7 +194,9 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                         changed = true;
                     }
                 }
-                if op == 1 && same_owner && was_hidden == x.hidden && changed { frame = Some(i); }
+                // TaskbarCreated can prompt an owner to resend NIM_ADD for its
+                // existing slot. An exact match has the same geometry as MODIFY.
+                if pos.is_some() && same_owner && was_hidden == x.hidden && changed { frame = Some(i); }
                 true
             }
             _ => true,
@@ -210,7 +212,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
     }
     // Some owners add the row first and supply its image in a later MODIFY.
     // Keep ordinary animation frames on the cheap bar-only repaint path.
-    if frame.is_some() && (supplied_icon || tip_changed.is_some()) { settings::tray_changed(); }
+    if frame.is_some() && (op == 0 || supplied_icon || tip_changed.is_some()) { settings::tray_changed(); }
     if changed || tip_changed.is_some() || op == 4 { hover::refresh(tip_changed); }
     (ok, changed, frame)
 }
