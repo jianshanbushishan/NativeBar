@@ -172,12 +172,12 @@ mod fly_tests {
     #[test]
     fn wheel_only_scrolls_the_start_flyout() {
         use super::*;
+        let _guard = pin_test_guard();
         unsafe {
             let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP | WS_VISIBLE, -32000, -32000, 100, 100, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             assert!(!hwnd.is_null());
             FH.set(hwnd);
             reset_start_wheel();
-            let prev_pins = lock_pins().items.clone();
             lock_pins().items = (0..12).map(|i| crate::start_pins::StartItem::App(format!(r"C:\App{i}.exe"))).collect();
             PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             start_bento::reset_on_open();
@@ -197,8 +197,6 @@ mod fly_tests {
             assert_eq!(start_bento::bento_compute().pin_page, 0);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
 
-            lock_pins().items = prev_pins;
-            PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             start_bento::reset_on_open();
             reset_start_wheel();
             FH.set(null_mut());
@@ -209,12 +207,9 @@ mod fly_tests {
 
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
     /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
-    // Both live Start-panel tests share process-global START_HW and Win32 foreground state.
-    pub(super) static START_PANEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn win_button_always_opens_start() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -283,7 +278,7 @@ mod fly_tests {
     #[test]
     fn start_launch_destroys_flyout_without_ghost_before_launching() {
         use super::*;
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         unsafe {
             let class = crate::wide("STATIC");
             let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, -32000, -32000, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -328,7 +323,7 @@ mod fly_tests {
 
     #[test]
     fn toggle_click_and_dismiss_message_close_open_start_panel() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -351,7 +346,7 @@ mod fly_tests {
 
     #[test]
     fn repeated_menu_replaces_previous_window_cleanly_and_dismisses_on_esc() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -380,7 +375,7 @@ mod fly_tests {
 
     #[test]
     fn orphaned_visible_flyout_window_self_destructs_on_click() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -773,7 +768,7 @@ mod classic_flyout_tests {
     #[test]
     fn overdue_ghost_is_swept_and_external_destroy_clears_open_state() {
         use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
-        let _guard = super::fly_tests::START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::pin_test_guard();
         assert!(!panel::ghost_overdue(0, 10_000));
         assert!(!panel::ghost_overdue(1_000, 1_499));
         assert!(panel::ghost_overdue(1_000, 1_500));

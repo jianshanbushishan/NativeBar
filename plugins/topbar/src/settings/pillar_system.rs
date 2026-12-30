@@ -366,7 +366,7 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
                 draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体"), "", &f_refs, f_idx);
 
                 let on = state.login_task.enabled.unwrap_or(false);
-                let enabled = !state.locked && state.login_task.enabled.is_some() && !state.login_task.busy();
+                let enabled = !state.locked && state.pending_save.is_none() && state.login_task.enabled.is_some() && !state.login_task.busy();
                 if enabled {
                     state.bind(ADMIN_SWITCH, StudioAction::ToggleRunAsAdmin);
                 }
@@ -404,7 +404,7 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
                         t!("Сбросить все настройки", "Factory Reset All Settings", zh: "恢复全部出厂默认")
                     },
                     if ra_armed { ButtonKind::ConfirmArmed } else { ButtonKind::Danger },
-                    !state.locked,
+                    !state.locked && state.pending_save.is_none(),
                 );
             }
         },

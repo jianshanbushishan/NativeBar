@@ -79,12 +79,13 @@ pub struct MItem {
     pub danger: bool,
     pub sep: bool,
     pub close: bool, // a window's row: a × on hover (and a middle click) closes that window only (#401)
+    pub disabled: bool, // uses caption paint and hit testing, with normal row height
     pub head: bool,  // a section caption (a jump list's "Tasks"): small dim text, not clickable
 }
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), sub: String::new(), tag: Default::default(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false }
+        MItem { icon: null_mut(), label: label.into(), sub: String::new(), tag: Default::default(), hint: "".into(), on: false, danger: false, sep: false, close: false, disabled: false, head: false }
     }
     pub fn head(label: impl Into<String>) -> Self {
         MItem { head: true, ..MItem::new(label) }

@@ -83,6 +83,20 @@ pub fn sandbox_stop_msg() -> u32 {
     reg_msg(&M, "WinRustSandboxStop")
 }
 
+/// Setup sends this only to the validated bar window. Acknowledgement means the
+/// request was queued, never that it is safe to replace files. Wait for exit.
+pub fn drain_bar_msg() -> u32 {
+    static M: AtomicU32 = AtomicU32::new(0);
+    reg_msg(&M, "WinRustDrainBarV1")
+}
+
+/// Older bars have no drain message but commit through the same profile mutex.
+/// Hold it across WM_CLOSE and process exit to avoid interrupting a write.
+pub fn with_profile_idle<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    let _guard = crate::shortcuts::lock_save()?;
+    Ok(f())
+}
+
 /// Broadcasts a request for `topbar` to open WinRust Studio scrolled to `anchor`.
 pub fn request_open_studio(anchor: StudioAnchor) {
     let m = open_studio_msg();

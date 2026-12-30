@@ -4,6 +4,10 @@ use super::*;
 use super::surface::{bg_layer, layer_matches, paint_damage};
 use buttons::model::{self, Target};
 
+// The clock shares the same per-window backing bitmap and region validation
+// as app buttons, but is outside the model's button index range.
+const CLOCK_SLOT: usize = usize::MAX;
+
 thread_local! {
     static FRAMES: RefCell<HashMap<HWND, AppFrame>> = RefCell::new(HashMap::new());
 }
@@ -144,6 +148,47 @@ unsafe fn invalidate(hwnd: HWND, index: usize) {
     InvalidateRect(hwnd, damage.as_ref().map_or(null(), |r| r), 0);
 }
 
+fn same_extent(r: RECT, vertical: bool, extent: i32) -> bool {
+    let previous = if vertical { r.bottom - r.top } else { r.right - r.left };
+    extent > 0 && previous == extent
+}
+
+pub(crate) unsafe fn invalidate_clocks(hwnd: HWND) {
+    let mark = |bar| {
+        let extent = if vert() { super::vert_clock_h() } else { clock_width_for() };
+        let same = FRAMES.with_borrow(|frames| frames.get(&bar)
+            .and_then(|f| f.slots.get(&CLOCK_SLOT))
+            .is_some_and(|s| same_extent(s.button, vert(), extent)));
+        if same { invalidate(bar, CLOCK_SLOT); }
+        else { InvalidateRect(bar, null(), 0); }
+    };
+    if opt(Opt::NoClock) == 0 { mark(hwnd); }
+    if opt(Opt::SecondNoClock) == 0 {
+        for (bar, _) in second::bars() { second::at_monitor(bar, || mark(bar)); }
+    }
+}
+
+pub(crate) unsafe fn clock(hwnd: HWND, dc: HDC, r: RECT, hot: i32, secondary: bool, bold: HFONT, small: HFONT) {
+    FRAMES.with_borrow_mut(|frames| {
+        if let Some(frame) = frames.get_mut(&hwnd) {
+            frame.slots.insert(CLOCK_SLOT, Slot { index: CLOCK_SLOT, button: r, damage: r, labeled: false });
+        }
+    });
+    draw_clock(dc, r, hot, secondary, bold, small);
+}
+
+unsafe fn draw_clock(dc: HDC, r: RECT, hot: i32, secondary: bool, bold: HFONT, small: HFONT) {
+    let hover = if secondary { tray::hover::color() } else { pal().hover };
+    glow(dc, CLOCK, hot == CLOCK || (!secondary && fly::is_open(fly::Kind::Cal)), r, pal().bg, hover, sc(8));
+    if vert() { return super::paint_vert_clock(dc, r, bold, small); }
+    let (tm, dt) = clock_texts();
+    let mid = (r.top + r.bottom) / 2;
+    SelectObject(dc, bold);
+    text(dc, &tm, RECT { bottom: if dt.is_empty() { r.bottom } else { mid + sc(1) }, ..r }, pal().text, DT_CENTER);
+    SelectObject(dc, small);
+    text(dc, &dt, RECT { top: mid - sc(1), ..r }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+}
+
 fn shown_on(target: Target, mon: isize, own: bool) -> bool {
     !own || target.mon == mon
 }
@@ -224,6 +269,11 @@ unsafe fn paint_slot(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: RECT, al
 
     paint_damage(hwnd, wdc, dc, bits, cr, d, alpha, || {
         SetBkMode(dc, TRANSPARENT as i32);
+        if i == CLOCK_SLOT {
+            let [_, small, _, bold] = bar_fonts();
+            draw_clock(dc, r, hot, secondary, bold, small);
+            return true;
+        }
         SelectObject(dc, font);
         BTNS.with_borrow(|buttons| {
             let Some(b) = buttons.get(i) else { return false };
@@ -241,6 +291,20 @@ unsafe fn paint_slot(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: RECT, al
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_reuses_only_its_settled_cell_until_the_text_changes_size() {
+        let button = RECT { left: 100, top: 8, right: 200, bottom: 52 };
+        assert!(same_extent(button, false, 100));
+        assert!(same_extent(button, true, 44));
+        for extent in [0, 99, 101] { assert!(!same_extent(button, false, extent)); }
+        let mut f = AppFrame { ready: true, ..Default::default() };
+        assert!(f.queue(CLOCK_SLOT, 0).is_none());
+        f.slots.insert(CLOCK_SLOT, Slot { index: CLOCK_SLOT, button, damage: button, labeled: false });
+        assert!(f.queue(CLOCK_SLOT, 0).is_some());
+        assert!(f.matches(0, 0, button));
+        assert!(!f.matches(0, 1, button));
+    }
 
     #[test]
     fn focus_pair_can_repaint_locally_unless_the_gap_is_dirty_too() {

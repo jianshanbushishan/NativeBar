@@ -7,8 +7,8 @@
 use super::*;
 use super::start_bento_widgets::{
     paint_media_card, paint_note_card, paint_poetry_card, paint_pomo_card, paint_todo_card,
-    paint_weather_card,
 };
+use super::start_weather::paint_weather_card;
 use super::start_tiles::{draw_drag_ghost, draw_pin_tile, draw_stack_on_outline, tile_inset};
 use crate::fly::start_bento::{BentoLayout, bento_compute, to_phys};
 
@@ -31,12 +31,13 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     f_serif: HFONT,
     f_seal: HFONT,
 ) {
+    if app_search::showing() { return app_search::paint(dc, w, h, f_semi, f_tiny); }
     let b = bento_compute();
     let gt = glass_tokens();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
-        glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+        row_glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     };
 
     // Clip body area above the footer so tight monitors never draw over footer controls
@@ -52,27 +53,47 @@ pub(in crate::fly::draw) unsafe fn paint_start(
         draw_top_catchlight(dc, sc(b.cabin_x) + sc(8), sc(w) - sc(20), 1, gt.shell_spec_argb);
     }
 
+    // Skip work before creating GDI+ paths, shaping text or borrowing data. Include the card shadow.
+    let visible = |card: Option<RECT>| card.is_some_and(|rc| {
+        RectVisible(dc, &r(rc.left - 20, rc.top - 20, rc.right + 20, rc.bottom + 20)) != 0
+    });
+
     // Left stage: Editorial Weather + Museum Poetry + Precision Pomodoro
-    paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny);
-    paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_big, f_tiny, f_seal, f_glyph_sm);
-    paint_pomo_card(dc, &b, &gt, &g, f_txt, f_semi, f_tiny);
+    if visible(b.weather) { paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny); }
+    if visible(b.poetry) { paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_big, f_tiny, f_seal, f_glyph_sm); }
+    if visible(b.pomo) { paint_pomo_card(dc, &b, &gt, &g, f_txt, f_semi, f_tiny); }
 
     // Right cabin: Open Pinned Apps grid (no heavy enclosing card border!)
     let apps = apps_arc();
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
-    let pin_items = lock_pins().items.clone();
-    warm_pin_names(&pin_items);
-    paint_pins_section(dc, &b, &gt, &pin_items, &apps, active_drag, &g, over, f_txt, f_small, f_semi, f_title, f_tiny);
+    let show_pins = visible(Some(b.pins_card));
+    let mut pin_items = Vec::new();
+    if show_pins || active_drag.is_some() {
+        let (offset, n) = if active_drag.is_some() { (0, usize::MAX) }
+            else { (b.pin_tiles.first().map_or(0, |t| t.0), b.pin_tiles.len()) };
+        pin_items.extend(lock_pins().items.iter().skip(offset).take(n).cloned());
+        paint_pins_section(dc, &b, &gt, &pin_items, offset, &apps, active_drag, &g, over, f_txt, f_small, f_semi, f_title, f_tiny);
+    }
 
     // Right cabin: Today's To-Do + Optional Media + Optional Scratchpad
-    paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph);
-    paint_media_card(dc, &b, &gt, &g, f_small, f_semi, f_glyph);
-    paint_note_card(dc, &b, &gt, &g, f_small, f_semi, f_tiny);
+    if visible(b.todo_card) { paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph); }
+    if visible(b.media_card) { paint_media_card(dc, &b, &gt, &g, f_small, f_semi, f_glyph); }
+    if visible(b.note_card) { paint_note_card(dc, &b, &gt, &g, f_small, f_semi, f_tiny); }
+
+    if b.scroll_max > 0 {
+        let fy = b.footer_y;
+        let track = (fy - 16).max(1);
+        let thumb = (track * fy / (fy + b.scroll_max)).max(16);
+        let y = 8 + (track - thumb) * b.scroll_offset / b.scroll_max;
+        fill(dc, r(w - 6, y, w - 3, y + thumb), gt.rail, sc(3));
+    }
 
     RestoreDC(dc, body_clip);
 
     // Footer: Circular Portrait + Name | Swatch Pill · Moon/Sun · Gear ... Power Icons
-    draw_bento_footer(dc, &b, &gt, w, h, f_glyph, f_small, f_semi, f_tiny, over);
+    if RectVisible(dc, &r(0, b.footer_y - 2, w, h)) != 0 {
+        draw_bento_footer(dc, &b, &gt, w, h, f_glyph, f_small, f_semi, f_tiny, over);
+    }
 
     // Hover tooltips & popovers (suppressed while a modal popover or folder is open)
     let has_modal = b.theme_pop.is_some() || b.city_pop.is_some() || b.rem_pop.is_some() || OPEN_PIN_GROUP.get().is_some();
@@ -113,6 +134,7 @@ unsafe fn paint_pins_section(
     b: &BentoLayout,
     gt: &GlassTokens,
     pin_items: &[crate::start_pins::StartItem],
+    offset: usize,
     apps: &[AppEntry],
     active_drag: Option<PinDrag>,
     g: &dyn Fn(Act, RECT, u32, u32, i32),
@@ -126,18 +148,14 @@ unsafe fn paint_pins_section(
     let c = b.pins_card;
     let base_bg = if b.cabin_x > 0 { gt.cabin_bg } else { gt.shell_top };
 
-    // Clean open header directly on the Right Cabin: "已固定" + understated neutral pill + pagination
+    let all = start_bento::all_apps_rect(b);
+    g(Act::StartAll, all, base_bg, gt.hover_shell, sc(12));
     SelectObject(dc, f_title);
-    let title = t!("Закреплённые", "Pinned", zh: "已固定", tw: "已釘選", ja: "ピン留め済み");
-    let (tw_px, _) = winrust_common::dwrite::measure_text(dc, title, 0, DT_SINGLELINE | DT_NOPREFIX);
-    let tw_log = ((tw_px as f32) / SCALE.get().max(0.5)).ceil() as i32;
-    text(dc, title, r(c.left + 2, c.top + 2, c.left + 8 + tw_log, c.top + 24), gt.ink, DT_LEFT);
-
-    let cnt_l = (c.left + 2 + tw_log + 8).min(c.right - 120);
-    let cnt_rc = r(cnt_l, c.top + 4, cnt_l + 28, c.top + 22);
-    draw_bordered_pill(dc, cnt_rc, gt.pill_bg, gt.card_border, cnt_rc.bottom - cnt_rc.top);
-    SelectObject(dc, f_tiny);
-    text(dc, &b.pin_total.to_string(), cnt_rc, gt.sec, DT_CENTER);
+    text(dc, t!("Все приложения ›", "All apps ›", zh: "所有应用 ›"), all, gt.ink, DT_CENTER);
+    if c.right - c.left >= 352 || b.pin_pages <= 1 {
+        SelectObject(dc, f_tiny);
+        text(dc, &b.pin_total.to_string(), r(c.left + 148, c.top, c.left + 182, c.top + 28), gt.sec, DT_CENTER);
+    }
 
     if b.pin_pages > 1 {
         for &(dot, p_idx) in &b.pin_dots {
@@ -189,10 +207,11 @@ unsafe fn paint_pins_section(
         if active_drag.is_some_and(|d| d.src == PinDragSrc::Top(abs_idx)) {
             continue;
         }
-        let Some(item) = pin_items.get(abs_idx) else { continue };
+        let Some(item) = pin_items.get(abs_idx - offset) else { continue };
         let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
         let prc = to_phys(lrc);
         let rc = RECT { left: prc.left + gx, top: prc.top + gy, right: prc.right + gx, bottom: prc.bottom + gy };
+        if RectVisible(dc, &rc) == 0 { continue; }
         let box_rc = tile_inset(rc);
         let is_hot = !drag_on && over == Some(Act::PinItem(abs_idx));
         row_glow(dc, 2_000_000 + abs_idx as i32, is_hot, box_rc, base_bg, gt.hover_shell, sc(20));
@@ -277,13 +296,14 @@ unsafe fn draw_bento_footer(
     fill(dc, RECT { left: 0, top: sc(fy), right: sc(w), bottom: sc(fy) + 1 }, gt.divider, 0);
 
     // Circular User Portrait + Username
-    crate::user_avatar::draw_avatar(dc, to_phys(b.avatar_rc));
-    SelectObject(dc, f_semi);
-    text(dc, crate::user_avatar::display_name(), to_phys(b.user_rc), gt.ink, DT_LEFT);
-
+    if b.divider_x != 0 {
+        crate::user_avatar::draw_avatar(dc, to_phys(b.avatar_rc));
+        SelectObject(dc, f_semi);
+        text(dc, crate::user_avatar::display_name(), to_phys(b.user_rc), gt.ink, DT_LEFT);
+    }
     // Vertical hairline divider & 3 sleek relocated controls (exact V2 footer!)
     if !asks_power() {
-        fill(dc, r(b.divider_x, fy + 18, b.divider_x + 1, fy + 34), gt.divider, 0);
+        if b.divider_x != 0 { fill(dc, r(b.divider_x, fy + 18, b.divider_x + 1, fy + 34), gt.divider, 0); }
 
         // 1) 配色: compact glass pill with 3 overlapping dots [ink, rail, accent] + theme name
         let t_rc = to_phys(b.theme_btn);
@@ -291,25 +311,25 @@ unsafe fn draw_bento_footer(
         let t_bg = if t_open { gt.pill_accent_bg } else { gt.card_bg };
         let t_border = if t_open { gt.pill_accent_border } else { gt.card_border };
         draw_bordered_pill(dc, t_rc, t_bg, t_border, sc(18));
-        glow(dc, 1_500_001, over == Some(Act::StartThemeToggle), inset(t_rc, 1), t_bg, gt.hover_card, sc(16));
+        row_glow(dc, 1_500_001, over == Some(Act::StartThemeToggle), inset(t_rc, 1), t_bg, gt.hover_card, sc(16));
         let active_preset = winrust_common::style::active_preset();
         let active_dots = active_preset
             .map_or([gt.ink, gt.rail, gt.accent], |pr| [pr.ink, pr.rail, pr.accent]);
         let theme_lbl = active_preset.map_or_else(|| t!("Цвета", "Themes", zh: "配色", tw: "配色"), |pr| pr.title());
         draw_three_dots(dc, t_rc.left + sc(9), (t_rc.top + t_rc.bottom) / 2, active_dots, t_bg, false, gt.on_accent);
         SelectObject(dc, f_tiny);
-        text(
+        if b.divider_x != 0 { text(
             dc,
             theme_lbl,
             RECT { left: t_rc.left + sc(38), right: t_rc.right - sc(7), ..t_rc },
             if t_open { gt.accent } else { gt.sec },
             DT_CENTER,
-        );
+        ); }
 
         // 2) 深浅主题: borderless minimal Moon (in Light) / Sun (in Dark) icon button
         let ld_rc = to_phys(b.light_dark_btn);
         let ld_hot = over == Some(Act::StartLightDark);
-        glow(dc, 1_500_002, ld_hot, ld_rc, foot_bg, gt.hover_shell, sc(16));
+        row_glow(dc, 1_500_002, ld_hot, ld_rc, foot_bg, gt.hover_shell, sc(16));
         SelectObject(dc, f_glyph);
         // Show Moon in light mode (click -> dark) and Sun in dark mode (click -> light), matching V2
         let glyph = if gt.dark { "\u{E706}" } else { "\u{E708}" };
@@ -318,7 +338,7 @@ unsafe fn draw_bento_footer(
         // 3) 设置: borderless minimal Gear icon button
         let st_rc = to_phys(b.settings_btn);
         let st_hot = over == Some(Act::StartOpenSettings);
-        glow(dc, 1_500_003, st_hot, st_rc, foot_bg, gt.hover_shell, sc(16));
+        row_glow(dc, 1_500_003, st_hot, st_rc, foot_bg, gt.hover_shell, sc(16));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E713}", st_rc, if st_hot { gt.ink } else { gt.sec }, DT_CENTER);
     }

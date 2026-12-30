@@ -9,6 +9,7 @@ mod menu;
 mod quick;
 mod start;
 mod start_bento_widgets;
+pub(super) mod start_weather;
 mod start_group;
 mod start_popovers;
 mod start_tiles;

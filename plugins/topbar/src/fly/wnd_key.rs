@@ -70,6 +70,7 @@ fn an_emoji_is_typed_in_two_halves() {
 }
 
 pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind) -> LRESULT {
+    if k == Kind::Start && app_search::keyboard(hw, msg, wp, lp) { return 0; }
     match msg {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
             if k == Kind::Cal && cal_cd_input::handle_escape() {
@@ -110,6 +111,12 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             }
         }
         WM_KEYDOWN if k == Kind::Menu && menu_keys::menu_key(wp as u16) => _ = InvalidateRect(hw, null(), 0),
+        WM_KEYDOWN if k == Kind::Start && app_search::available() && matches!(wp as u16, VK_PRIOR | VK_NEXT) => {
+            let page = start_bento::bento_compute().footer_y - 24;
+            start_bento::scroll_body(if wp as u16 == VK_NEXT { page } else { -page });
+            OVER.set(None);
+            InvalidateRect(hw, null(), 0);
+        }
         WM_KEYDOWN if panel_keys::has(k) && panel_keys::key(k, wp as u16) => _ = InvalidateRect(hw, null(), 0),
         WM_CHAR => {
             let Some(c) = typed_char(wp as u16) else { return 0 };
@@ -135,6 +142,10 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 });
             } else if k == Kind::Menu && c == 13 {
                 menu_keys::menu_enter();
+                return 0;
+            } else if k == Kind::Start && app_search::available() && (app_search::showing() || c > 32) {
+                app_search::input(c);
+                InvalidateRect(hw, null(), 0);
                 return 0;
             } else if panel_keys::has(k) {
                 if matches!(c, 13 | 32) && lp & (1 << 30) == 0 { // once, however long it is held

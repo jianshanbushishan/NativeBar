@@ -66,23 +66,9 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
             match (wins.first(), left) {
                 (None, true) => {
                     clear_toggle();
-                    let launch = PINS.with_borrow_mut(|pins| pin.and_then(|i| pins.get_mut(i)).map(|p| {
-                        p.target = fix_msix_pin(&p.lnk, &p.target).unwrap_or(std::mem::take(&mut p.target));
-                        (p.lnk.clone(), p.target.clone())
-                    }));
-                    if let Some((lnk, target)) = launch {
-                        let hidden = hidden_window_of(&target);
-                        let tray = app_has_tray_icon(&target, 0);
-                        if hidden_pin_action(hidden.is_some(), tray, hidden.is_some_and(|(_, tray_main)| tray_main)) == PinAction::ShowHidden {
-                            if let Some((w, _)) = hidden {
-                                let cmd = if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW };
-                                ShowWindowAsync(w, cmd);
-                                bring(w);
-                            }
-                        } else {
-                            open(&lnk);
-                        }
-                    }
+                    PINS.with_borrow(|pins| {
+                        if let Some(pin) = pin.and_then(|i| pins.get(i)) { activate::launch_pin(pin); }
+                    });
                 }
                 (Some(&w), false) => close_window(w),
                 (Some(_), true) if wins.len() > 1 => {

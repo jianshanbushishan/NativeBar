@@ -87,7 +87,6 @@ thread_local! {
 }
 
 
-pub(crate) const CHARGE_STEP_MS: u64 = 600; // charging pulse (4 steps per 2.4 s cycle)
 
 thread_local! {
     pub(crate) static WIN_DIRTY: Cell<bool> = const { Cell::new(false) }; // a window refresh is already scheduled (timer 8)

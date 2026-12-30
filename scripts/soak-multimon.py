@@ -147,7 +147,10 @@ fn soak_secondary() {
         while cycle < 8 || start.elapsed() < duration {
             // Pair each edge with both the late and cancelled completion paths.
             let edge = [Edge::Bottom, Edge::Left, Edge::Top, Edge::Right, Edge::Left][cycle % 5];
-            i18n::style::try_set_side(edge).unwrap();
+            // Use the probe's isolated style directory, never the installed user's settings.
+            let path = root.join("shared").join("side.txt");
+            i18n::style::write_atomic_bytes(&path, edge.name().as_bytes()).unwrap();
+            i18n::style::reload();
             assert_eq!(i18n::style::side(), edge);
             let mut held = None;
             let bar_compact_at_100 = bar_compact_icon();

@@ -57,17 +57,14 @@ pub(crate) fn battery_color(pct: i32, ac: bool, saver: bool, normal: u32) -> u32
     if ac { GOOD } else if pct <= 15 { BAD } else if saver { WARN } else { normal }
 }
 
-/// Whether the battery's bars move now: only while it charges.
-pub(crate) fn battery_moves(pct: i32, ac: bool) -> bool {
-    charge_moves(pct, ac, CHARGING.load(Relaxed), false)
-}
-pub(super) fn charge_moves(pct: i32, ac: bool, charging: bool, still: bool) -> bool {
-    ac && charging && !still && (0..100).contains(&pct)
+/// Static bolt and fill. Only battery state changes require new pixels.
+pub(super) fn battery_fill(w: i32, pct: i32) -> i32 {
+    (w * pct.clamp(0, 100) + 50) / 100
 }
 
 pub(crate) unsafe fn battery_level(dc: HDC, b: RECT, pct: i32, ac: bool, col: u32) {
     let (left, top, bottom, w) = (b.left + sc(2), b.top + sc(2), b.bottom - sc(2), b.right - b.left - sc(4));
-    let width = (w * pct.clamp(0, 100) + 50) / 100;
+    let width = battery_fill(w, pct);
     if width > 0 {
         fill(dc, RECT { left, top, right: left + width, bottom }, col, sc(1));
     }

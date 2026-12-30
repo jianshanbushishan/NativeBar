@@ -33,6 +33,7 @@ pub(super) const SLIDER_CAL: u32 = 1031;
 pub(crate) mod clock_format;
 mod actions;
 mod dialogs;
+mod draft;
 mod frame;
 mod modified;
 mod pillar_appearance;
@@ -52,7 +53,7 @@ pub(crate) use dialogs::ask_color;
 pub(crate) use save::{READY as SAVE_READY, TIMER as SAVE_TIMER, apply as apply_settings};
 pub(crate) use wnd::{
     bar_settings, can_reclaim, defer_trial_stop, finish_save, has_window, invalidate, is_hwnd,
-    is_open, open_studio_at, refresh_live, tray_changed,
+    is_open, open_studio_at, refresh_live, saving, tray_changed,
 };
 
 pub(crate) fn style_name(s: Style) -> &'static str {
@@ -168,6 +169,7 @@ pub(super) enum StudioAction {
     SubmitLocationInput,
     UndoLast,
     SetGlassPreset(u8, u8, u8),
+    SetOpacity(u32, u8),
     StepOpacity(i16),
     StepFlyoutOpacity(Opt, i16),
     SetAutoDarkMode(AutoDarkMode),
@@ -223,6 +225,8 @@ pub(super) enum StudioAction {
     PauseAndRestore,
     ResetAll,
     DismissStatus,
+    RetrySave,
+    DiscardSave,
 }
 
 /// Complete encapsulated mutable state for the WinRust Studio window (ADR-0002).
@@ -248,6 +252,8 @@ pub(super) struct StudioState {
     frame: Option<frame::WindowFrame>,
     layout: Option<frame::StudioLayout>,
     tray_pending: bool,
+    tray_bases: HashMap<String, u32>,
+    next_tray_base: u32,
     pub(super) undo_stack: Vec<ConfigPatch>,
     pub(super) anchor_highlight: Option<StudioAnchor>,
     pub(super) search_query: String,
@@ -263,6 +269,7 @@ pub(super) struct StudioState {
     pub(super) status_msg: Option<(String, bool)>,
     pub(super) dragging_slider: Option<(u32, RectI)>,
     pub(super) drag_slider: Option<(u32, u8)>,
+    flyout_preview: Option<(Opt, u32)>,
     pub(super) dragging_scroll: Option<(i32, i32)>,
     pub(super) actions: HashMap<u32, StudioAction>,
     pub(super) locked: bool,
@@ -304,6 +311,8 @@ impl StudioState {
             frame: None,
             layout: None,
             tray_pending: false,
+            tray_bases: HashMap::new(),
+            next_tray_base: 0x10000,
             undo_stack: Vec::new(),
             anchor_highlight: None,
             search_query: String::new(),
@@ -319,6 +328,7 @@ impl StudioState {
             status_msg: None,
             dragging_slider: None,
             drag_slider: None,
+            flyout_preview: None,
             dragging_scroll: None,
             actions: HashMap::new(),
             locked: false,
@@ -526,11 +536,18 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
     if let (Some((msg, ok)), Some(banner_r)) = (state.status_msg.clone(), layout.banner) {
         let col = if ok { ctx.tok.good } else { ctx.tok.bad };
         ctx.cv.round_box(banner_r, m.radius_ctrl, Some(winrust_common::style::mix(ctx.tok.bg_card, col, 0.16)), Some((col, 1.0)));
-        let can_undo = !state.undo_stack.is_empty();
-        let right_w = if can_undo { m.px(116) } else { m.px(52) };
+        let can_undo = !state.undo_stack.is_empty() && state.pending_save.is_none();
+        let retry = state.failed_save();
+        let right_w = if retry { m.px(155) } else if can_undo { m.px(116) } else { m.px(52) };
         let (txt_r, btn_area) = banner_r.inset(m.px(10), 0).split_right(right_w, m.px(8));
         ctx.cv.text(&msg, txt_r, m.font_caption, 600, ctx.tok.ink_primary, TextAlign::Left, false);
-        if can_undo {
+        if retry {
+            let (retry_r, discard_r) = btn_area.inset(0, m.px(4)).split_left(m.px(72), m.px(6));
+            state.bind(34, StudioAction::RetrySave);
+            state.bind(35, StudioAction::DiscardSave);
+            draw_button(ctx, 34, retry_r, t!("Повтор", "Retry", zh: "重试"), ButtonKind::Primary, true);
+            draw_button(ctx, 35, discard_r, t!("Отбросить", "Discard", zh: "放弃草稿"), ButtonKind::Danger, true);
+        } else if can_undo {
             let (undo_r, ok_r) = btn_area.inset(0, m.px(4)).split_left(m.px(58), m.px(6));
             state.bind(32, StudioAction::UndoLast);
             draw_button(ctx, 32, undo_r, t!("Отмена", "Undo", zh: "撤销"), ButtonKind::Secondary, true);

@@ -79,22 +79,98 @@ fn write_at(path: &Path, counts: &HashMap<String, u32>) -> bool {
     crate::style::write_atomic_bytes(path, format(counts).as_bytes()).is_ok()
 }
 
-/// Counts one launch of the app called `name`: on top of the file as it is now (the other program may have counted
-/// since), written to a per-process side file and moved over the old one, so a reader never sees half a file.
-pub fn bump(name: &str) {
-    let mut g = CACHE.lock().unwrap();
-    bump_at(g.get_or_insert_with(Cache::default), &file(), name);
+/// A writer batches launch deltas and retires when idle. The UI never waits for
+/// a profile read, the cross-process lease or a slow atomic replacement.
+#[derive(Default)]
+struct Pending {
+    deltas: HashMap<String, u32>,
+    running: bool,
 }
 
+impl Pending {
+    fn start(&mut self) {
+        if self.running || self.deltas.is_empty() { return; }
+        self.running = std::thread::Builder::new().spawn(drain).is_ok();
+    }
+}
+
+static PENDING: std::sync::LazyLock<Mutex<Pending>> = std::sync::LazyLock::new(|| Mutex::new(Pending::default()));
+
+pub fn bump(name: &str) {
+    let mut queue = PENDING.lock().unwrap();
+    let delta = queue.deltas.entry(name.to_lowercase()).or_default();
+    *delta = delta.saturating_add(1);
+    queue.start();
+}
+
+/// Called from the normal shutdown handshake after launch workers have finished.
+pub fn flush_ready() -> bool {
+    let mut queue = PENDING.lock().unwrap();
+    queue.start();
+    !queue.running && queue.deltas.is_empty()
+}
+
+fn merge(counts: &mut HashMap<String, u32>, deltas: &HashMap<String, u32>) {
+    for (name, n) in deltas {
+        let entry = counts.entry(name.clone()).or_default();
+        *entry = entry.saturating_add(*n);
+    }
+}
+
+fn drain() {
+    loop {
+        let batch = {
+            let mut queue = PENDING.lock().unwrap();
+            if queue.deltas.is_empty() {
+                queue.running = false;
+                return;
+            }
+            std::mem::take(&mut queue.deltas)
+        };
+        let mut next = Cache::default();
+        let ok = crate::launch::as_user(|| add_at(&mut next, &file(), &batch)).unwrap_or(false);
+        if ok {
+            // Refresh from disk after the next read in case another process
+            // took the lease between publishing and updating this cache.
+            next.checked = None;
+            *CACHE.lock().unwrap() = Some(next);
+        } else {
+            let mut queue = PENDING.lock().unwrap();
+            merge(&mut queue.deltas, &batch);
+            queue.running = false;
+            return; // retry on the next launch or flush, no idle polling
+        }
+    }
+}
+
+fn add_at(c: &mut Cache, path: &Path, deltas: &HashMap<String, u32>) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Serialize cooperating writers on a separate handle: the counts file is
+    // replaced atomically and cannot itself hold a lease across the rename.
+    let lease = path.with_extension("lock");
+    let mut tries = 0;
+    let _lease = loop {
+        match std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&lease) {
+            Ok(f) => break f,
+            Err(e) if e.raw_os_error() == Some(32) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    };
+    if !c.reload(path) { return false; }
+    let mut counts = c.counts.clone();
+    merge(&mut counts, deltas);
+    if !write_at(path, &counts) { return false; }
+    c.counts = counts;
+    c.modified = Cache::modified(path);
+    true
+}
+
+#[cfg(test)]
 fn bump_at(c: &mut Cache, path: &Path, name: &str) {
-    if !c.reload(path) {
-        return; // writing now would replace every count in the file
-    }
-    let entry = c.counts.entry(name.to_lowercase()).or_insert(0);
-    *entry = entry.saturating_add(1);
-    if write_at(path, &c.counts) {
-        c.modified = Cache::modified(path);
-    }
+    add_at(c, path, &HashMap::from([(name.to_lowercase(), 1)]));
 }
 
 #[cfg(test)]
@@ -129,8 +205,25 @@ mod tests {
         bump_at(&mut c, &path, "App");
         let left = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("lock"));
         assert_eq!(left, other);
         assert_eq!(c.counts["app"], 2, "the counts read before stay in use");
+    }
+
+    #[test]
+    fn overlapping_writers_merge_deltas_and_saturate() {
+        let path = std::env::temp_dir().join(format!("winrust-usage-merge-{}.txt", std::process::id()));
+        std::fs::write(&path, "a\t4\nb\t4294967294\n").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(add_at(&mut Cache::default(), &path, &HashMap::from([("a".into(), 2), ("b".into(), 1)]))));
+            }
+        });
+        let counts = parse(&std::fs::read_to_string(&path).unwrap());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        assert_eq!(counts["a"], 12);
+        assert_eq!(counts["b"], u32::MAX);
     }
 
     #[test]

@@ -100,7 +100,7 @@ pub(super) struct StudioViewModel {
     pub tokens: Tokens,
     pub seconds: bool,
     pub clock: clock_format::Format,
-    opts: [u32; crate::OPTS.len()],
+    pub(super) opts: [u32; crate::OPTS.len()],
 }
 
 impl StudioViewModel {

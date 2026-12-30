@@ -91,17 +91,15 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 cal_cd_input::reset_on_open();
             }
             Kind::Start => {
-                pinned_load();
                 start_bento::reset_on_open();
                 cal_todo_input::reset_on_open();
                 crate::todo::load_once();
-                crate::weather::trigger_refresh_if_stale();
+                if crate::start_prefs::current().show_weather { crate::weather::trigger_refresh_if_stale(); }
                 if crate::start_prefs::current().show_media {
                     crate::quick::refresh_media();
                 }
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
-                crate::start_prefs::poll_disk();
                 let empty = lock_apps().is_empty();
                 let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
                 if catalog.is_none() && (empty || stale) {
@@ -132,6 +130,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             let bar_top_y = if at_top() { mt } else { mb - bh - dock_gap() };
             let room = if vert() { sh - sc(16) } else if at_top() { sh - bh - sc(16) } else { bar_top_y - mt - sc(16) };
             BAR_ROOM.set(room.max(1));
+            if k == Kind::Start { start_bento::set_width(sw - sc(16) - if vert() { bh } else { 0 }); }
             let (w, h) = size(k);
             let (w, h) = (sc(w), sc(h));
             let x = if vert() {
@@ -170,9 +169,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                     ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
                 }
                 START_HW.store(hw as isize, Release);
-                if catalog.is_none() {
-                    enqueue_missing_icons();
-                }
+                prefetch_pins();
+                enqueue_missing_icons();
             }
             FIN.set((x, fy));
             FIN_TOP.set(at_top());
@@ -193,13 +191,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         ShowWindow(hw, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if FH.get() != hw || IsWindow(hw) == 0 { return; }
         if k == Kind::Cal { hover_calendar(hw); }
-        if let Some(job) = catalog {
-            job.join().unwrap();
-            if FH.get() != hw || IsWindow(hw) == 0 { return; }
-            drain_ready_icons();
-            enqueue_missing_icons();
-            T0.set(now_ms()); // start the fade with the complete list
-        }
+        // Standalone Start also uses the loader's WM_APP_APPS completion notification.
+        drop(catalog);
         if matches!(k, Kind::Start | Kind::Cal) {
             // The fade changes only opacity and position. Draw the panel before it begins.
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);

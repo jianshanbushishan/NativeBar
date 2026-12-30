@@ -113,6 +113,28 @@ fn cadence(chinese: bool, drag: bool, elapsed: u64) -> u32 {
     poll_ms(chinese && elapsed < TRANSITION_MS, drag)
 }
 
+fn observe_target(source: (isize, isize), now: u64) {
+    // LANG_SOURCE describes the last successful label. Missing a label must
+    // not make a stable editor look like another foreground transition.
+    if OBSERVED.replace(Some(source)) != Some(source) { LAST_TRANSITION.set(now); }
+}
+
+#[test]
+fn unreadable_ime_does_not_renew_the_transition_window() {
+    let source = (170, 0x804);
+    OBSERVED.set(None);
+    for now in (0..=2_000).step_by(80) {
+        observe_target(source, now);
+        update_language_label(&(source.0, source.1, None));
+        let ms = cadence(true, false, now - LAST_TRANSITION.get());
+        assert_eq!(ms, if now < TRANSITION_MS { LANG_FAST_MS } else { LANG_IDLE_MS });
+    }
+    observe_target((171, source.1), 2_100);
+    assert_eq!(LAST_TRANSITION.get(), 2_100);
+    observe_target((171, 0x404), 2_200);
+    assert_eq!(LAST_TRANSITION.get(), 2_200);
+}
+
 #[test]
 fn stable_chinese_layout_rests_but_dragging_keeps_fast_feedback() {
     assert_eq!(cadence(true, false, 0), LANG_FAST_MS);
@@ -196,7 +218,7 @@ unsafe fn request_label() -> bool {
     let layout = GetKeyboardLayout(input_thread(target));
     // Non-IME layouts cannot change their indicator without target or HKL changing; skip idle worker wakeups.
     let chinese = is_chinese(layout);
-    if chinese && LANG_SOURCE.get() != Some((target as isize, layout as isize)) { LAST_TRANSITION.set(now_ms()); }
+    observe_target((target as isize, layout as isize), now_ms());
     if !chinese && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
         return false;
     }
@@ -234,8 +256,9 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
 thread_local! {
     pub(crate) static LANG_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static LANG_SOURCE: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
+    static OBSERVED: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
     static LAST_TRANSITION: Cell<u64> = const { Cell::new(0) };
     static LANG_POLL: Cell<u32> = const { Cell::new(LANG_IDLE_MS) }; // the period LANG_TIMER runs at
     static LANG_MISSES: Cell<u32> = const { Cell::new(0) }; // consecutive label-less queries for LANG_SOURCE
-    pub(crate) static SIG: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // (hash of the last painted state, ticks since the last repaint)
+    pub(crate) static SIG: Cell<(u64, u64)> = const { Cell::new((0, 0)) }; // independent bar and clock signatures
 }

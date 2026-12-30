@@ -128,12 +128,15 @@ pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
             arm_changes(hwnd);
         }
     }
-    let (last, _) = SIG.get();
+    let (last, old_clock) = SIG.get();
     let s = view_sig();
+    let clock = if bar_timer::clock_visible() { key_of(clock_texts_on(vert())) } else { 0 };
+    SIG.set((s, clock));
     if should_repaint(s, last) {
-        SIG.set((s, 0));
         InvalidateRect(hwnd, null(), 0);
         second::invalidate();
+    } else if clock != old_clock {
+        paint::apps_damage::invalidate_clocks(hwnd);
     }
 }
 
@@ -283,7 +286,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     buttons::model::revision().hash(&mut h);
     let p = pal();
-    (uncombine(), BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), bar_timer::clock_visible().then(|| clock_texts())).hash(&mut h);
+    (uncombine(), BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed)).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| p.revision.hash(&mut h)));
     // Icon pixels are invalidated directly by the tray host, independently of layout.

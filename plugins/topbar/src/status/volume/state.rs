@@ -44,9 +44,29 @@ pub(super) fn should_drop_enumerator_hresult(hr: i32) -> bool {
     hr != HRESULT_NOT_FOUND
 }
 
+/// The generation identifies one activation of a particular endpoint ID.
+/// Even a replacement device with the same friendly name gets a new generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Write {
+    pub generation: u64,
+    pub level: Option<i32>,
+    pub mute: bool,
+}
+
+impl Write {
+    pub fn targets(&self, generation: u64) -> bool {
+        self.generation != 0 && self.generation == generation
+    }
+}
+
 /// Shared state between the UI thread, the background audio worker, and Core Audio's callback threads.
 pub(super) struct VolumeSync {
     active_gen: u64,
+    shown_gen: u64,
+    turn: u32,
+    queued: Option<Write>,
+    writing: bool,
+    drag: Option<u64>,
     device_name: String,
     last_published: Option<VolumeSnapshot>,
     pending: Option<PendingVolume>,
@@ -54,11 +74,13 @@ pub(super) struct VolumeSync {
 
 impl VolumeSync {
     pub(super) const fn new() -> Self {
-        Self { active_gen: 0, device_name: String::new(), last_published: None, pending: None }
+        Self {
+            active_gen: 0, shown_gen: 0, turn: 0, queued: None, writing: false, drag: None,
+            device_name: String::new(), last_published: None, pending: None,
+        }
     }
 
-    /// Seeds the deduplication baseline from the UI thread's initial synchronous read so startup never emits a
-    /// redundant `VOLUME_READ` or spurious OSD.
+    /// Seed deduplication from the last value displayed by the UI.
     pub(super) fn seed(&mut self, vol: (i32, bool), name: String) {
         self.device_name = name.clone();
         self.last_published = Some(VolumeSnapshot { vol, name });
@@ -69,6 +91,7 @@ impl VolumeSync {
     pub(super) fn begin_generation(&mut self, name: String) -> u64 {
         self.active_gen = self.active_gen.wrapping_add(1).max(1);
         self.device_name = name;
+        if self.pending.take().is_some() { self.last_published = None; }
         self.active_gen
     }
 
@@ -76,6 +99,9 @@ impl VolumeSync {
     pub(super) fn clear_generation(&mut self) {
         self.active_gen = self.active_gen.wrapping_add(1).max(1);
         self.device_name.clear();
+        self.last_published = None;
+        self.queued = None;
+        self.pending = None;
     }
 
     /// Updates the friendly name of the currently bound device without changing callback generation.
@@ -83,8 +109,36 @@ impl VolumeSync {
         self.device_name = name;
     }
 
-    /// Records a volume/name written or read directly on the UI thread so subsequent external callbacks that return
-    /// to a previous value are still detected, and drops any older pending worker update.
+    pub fn turn(&self) -> u32 { self.turn }
+
+    pub fn begin_drag(&mut self) { self.drag = Some(self.shown_gen); }
+    pub fn end_drag(&mut self) { self.drag = None; }
+
+    /// Only one unclaimed write. Mute following a slider move retains its level.
+    pub fn request(&mut self, vol: (i32, bool), set_level: bool) -> bool {
+        let generation = self.drag.unwrap_or(self.shown_gen);
+        if generation == 0 || generation != self.active_gen || vol.0 < 0 { return false; }
+        let level = if set_level { Some(vol.0) } else { self.queued.and_then(|q| q.level) };
+        self.queued = Some(Write { generation, level, mute: vol.1 });
+        self.turn = self.turn.wrapping_add(1);
+        self.note_local(vol, None);
+        true
+    }
+
+    /// Worker takes ownership before any COM call. UI requests remain lock-free
+    /// with respect to device I/O and can replace the next value at any time.
+    pub fn begin_read(&mut self) -> (u32, Option<Write>) {
+        let write = self.queued.take();
+        self.writing = write.is_some();
+        (self.turn, write)
+    }
+
+    pub fn finish_read(&mut self, turn: u32, snap: VolumeSnapshot) -> bool {
+        self.writing = false;
+        self.on_worker_read(turn, self.turn, snap)
+    }
+
+    /// Keep deduplication in sync with the optimistic UI preview.
     pub(super) fn note_local(&mut self, vol: (i32, bool), name: Option<String>) {
         let name = name.unwrap_or_else(|| {
             self.last_published.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| self.device_name.clone())
@@ -96,7 +150,7 @@ impl VolumeSync {
     /// Handles an `IAudioEndpointVolumeCallback::OnNotify` event.
     /// Returns `true` when the caller should post `VOLUME_READ` to the bar window.
     pub(super) fn on_notify(&mut self, generation: u64, scalar: f32, muted: bool, is_self: bool, current_turn: u32) -> bool {
-        if generation == 0 || generation != self.active_gen || is_self {
+        if self.writing || self.queued.is_some() || generation == 0 || generation != self.active_gen || is_self {
             return false;
         }
         let Some(vol) = scalar_to_percent(scalar) else {
@@ -106,7 +160,7 @@ impl VolumeSync {
         self.publish(current_turn, current_turn, snap)
     }
 
-    /// Handles a reading taken on the audio worker thread (either a periodic `Poll(req_turn)` or a `Rebind`).
+    /// Handles a background poll, endpoint switch or write confirmation.
     /// Returns `true` when the caller should post `VOLUME_READ` to the bar window.
     pub(super) fn on_worker_read(&mut self, req_turn: u32, current_turn: u32, snap: VolumeSnapshot) -> bool {
         self.publish(req_turn, current_turn, snap)
@@ -117,6 +171,7 @@ impl VolumeSync {
             return false; // UI thread changed volume after this read was asked for
         }
         if self.last_published.as_ref() == Some(&snap) {
+            if self.pending.is_none() { self.shown_gen = self.active_gen; }
             return self.pending.is_some(); // re-post only if an earlier update has not yet been delivered
         }
         self.last_published = Some(snap.clone());
@@ -131,6 +186,7 @@ impl VolumeSync {
         if p.turn != current_turn {
             return None;
         }
+        self.shown_gen = self.active_gen;
         if p.snap.vol == current_vol && p.snap.name == current_name {
             return None;
         }
@@ -141,6 +197,52 @@ impl VolumeSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bound() -> (VolumeSync, u64) {
+        let mut s = VolumeSync::new();
+        let id = s.begin_generation("Speaker".into());
+        assert!(s.finish_read(0, VolumeSnapshot { vol: (50, false), name: "Speaker".into() }));
+        s.take(0, (-1, false), "").unwrap();
+        (s, id)
+    }
+
+    #[test]
+    fn drag_coalesces_while_worker_is_busy_and_confirms_final_value() {
+        let (mut s, id) = bound();
+        s.begin_drag();
+        assert!(s.request((51, false), true));
+        let (first, write) = s.begin_read();
+        assert!(write.unwrap().targets(id));
+        for pct in 52..=90 { assert!(s.request((pct, false), true)); }
+        assert!(!s.on_notify(id, 0.51, false, false, first));
+        s.end_drag();
+        assert!(!s.finish_read(first, VolumeSnapshot { vol: (51, false), name: "Speaker".into() }));
+        let (last, write) = s.begin_read();
+        assert_eq!(write, Some(Write { generation: id, level: Some(90), mute: false }));
+        // Hardware rounded the requested level.
+        assert!(s.finish_read(last, VolumeSnapshot { vol: (89, false), name: "Speaker".into() }));
+        assert_eq!(s.take(last, (90, false), "Speaker").unwrap().vol.0, 89);
+        assert!(s.begin_read().1.is_none());
+    }
+
+    #[test]
+    fn changing_endpoints_with_the_same_name_cancels_the_old_gesture() {
+        let (mut s, old) = bound();
+        s.begin_drag();
+        assert!(s.request((70, false), true));
+        let (turn, write) = s.begin_read();
+        s.clear_generation();
+        let new = s.begin_generation("Speaker".into());
+        assert!(!write.unwrap().targets(new));
+        assert!(s.finish_read(turn, VolumeSnapshot { vol: (30, false), name: "Speaker".into() }));
+        assert!(!s.request((75, false), true));
+        s.take(turn, (70, false), "Speaker").unwrap();
+        assert!(!s.request((80, false), true));
+        assert!(!s.on_notify(old, 0.7, false, false, turn));
+        s.end_drag();
+        assert!(s.request((30, true), false));
+        assert_eq!(s.begin_read().1, Some(Write { generation: new, level: None, mute: true }));
+    }
 
     #[test]
     fn scalar_to_percent_rounds_clamps_and_rejects_non_finite() {

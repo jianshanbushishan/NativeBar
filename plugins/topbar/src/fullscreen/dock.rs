@@ -16,9 +16,24 @@ struct Front { monitor: isize, class: String, zoomed: bool, rect: [i32; 4] }
 
 /// The window in front on `monitor` is in the way of its bar: the one with the focus, or while another monitor has that,
 /// the first of `windows` (front to back). Working on one screen does not bring the bar over a window that fills another.
-fn covered(monitor: isize, bar: [i32; 4], focused: Option<Front>, mut windows: impl Iterator<Item = Front>) -> bool {
-    let front = focused.filter(|w| w.monitor == monitor).or_else(|| windows.find(|w| w.monitor == monitor));
-    front.is_some_and(|w| in_the_way(&w.class, w.zoomed, w.rect, bar))
+struct Fronts<I> {
+    first: Vec<Front>,
+    windows: I,
+}
+
+impl<I: Iterator<Item = Front>> Fronts<I> {
+    fn covered(&mut self, monitor: isize, bar: [i32; 4]) -> bool {
+        let overlaps = |w: &Front| in_the_way(&w.class, w.zoomed, w.rect, bar);
+        if let Some(w) = self.first.iter().find(|w| w.monitor == monitor) { return overlaps(w); }
+        for w in &mut self.windows {
+            if self.first.iter().any(|seen| seen.monitor == w.monitor) { continue; }
+            let found = w.monitor == monitor;
+            let covered = found && overlaps(&w);
+            self.first.push(w);
+            if found { return covered; }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -30,7 +45,9 @@ fn a_covered_bar_stays_hidden_while_another_monitor_has_the_focus() {
     let full = || win(2, true, [1912, -8, 3848, 1088]);
     let small = || win(2, false, [2000, 100, 2600, 700]);
     let desktop = || Front { class: "Progman".into(), ..win(1, false, [0, 0, 3840, 1080]) };
-    let hides = |focused, windows: Vec<Front>| covered(2, bar, focused, windows.into_iter());
+    let hides = |focused: Option<Front>, windows: Vec<Front>| {
+        Fronts { first: focused.into_iter().collect(), windows: windows.into_iter() }.covered(2, bar)
+    };
     assert!(hides(Some(left()), vec![left(), full()]), "the focus is on monitor 1");
     assert!(hides(Some(desktop()), vec![full()]), "the desktop has the focus");
     assert!(hides(None, vec![full()]), "nothing has it");
@@ -39,6 +56,15 @@ fn a_covered_bar_stays_hidden_while_another_monitor_has_the_focus() {
     // with the focus on monitor 2 its window decides, as on a single monitor
     assert!(hides(Some(full()), vec![small()]));
     assert!(!hides(Some(small()), vec![full()]));
+
+    let visited = Cell::new(0);
+    let windows = [small(), full(), left()].into_iter().inspect(|_| visited.set(visited.get() + 1));
+    let mut fronts = Fronts { first: vec![left()], windows };
+    assert!(fronts.covered(1, bar));
+    assert_eq!(visited.get(), 0, "focus fast path");
+    assert!(!fronts.covered(3, bar), "empty display");
+    assert!(!fronts.covered(2, bar), "the small window won the Z-order walk");
+    assert_eq!(visited.get(), 3, "one shared walk for every display");
 }
 
 /// The app windows from front to back: no minimized, hidden or other desktop's ones, and none that is always on top (it
@@ -56,12 +82,9 @@ unsafe fn windows_in_front() -> impl Iterator<Item = HWND> {
         })
 }
 
-/// Smart auto-hide: the window in front on the bar's monitor is maximized or reaches under the bar (#458).
-pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
-    let fg = GetForegroundWindow();
-    // The main bar and secondary docks slide off screen and can cross onto an adjacent display, so use each bar's
-    // own stored monitor rather than MonitorFromWindow when available.
-    let monitor = if bar_wnd == BAR.load(Relaxed) as HWND { crate::barmon::hmon() } else { second::monitor_of(bar_wnd).unwrap_or_else(|| MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTONEAREST)) };
+/// One lazy Z-order walk per smart auto-hide pass, shared by all monitors.
+/// No window calls when Smart is off or the flyout keeps a single bar open.
+pub(crate) unsafe fn front_covers() -> impl FnMut(HWND, [i32; 4]) -> bool {
     let read = |w: HWND| {
         let mut cls = [0u16; 64];
         let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
@@ -74,13 +97,22 @@ pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
             rect: [r.left, r.top, r.right, r.bottom],
         }
     };
-    let focused = (!fg.is_null()).then(|| read(fg));
-    let here = focused.as_ref().is_some_and(|w| w.monitor == monitor as isize);
-    // a hidden window has the focus while a tray icon's menu is open: the bar it came from stays
-    if fg == bar_wnd || (!fg.is_null() && IsWindowVisible(fg) == 0) || (here && IsIconic(fg) != 0) {
-        return false;
+    let mut pass = None;
+    move |bar_wnd, bar| {
+        let (fg, hidden, minimized, fronts) = pass.get_or_insert_with(|| {
+            let fg = GetForegroundWindow();
+            let focused = (!fg.is_null()).then(|| read(fg));
+            let hidden = !fg.is_null() && IsWindowVisible(fg) == 0;
+            let minimized = focused.as_ref().filter(|_| IsIconic(fg) != 0).map(|w| w.monitor);
+            let windows = std::iter::once_with(|| windows_in_front()).flatten().map(read);
+            (fg, hidden, minimized, Fronts { first: focused.into_iter().collect(), windows })
+        });
+        if *fg == bar_wnd || *hidden { return false; }
+        // A sliding dock can cross onto another display. Use its stored monitor.
+        let monitor = if bar_wnd == BAR.load(Relaxed) as HWND { crate::barmon::hmon() }
+            else { second::monitor_of(bar_wnd).unwrap_or_else(|| MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTONEAREST)) } as isize;
+        *minimized != Some(monitor) && fronts.covered(monitor, bar)
     }
-    covered(monitor as isize, bar, focused, windows_in_front().map(read))
 }
 
 /// Where the shown main bar is.
@@ -148,7 +180,8 @@ pub(crate) fn hide_delay() -> u64 {
 
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
     update_remote_fg(GetForegroundWindow());
-    let covered = second::update(hwnd).unwrap_or_else(|| fullscreen_now(hwnd));
+    let mut front = front_covers();
+    let covered = second::update(hwnd, &mut front).unwrap_or_else(|| fullscreen_now(hwnd));
     let revealed = bar_revealed();
     let fs = hide_for_fullscreen(fs_settled(covered), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
@@ -163,7 +196,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     let keep = primary_keep_open(pt, over);
     let hides = match i18n::style::autohide_mode() {
         i18n::style::AutoHide::Always => true,
-        i18n::style::AutoHide::Smart => !keep.flyout_open && front_covers(hwnd, bar_area()),
+        i18n::style::AutoHide::Smart => !keep.flyout_open && front(hwnd, bar_area()),
         i18n::style::AutoHide::Off => dock_covered(),
     };
     // out of a full-screen app's way at once; auto-hide waits for the pointer and popups to be gone

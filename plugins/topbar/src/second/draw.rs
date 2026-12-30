@@ -62,7 +62,6 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let [_, f_small, _, f_bold] = fonts;
 
     let (top, bot) = (bar_btn_inset(), cr.bottom - bar_btn_inset());
-    let mid = (top + bot) / 2;
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let list = shown(hwnd);
     let (side, kept) = right(hwnd);
@@ -101,12 +100,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
     if side.clock {
         let cb = RECT { left: cr.right - side.clock_w, top, right: cr.right - sc(6), bottom: bot };
-        glow(dc, CLOCK, hot == CLOCK, cb, pal().bg, tray::hover::color(), sc(8));
-        let (tm, dt) = clock_texts();
-        SelectObject(dc, f_bold);
-        text(dc, &tm, RECT { bottom: if dt.is_empty() { cb.bottom } else { mid + sc(1) }, ..cb }, pal().text, DT_CENTER);
-        SelectObject(dc, f_small);
-        text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+        paint::apps_damage::clock(hwnd, dc, cb, hot, true, f_bold, f_small);
     }
 }
 

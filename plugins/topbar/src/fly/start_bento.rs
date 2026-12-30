@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 use super::*;
-use windows_sys::Win32::UI::Input::Ime::*;
 
 pub(super) const BENTO_W: i32 = 756;
 pub(super) const BENTO_PAD: i32 = 14;
@@ -17,6 +16,7 @@ pub(super) const TODO_ROW_H_BENTO: i32 = 34;
 struct BentoKey {
     scale_bits: u32,
     room: i32,
+    viewport: Viewport,
     prefs_gen: u64,
     pins_gen: u64,
     pin_page: usize,
@@ -42,6 +42,7 @@ impl BentoKey {
         Self {
             scale_bits: SCALE.get().to_bits(),
             room: BAR_ROOM.get(),
+            viewport: VIEW.get(),
             prefs_gen: crate::start_prefs::generation(),
             pins_gen: PINNED_GEN.get(),
             pin_page: PIN_PAGE.get(),
@@ -72,9 +73,23 @@ struct TickStamp {
     media_gen: u64,
     poem_copied: bool,
     note_copied: bool,
+    note_gen: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Viewport { width: i32, offset: i32 }
+
+pub(super) fn set_width(px: i32) {
+    let width = ((px as f32 / SCALE.get().max(0.5)).floor() as i32).clamp(360, BENTO_W);
+    VIEW.set(Viewport { width, ..VIEW.get() });
+}
+
+pub(super) fn panel_width() -> i32 {
+    match VIEW.get().width { 0 => BENTO_W, w => w }
 }
 
 thread_local! {
+    static VIEW: Cell<Viewport> = const { Cell::new(Viewport { width: 0, offset: 0 }) };
     static PIN_PAGE: Cell<usize> = const { Cell::new(0) };
     static THEME_OPEN: Cell<bool> = const { Cell::new(false) };
     static NOTE_FOCUS: Cell<bool> = const { Cell::new(false) };
@@ -86,6 +101,8 @@ thread_local! {
 }
 
 pub(super) fn reset_on_open() {
+    panel_keys::clear();
+    VIEW.set(Viewport::default());
     PIN_PAGE.set(0);
     THEME_OPEN.set(false);
     NOTE_FOCUS.set(false);
@@ -99,8 +116,10 @@ pub(super) fn invalidate_cache() {
     BENTO_CACHE.set(None);
 }
 
-/// Returns true only when live Start widgets (Pomodoro countdown, background weather/geocode fetch, To-Do, SMTC media, or copy badge) changed.
-pub(super) fn tick_dirty() -> bool {
+/// Preserve full invalidation for reflow and overlays. A running timer changes only its own card.
+pub(super) unsafe fn tick_widgets(hw: HWND) {
+    if app_search::showing() { return; }
+    if crate::start_prefs::current().show_weather { crate::weather::trigger_refresh_if_stale(); }
     let pomo = crate::pomodoro::snapshot();
     let cur = TickStamp {
         pomo_rem: pomo.remaining,
@@ -110,8 +129,29 @@ pub(super) fn tick_dirty() -> bool {
         media_gen: crate::quick::media_generation(),
         poem_copied: poem_recently_copied(),
         note_copied: note_recently_copied(),
+        note_gen: crate::scratchpad::generation(),
     };
-    LAST_TICK.replace(Some(cur)) != Some(cur)
+    let Some(old) = LAST_TICK.replace(Some(cur)) else { InvalidateRect(hw, null(), 0); return };
+    if old == cur { return; }
+    let b = bento_compute();
+    if b.city_pop.is_some() || b.theme_pop.is_some() || b.rem_pop.is_some()
+        || OPEN_PIN_GROUP.get().is_some() || old.todo_gen != cur.todo_gen || old.pomo_run != cur.pomo_run {
+        InvalidateRect(hw, null(), 0);
+        return;
+    }
+    for (changed, card) in [
+        (old.pomo_rem != cur.pomo_rem, b.pomo),
+        (old.weather_gen != cur.weather_gen, b.weather),
+        (old.media_gen != cur.media_gen, b.media_card),
+        (old.poem_copied != cur.poem_copied, b.poetry),
+        (old.note_copied != cur.note_copied || old.note_gen != cur.note_gen, b.note_card),
+    ] {
+        if changed && let Some(mut rc) = card {
+            rc.top = rc.top.max(0);
+            rc.bottom = rc.bottom.min(b.footer_y);
+            if rc.bottom > rc.top { InvalidateRect(hw, &to_phys(rc), 0); }
+        }
+    }
 }
 
 pub(super) fn theme_open() -> bool { THEME_OPEN.get() }
@@ -166,6 +206,8 @@ pub(super) struct BentoLayout {
     pub(super) w: i32,
     pub(super) h: i32,
     pub(super) cabin_x: i32,
+    pub(super) scroll_max: i32,
+    pub(super) scroll_offset: i32,
     // Left column
     pub(super) weather: Option<RECT>,
     pub(super) weather_city: RECT,
@@ -230,13 +272,14 @@ pub(super) fn to_phys(rc: RECT) -> RECT {
 
 pub(super) fn bento_compute_fresh() -> BentoLayout {
     let prefs = crate::start_prefs::current();
-    let w = BENTO_W;
+    let w = panel_width();
+    let stacked = w < 720;
     let has_left = prefs.show_weather || prefs.show_poetry || prefs.show_pomo;
     let lx = BENTO_PAD;
-    let lw = BENTO_LEFT_W;
+    let lw = if stacked { w - 2 * BENTO_PAD } else { BENTO_LEFT_W };
     let lr = lx + lw;
-    let cabin_x = if has_left { lr + BENTO_GAP } else { 0 };
-    let rx = if has_left { cabin_x + BENTO_PAD } else { BENTO_PAD };
+    let cabin_x = if has_left && !stacked { lr + BENTO_GAP } else { 0 };
+    let rx = if cabin_x > 0 { cabin_x + BENTO_PAD } else { BENTO_PAD };
     let rr = w - BENTO_PAD;
 
     // ---- Left column stack ----
@@ -339,7 +382,7 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
     let extra_right_h = (if prefs.show_media { 66 + BENTO_ROW_GAP } else { 0 })
         + (if prefs.show_note { 78 + BENTO_ROW_GAP } else { 0 });
     let header_and_input = 42 + if todo_add_open { 34 } else { 0 } + 10;
-    let left_target_bot = (ly - BENTO_ROW_GAP - extra_right_h).min(room.max(460) - BENTO_FOOT_H - extra_right_h - BENTO_ROW_GAP);
+    let left_target_bot = if stacked { 0 } else { (ly - BENTO_ROW_GAP - extra_right_h).min(room.max(460) - BENTO_FOOT_H - extra_right_h - BENTO_ROW_GAP) };
     let fit_to_left = ((left_target_bot - ry - header_and_input) / TODO_ROW_H_BENTO).clamp(1, 8) as usize;
     let mut todo_vis_rows = if prefs.show_media || prefs.show_note {
         fit_to_left.clamp(2, 4)
@@ -406,23 +449,26 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         lrect(c.right - 56, c.top + 6, c.right - 14, c.top + 26),
     ));
 
-    let body_h = (ly.max(ry) + 4).max(BENTO_PAD + 340);
-    let total_h = (body_h + BENTO_FOOT_H).min(room.max(460)).max(460);
+    let below = if stacked && has_left { ry - BENTO_PAD } else { 0 };
+    let body_h = ((ly + below).max(ry) + 4).max(BENTO_PAD + 340);
+    let total_h = (body_h + BENTO_FOOT_H).max(460).min(room.max(1));
     let footer_y = total_h - BENTO_FOOT_H;
 
     // ---- Footer left controls: Avatar + Username | Swatch pill · Moon/Sun icon · Gear icon ----
     let avatar_rc = lrect(18, footer_y + 11, 48, footer_y + 41);
     let user_rc = lrect(56, footer_y + 11, 134, footer_y + 41);
-    let divider_x = 140;
-    let theme_btn = lrect(150, footer_y + 11, 250, footer_y + 41);
-    let light_dark_btn = lrect(256, footer_y + 11, 286, footer_y + 41);
-    let settings_btn = lrect(290, footer_y + 11, 320, footer_y + 41);
+    let compact = w < 624;
+    let divider_x = if compact { 0 } else { 140 };
+    let end = if compact { 50 } else { 250 };
+    let theme_btn = lrect(if compact { 8 } else { 150 }, footer_y + 11, end, footer_y + 41);
+    let light_dark_btn = lrect(end + 6, footer_y + 11, end + 36, footer_y + 41);
+    let settings_btn = lrect(end + 40, footer_y + 11, end + 70, footer_y + 41);
 
     // ---- Upward floating 12-theme swatch popover ----
     let (theme_pop, theme_items) = if THEME_OPEN.get() {
-        let pop_w = 428;
+        let pop_w = (w - 28).min(428);
         let pop_h = 196;
-        let pop_l = (theme_btn.left - 8).max(14);
+        let pop_l = (theme_btn.left - 8).clamp(14, w - pop_w - 14);
         let pop_b = footer_y - 10;
         let pop = lrect(pop_l, pop_b - pop_h, pop_l + pop_w, pop_b);
         let mut items = Vec::with_capacity(12);
@@ -444,10 +490,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         (None, Vec::new())
     };
 
-    let city_pop = start_popovers::compute_city_popover(weather_city, w, footer_y);
-    let rem_pop = start_popovers::compute_rem_popover(todo_card, w, footer_y);
-
-    BentoLayout {
+    let scroll_max = (body_h - footer_y).max(0);
+    let scroll_offset = VIEW.get().offset.min(scroll_max);
+    VIEW.set(Viewport { width: VIEW.get().width, offset: scroll_offset });
+    let mut b = BentoLayout {
+        scroll_max, scroll_offset,
         w, h: total_h, cabin_x,
         weather, weather_city,
         poetry, poem_note, poem_copy, poem_next,
@@ -458,8 +505,45 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         media_card, media_btns,
         note_card, note_input, note_copy,
         footer_y, avatar_rc, user_rc, divider_x, theme_btn, light_dark_btn, settings_btn,
-        theme_pop, theme_items, city_pop, rem_pop,
+        theme_pop, theme_items, city_pop: None, rem_pop: None,
+    };
+    b.move_body(below - scroll_offset, -scroll_offset);
+    b.city_pop = start_popovers::compute_city_popover(b.weather_city, w, footer_y);
+    b.rem_pop = start_popovers::compute_rem_popover(b.todo_card, w, footer_y);
+    b
+}
+
+impl BentoLayout {
+    // Apply one transform to both the painted cards and all their child controls.
+    fn move_body(&mut self, left: i32, right: i32) {
+        let shift = |rc: &mut RECT, dy| { rc.top += dy; rc.bottom += dy; };
+        for rc in [&mut self.weather, &mut self.poetry, &mut self.pomo].into_iter().flatten() { shift(rc, left); }
+        for rc in [&mut self.weather_city, &mut self.poem_note, &mut self.poem_copy, &mut self.poem_next,
+            &mut self.pomo_toggle, &mut self.pomo_reset, &mut self.pomo_focus, &mut self.pomo_break] {
+            shift(rc, left);
+        }
+        if let Some((rc, _)) = &mut self.pomo_unlink { shift(rc, left); }
+        for rc in [&mut self.pin_prev, &mut self.pin_next, &mut self.todo_card, &mut self.media_card,
+            &mut self.note_card].into_iter().flatten() { shift(rc, right); }
+        for rc in [&mut self.pins_card, &mut self.todo_scope, &mut self.todo_add_toggle, &mut self.todo_input,
+            &mut self.todo_draft_rem, &mut self.todo_add, &mut self.note_input, &mut self.note_copy] {
+            shift(rc, right);
+        }
+        for (_, rc) in &mut self.pin_tiles { shift(rc, right); }
+        for (rc, _) in &mut self.pin_dots { shift(rc, right); }
+        for rc in &mut self.media_btns { shift(rc, right); }
+        self.todo_list_y += right;
     }
+}
+
+pub(super) fn scroll_body(delta: i32) -> bool {
+    let b = bento_compute();
+    if b.city_pop.is_some() || b.rem_pop.is_some() || b.theme_pop.is_some() || OPEN_PIN_GROUP.get().is_some() { return false; }
+    let offset = b.scroll_offset.saturating_add(delta).clamp(0, b.scroll_max);
+    if offset == b.scroll_offset { return false; }
+    VIEW.set(Viewport { offset, ..VIEW.get() });
+    OVER.set(None);
+    true
 }
 
 pub(super) fn bento_cached() -> (Rc<BentoLayout>, Rc<Vec<(RECT, Act)>>) {
@@ -488,6 +572,11 @@ pub(super) fn bento_size() -> (i32, i32) {
 pub(super) fn bento_pin_tile_rect(idx: usize) -> Option<RECT> {
     let b = bento_compute();
     b.pin_tiles.iter().find(|&&(i, _)| i == idx).map(|&(_, rc)| to_phys(rc))
+}
+
+pub(super) fn all_apps_rect(b: &BentoLayout) -> RECT {
+    let c = b.pins_card;
+    r(c.left, c.top, c.left + 146, c.top + 28)
 }
 
 pub(super) fn bento_hits() -> Vec<(RECT, Act)> {
@@ -533,6 +622,7 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
     }
 
     // Pinned Apps header + visible page tiles
+    v.push((all_apps_rect(b), Act::StartAll));
     if let Some(prev) = b.pin_prev { v.push((to_phys(prev), Act::StartPinPage(-1))); }
     if let Some(next) = b.pin_next { v.push((to_phys(next), Act::StartPinPage(1))); }
     for &(dot, p) in &b.pin_dots { v.push((to_phys(dot), Act::StartPinDot(p))); }
@@ -570,6 +660,13 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
         v.push((to_phys(b.note_input), Act::StartNoteInput));
         v.push((to_phys(b.note_copy), Act::StartNoteCopy));
     }
+
+    // Footer gaps must never activate a control hidden by the body clip.
+    v.retain_mut(|(rc, _)| {
+        rc.top = rc.top.max(0);
+        rc.bottom = rc.bottom.min(sc(b.footer_y));
+        rc.bottom > rc.top && rc.right > rc.left
+    });
 
     // Footer controls (hide 3 middle buttons while power confirmation prompt occupies the middle strip)
     if !asks_power() {
@@ -617,7 +714,7 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
 }
 
 /// Handles `WM_MOUSEWHEEL` inside the redesigned Start Menu:
-/// open group scrolls members; over Pinned card turns pages; over To-Do card scrolls tasks.
+/// Scroll the active list first, then the panel, then turn pin pages at its edges.
 pub(super) unsafe fn wheel_bento(hw: HWND, delta: i16) {
     if delta == 0 { return; }
     if OPEN_PIN_GROUP.get().is_some() {
@@ -645,8 +742,8 @@ pub(super) unsafe fn wheel_bento(hw: HWND, delta: i16) {
         return;
     }
     let in_rect = |rc: RECT| have_pt && pt.x >= sc(rc.left) && pt.x < sc(rc.right) && pt.y >= sc(rc.top) && pt.y < sc(rc.bottom);
-    if let Some(tc) = b.todo_card && in_rect(tc) {
-        let steps = start_wheel_steps(delta);
+    let steps = start_wheel_steps(delta);
+    if let Some(tc) = b.todo_card && in_rect(tc) && pt.y < sc(b.footer_y) {
         if steps == 0 { return; }
         let total = crate::todo::list_for(local_ymd(), cal_todo_input::show_all()).len();
         let max_start = total.saturating_sub(b.todo_vis_rows);
@@ -654,12 +751,15 @@ pub(super) unsafe fn wheel_bento(hw: HWND, delta: i16) {
         if next != cal_todo_input::scroll() {
             cal_todo_input::set_scroll(next);
             InvalidateRect(hw, null(), 0);
+            return;
         }
+    }
+    if b.scroll_max > 0 && scroll_body(-steps * 64) {
+        InvalidateRect(hw, null(), 0);
         return;
     }
     // Default wheel on Pinned card (or anywhere else when multi-page): turn pinned apps page
     if b.pin_pages > 1 {
-        let steps = start_wheel_steps(delta);
         if steps != 0 && step_pin_page(if steps > 0 { -1 } else { 1 }) {
             InvalidateRect(hw, null(), 0);
         }
@@ -686,65 +786,70 @@ pub(super) unsafe fn handle_note_char(hw: HWND, c: u32) -> bool {
     true
 }
 
-unsafe fn read_ime(ctx: HIMC, kind: IME_COMPOSITION_STRING) -> Option<String> {
-    let bytes = ImmGetCompositionStringW(ctx, kind, null_mut(), 0);
-    if bytes < 0 || bytes % 2 != 0 { return None; }
-    if bytes == 0 { return Some(String::new()); }
-    let mut buf = vec![0u16; bytes as usize / 2];
-    let n = ImmGetCompositionStringW(ctx, kind, buf.as_mut_ptr().cast(), bytes as u32);
-    if n < 0 || n > bytes || n % 2 != 0 { return None; }
-    Some(String::from_utf16_lossy(&buf[..n as usize / 2]))
-}
-
-pub(super) unsafe fn note_ime_message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-    match msg {
-        WM_IME_SETCONTEXT => return Some(DefWindowProcW(hw, msg, wp, lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize))),
-        WM_IME_STARTCOMPOSITION => {
-            NOTE_PREEDIT.set(String::new());
-            let b = bento_compute();
-            let ctx = ImmGetContext(hw);
-            if !ctx.is_null() {
-                let pt = POINT { x: sc(b.note_input.left + 8), y: sc(b.note_input.bottom - 6) };
-                let area = to_phys(b.note_input);
-                ImmSetCompositionWindow(ctx, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: pt, rcArea: area });
-                ImmSetCandidateWindow(ctx, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: pt, rcArea: area });
-                ImmReleaseContext(hw, ctx);
-            }
-        }
-        WM_IME_COMPOSITION => {
-            let ctx = ImmGetContext(hw);
-            if ctx.is_null() { return None; }
-            let flags = lp as u32;
-            let result = (flags & GCS_RESULTSTR != 0).then(|| read_ime(ctx, GCS_RESULTSTR)).flatten();
-            let pre = if flags & (GCS_COMPSTR | GCS_CURSORPOS) != 0 {
-                read_ime(ctx, GCS_COMPSTR).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            ImmReleaseContext(hw, ctx);
-            NOTE_PREEDIT.set(pre);
-            if let Some(res) = result.filter(|s| !s.is_empty()) {
-                let mut cur = crate::scratchpad::text();
-                cur.push_str(&res);
-                let _ = crate::scratchpad::set(&cur);
-            }
-        }
-        WM_IME_ENDCOMPOSITION => NOTE_PREEDIT.set(String::new()),
-        _ => return None,
-    }
-    InvalidateRect(hw, null(), 0);
-    Some(0)
-}
+#[path = "note_ime.rs"]
+mod note_ime;
+pub(super) use note_ime::{note_ime_message, read_ime};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    static BENTO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn clipped_controls_never_receive_footer_clicks() {
+        let _guard = pin_test_guard();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            SCALE.set(scale);
+            for width in [384, 600, 756] {
+                set_width(sc(width));
+                for room in [410, 460, 480, 500, 540, 900] {
+                    BAR_ROOM.set(sc(room));
+                    scroll_body(i32::MIN);
+                    let b = bento_compute();
+                    assert!(sc(b.h) <= sc(room) && b.w <= width);
+                    let ok = |(rc, a): &(RECT, Act)| matches!(a, Act::Power(_) | Act::StartOpenSettings |
+                        Act::StartThemeToggle | Act::StartLightDark) || rc.bottom <= sc(b.footer_y);
+                    assert!(bento_hits().iter().all(ok));
+                    scroll_body(i32::MAX);
+                    let end = bento_compute();
+                    assert!(end.pomo_toggle.bottom <= end.footer_y);
+                    assert!(bento_hits().iter().all(ok));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_full_deck_keeps_last_card_and_footer_reachable() {
+        let _guard = pin_test_guard();
+        let original = crate::start_prefs::current();
+        cal_todo_input::reset_on_open();
+        if !cal_todo_input::add_open() { cal_todo_input::toggle_add_open(); }
+        for pin_rows in 1..=4 {
+            crate::start_prefs::replace(winrust_common::startmenu::StartPrefs {
+                show_media: true, show_note: true, pin_rows, ..original.clone()
+            });
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                SCALE.set(scale);
+                set_width(sc(360));
+                BAR_ROOM.set(sc(410));
+                scroll_body(i32::MIN);
+                let first = bento_compute();
+                assert!(first.todo_add_open && first.scroll_max > 0);
+                assert!(first.media_card.unwrap().bottom < first.note_card.unwrap().top);
+                assert!(first.note_card.unwrap().bottom < first.weather.unwrap().top);
+                assert!(scroll_body(i32::MAX));
+                let last = bento_compute();
+                assert!(last.pomo_reset.bottom <= last.footer_y && last.pomo_reset.top >= 0);
+                assert_eq!(first.settings_btn.top, last.settings_btn.top);
+                assert!(power_rects(last.w, last.h).iter().all(|(rc, _)| rc.left >= sc(last.settings_btn.right)));
+            }
+        }
+        crate::start_prefs::replace(original);
+    }
 
     #[test]
     fn bento_layout_respects_pin_cols_rows_and_never_overlaps_columns() {
-        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = pin_test_guard();
         let prev_scale = SCALE.replace(1.0);
         let prev_room = BAR_ROOM.replace(900);
         invalidate_cache();
@@ -768,7 +873,7 @@ mod tests {
 
     #[test]
     fn open_pin_group_builds_floating_overlay_hits_without_deadlock_or_layout_shift() {
-        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = pin_test_guard();
         let prev_pins = lock_pins().items.clone();
         let prev_group = OPEN_PIN_GROUP.get();
         let prev_scale = SCALE.replace(1.0);
@@ -812,7 +917,7 @@ mod tests {
 
     #[test]
     fn theme_picker_emits_all_12_presets_and_power_confirm_hides_middle_buttons() {
-        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = pin_test_guard();
         let prev_scale = SCALE.replace(1.0);
         let prev_theme = theme_open();
         let prev_confirm = CONFIRM.get();
@@ -838,7 +943,7 @@ mod tests {
 
     #[test]
     fn todo_add_form_toggles_cleanly_and_cabin_splits_columns() {
-        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = pin_test_guard();
         let prev_scale = SCALE.replace(1.0);
         let prev_room = BAR_ROOM.replace(900);
         cal_todo_input::reset_on_open();
@@ -871,7 +976,7 @@ mod tests {
 
     #[test]
     fn floating_reminder_and_city_popovers_never_shift_bento_layout() {
-        let _guard = BENTO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = pin_test_guard();
         let prev_scale = SCALE.replace(1.0);
         let prev_room = BAR_ROOM.replace(900);
         reset_on_open();

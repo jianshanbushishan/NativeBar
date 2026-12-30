@@ -108,12 +108,7 @@ impl BarDropT {
         match h {
             NONE => {} // empty space: nothing of a file's is to happen there
             0 => {
-                for f in &files {
-                    fly::start_pin(f);
-                }
-                if !fly::is_open(fly::Kind::Start) {
-                    fly::toggle(fly::Kind::Start);
-                }
+                fly::start_pin_files(files);
             }
             _ => {
                 let (wins, pin) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin))).unwrap_or_default();

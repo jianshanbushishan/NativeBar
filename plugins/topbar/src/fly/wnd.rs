@@ -137,6 +137,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         return DefWindowProcW(hw, msg, wp, lp);
     };
     if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none()) {
+        if app_search::available() && app_search::ime(hw, msg, lp) { return 0; }
         if start_popovers::city_focused()
             && let Some(result) = start_popovers::city_ime_message(hw, msg, wp, lp)
         {
@@ -194,7 +195,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         icon_service::READY => {
             if !ICON_WAIT.replace(true) && SetTimer(hw, ICON_TIMER, 60, None) == 0 {
                 ICON_WAIT.set(false);
-                if drain_ready_icons() { InvalidateRect(hw, null(), 0); }
+                if drain_ready_icons() { repaint_pins(hw); }
             }
         }
         WM_TIMER if wp == START_PREVIEW_TIMER => {
@@ -205,17 +206,21 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == ICON_TIMER => {
             KillTimer(hw, ICON_TIMER);
             ICON_WAIT.set(false);
-            if drain_ready_icons() {
-                InvalidateRect(hw, null(), 0);
-            }
+            if drain_ready_icons() { repaint_pins(hw); }
         }
+        PIN_READY => pin_ready(hw, wp),
         WM_APP_APPS => {
             if wp == 1 && k == Kind::Start {
                 // an uninstalled app's pins are gone: an open group or a drag may point at another tile now
                 PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+                panel_keys::clear();
+                OVER.set(None);
                 sync_start_after_pin_change(true);
-            }
-            InvalidateRect(hw, null(), 0);
+                enqueue_missing_icons();
+                InvalidateRect(hw, null(), 0);
+            } else if k == Kind::Start && !app_search::showing() {
+                repaint_pins(hw);
+            } else { InvalidateRect(hw, null(), 0); }
         }
         FLY_DISMISS => close(),
         WM_ACTIVATE if wp & 0xffff != 0 => unfocused_unwatch(),
@@ -271,9 +276,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_TIMER => {
             if k == Kind::Start {
-                if start_bento::tick_dirty() {
-                    InvalidateRect(hw, null(), 0);
-                }
+                start_bento::tick_widgets(hw);
                 return 0;
             }
             if k == Kind::Cal {
@@ -296,6 +299,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             InvalidateRect(hw, null(), 0);
         }
         WM_CAPTURECHANGED => {
+            if DRAG.replace(0) == 1 { end_volume_drag(); }
             end_group_rename_drag();
             cancel_pin_drag(false);
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer

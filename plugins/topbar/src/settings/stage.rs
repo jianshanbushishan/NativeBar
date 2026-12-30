@@ -32,7 +32,7 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
         btn_r,
         restore_label,
         if armed { ButtonKind::ConfirmArmed } else { ButtonKind::Danger },
-        true,
+        state.pending_save.is_none(),
     );
 
     let alive = state.view().live.alive;
@@ -47,7 +47,11 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
     );
     let mem_mb = state.view().live.mem_mb;
     let mem_suffix = if mem_mb > 0.1 { format!(" · {mem_mb:.1} MB") } else { String::new() };
-    let status = if let Some(rem) = state.view().live.remaining {
+    let status = if state.failed_save() {
+        t!("Не сохранено", "Unsaved changes", zh: "修改尚未保存").to_string()
+    } else if state.pending_save.is_some() {
+        t!("Сохранение…", "Saving…", zh: "正在保存…").to_string()
+    } else if let Some(rem) = state.view().live.remaining {
         tf!(
             "Песочница: {:02}:{:02}{}",
             "Sandbox trial: {:02}:{:02}{}",

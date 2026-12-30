@@ -80,10 +80,10 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     }
     // the app's own jump list, as on the Windows taskbar: its categories ("Recently closed"), then its tasks ("New
     // incognito window" in Brave or Chrome)
-    let jexe = if !exe.is_empty() { exe.clone() } else if !lnk.is_empty() { lnk_target(&wide(&lnk)) } else { String::new() };
+    let jexe = if exe.is_empty() { &pin_target } else { &exe };
     let mut jumps: Vec<_> = Vec::new();
     if !jexe.is_empty() {
-        for g in jump::for_exe(&jexe) {
+        for g in jump::for_exe(jexe) {
             let caption = g.name.clone().unwrap_or_else(|| t!("Задачи", "Tasks", ar: "المهام", ja: "タスク", pt: "Tarefas", zh: "任务", es: "Tareas", de: "Aufgaben", fr: "Tâches", tr: "Görevler", tw: "工作", ko: "작업", uk: "Завдання", pl: "Zadania").to_string());
             let head = fly::MItem::head(caption);
             items.push((if items.is_empty() { head } else { head.sep() }, A::Caption));
@@ -116,9 +116,10 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ar: "تثبيت على الشريط", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列", uk: "Закріпити на панелі", pl: "Przypnij do paska")), A::Pin));
         }
     }
-    if !launch.is_empty() {
-        let s = fly::start_pinned(&launch);
-        items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ar: "الإزالة من ابدأ", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除", uk: "Прибрати з «Пуску»", pl: "Usuń z menu Start") } else { t!("Добавить в Пуск", "Add to Start", ar: "الإضافة إلى ابدأ", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zum Startmenü hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가", uk: "Додати до Пуску", pl: "Dodaj do menu Start") }), A::Start));
+    let pin_menu = (!launch.is_empty()).then(|| fly::PinMenu::new(&launch));
+    let pin_row = items.len();
+    if let Some(check) = &pin_menu {
+        items.push((check.row(), A::Start));
     }
     if !wins.is_empty() {
         if GetSystemMetrics(SM_CMONITORS) > 1 {
@@ -138,6 +139,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Some((cx, ..)) => cx,
         None => tip_cx(&bar_layout(hwnd), h),
     };
+    let choice = pin_menu.clone();
     fly::menu(cx, Some((held_icons[0].handle(), "", name, sub)), items, move |i| {
         let _keep_icons = &held_icons;
         match acts.get(i).copied() {
@@ -173,7 +175,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                 }
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
             }
-            Some(A::Start) => fly::start_toggle(&launch),
+            Some(A::Start) => if let Some(check) = choice { check.pick(); },
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
             Some(A::Jump(j)) => {
                 if let Some((target, args, _)) = jumps.get(j) {
@@ -193,6 +195,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
         second::invalidate(); // another monitor's bar shows the same pins and marks
     });
+    if let Some(check) = pin_menu { check.watch_row(pin_row); }
     if let Some((cx, bar, top)) = on {
         fly::move_menu(cx, bar, top);
     }

@@ -141,8 +141,8 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
 /// (`WM_DESTROY` restores the stock Windows taskbar and removes the appbar registration).
 pub(crate) unsafe fn stop_sandbox(hwnd: HWND) {
     if settings::defer_trial_stop() { return; }
-    ipc::clear_sandbox_lease();
-    DestroyWindow(hwnd);
+    // WM_DESTROY clears the lease only after the final note write completes.
+    crate::bar_proc::request_close(hwnd);
 }
 
 #[cfg(test)]

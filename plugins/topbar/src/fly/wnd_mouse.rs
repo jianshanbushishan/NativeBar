@@ -21,6 +21,10 @@ unsafe fn power_menu_at(hw: HWND, mut at: POINT, open: impl FnOnce(i32)) {
 }
 
 pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind, x: i32, y: i32) -> LRESULT {
+    if k == Kind::Start && app_search::showing() {
+        app_search::mouse(hw, msg, wp, x, y);
+        return 0;
+    }
     match msg {
         WM_MOUSEMOVE => {
             handle_group_rename_move(hw, wp, x);
@@ -58,7 +62,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
-            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && (k == Kind::Cal || now_ms().saturating_sub(T0.get()) >= 220) {
+            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && (k == Kind::Cal || opening_opacity(now_ms()) >= 1.0) {
                 if matches!(k, Kind::Cal | Kind::Start) {
                     let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
                     TrackMouseEvent(&mut track);
@@ -66,6 +70,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 let o = act_at(k, x, y).map(|a| a.1);
                 let old = OVER.replace(o);
                 if old != o {
+                    panel_keys::clear();
                     hover_changed(hw, k, old, o);
                 }
             }
@@ -76,6 +81,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
         }
         WM_LBUTTONDOWN => {
+            panel_keys::clear();
             let hit = act_at(k, x, y);
             if k == Kind::Start {
                 if GetActiveWindow() == hw && GetFocus().is_null() {
@@ -195,7 +201,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 if d == 2 {
                     set_brightness(BRIGHT.get());
                 } else if d == 1 {
-                    read_volume();
+                    end_volume_drag();
                 }
                 // the volume slider let go: a short sound at the new level, so it can be heard (the Default Beep of the
                 // sound scheme, at the system sounds level; none when muted or at 0, or with the "No Sounds" scheme)
@@ -229,6 +235,10 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     if changed { InvalidateRect(hw, null(), 0); }
                     return 0;
                 }
+            }
+            if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, step) {
+                if start_bento::scroll_body(steps * 42) { InvalidateRect(hw, null(), 0); }
+                return 0;
             }
             return DefWindowProcW(hw, msg, wp, lp);
         }

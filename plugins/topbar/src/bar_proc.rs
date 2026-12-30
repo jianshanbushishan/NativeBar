@@ -2,13 +2,68 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+
+const DRAIN: u32 = WM_APP + 179;
+const CLOSE_TIMER: usize = 0x53E;
+static STOP_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Setup refreshes this short lease while waiting. If Setup disappears, editing
+/// resumes automatically without a polling timer or a late surprise shutdown.
+pub(crate) fn stopping() -> bool {
+    unsafe { now_ms() < STOP_UNTIL.load(Relaxed) }
+}
+
+fn can_exit(saving: bool, notes_flushed: bool, pins_flushed: bool, launches_done: bool, usage_flushed: bool) -> bool {
+    !saving && notes_flushed && pins_flushed && launches_done && usage_flushed
+}
+
+unsafe fn close_if_saved(hwnd: HWND) -> bool {
+    if !can_exit(settings::saving(), crate::scratchpad::flush_ready(), fly::pin_writes_ready(),
+        activate::launches_done(), winrust_common::usage::flush_ready()) { return false; }
+    DestroyWindow(hwnd) != 0
+}
+
+pub(super) unsafe fn request_close(hwnd: HWND) {
+    if close_if_saved(hwnd) { return; }
+    // The expired trial is retried by the existing scheduler. Do not renew
+    // a permanent edit lock if the user needs to fix a failed note save.
+    if i18n::ipc::sandbox_remaining_secs() != Some(0) && SetTimer(hwnd, CLOSE_TIMER, 100, None) != 0 {
+        STOP_UNTIL.store(now_ms() + 12_000, Relaxed);
+    } else {
+        cancel_close(hwnd);
+    }
+}
+
+unsafe fn cancel_close(hwnd: HWND) {
+    KillTimer(hwnd, CLOSE_TIMER);
+    // A manual close may already have released the tray host. Allow a retry.
+    if CLOSING.swap(false, std::sync::atomic::Ordering::Release) { restore_host(); }
+}
+
 pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg >= 0xC000 && msg == i18n::ipc::drain_bar_msg() && wp == std::process::id() as usize {
+        // SendMessage can re-enter a Studio action. Defer all state inspection
+        // and destruction until we are back in the normal message loop.
+        STOP_UNTIL.store(now_ms() + 1500, Relaxed);
+        PostMessageW(hwnd, DRAIN, 0, 0);
+        return 1;
+    }
+    if msg == DRAIN {
+        if stopping() { close_if_saved(hwnd); }
+        return 0;
+    }
+    if msg == WM_TIMER && wp == CLOSE_TIMER {
+        if stopping() { close_if_saved(hwnd); }
+        else { cancel_close(hwnd); }
+        return 0;
+    }
     if msg == settings::SAVE_READY || (msg == WM_TIMER && wp == settings::SAVE_TIMER) {
         settings::finish_save(hwnd);
         return 0;
     }
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { drop_target::bar_press(msg == WM_LBUTTONDOWN); }
-    if winrust_common::startmenu::is_changed_message(msg) { fly::start_preferences_changed(); settings::invalidate(); return 0; }
+    if msg == crate::start_prefs::READY { fly::start_preferences_changed(); settings::invalidate(); return 0; }
+    if winrust_common::startmenu::is_changed_message(msg) { crate::start_prefs::refresh(); return 0; }
     if msg == i18n::shortcuts::msg() {
         i18n::shortcuts::reload();
         settings::invalidate();
@@ -96,8 +151,11 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             winrust_common::fg::take_foreground(hwnd);
             return 0;
         }
+        WM_CLOSE => request_close(hwnd),
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
+        pins::STARTUP_READY => pins::publish_startup(hwnd),
+        activate::LAUNCH_READY => activate::finish_launch(hwnd),
         bar_timer::RESCHEDULE => bar_timer::pulse(hwnd, true),
         WM_TIMER if wp == icon_service::TIMER => icon_service::drain(hwnd),
         WM_TIMER => bar_timer::on_timer(hwnd, wp),
@@ -230,4 +288,15 @@ unsafe fn reload_bar_opts(hwnd: HWND) {
     let user_files = vec!["bar-clock.txt", "topbar-bar-monitor.txt", "topbar-primary-only.txt"];
     settings::apply_settings(hwnd, &i18n::profile::Applied { options, user_files, ..Default::default() });
     settings::invalidate();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shutdown_waits_for_every_writer_and_in_flight_launch() {
+        for pending in 0..32 {
+            let ready = |mask| pending & mask == 0;
+            assert_eq!(super::can_exit(!ready(1), ready(2), ready(4), ready(8), ready(16)), pending == 0);
+        }
+    }
 }

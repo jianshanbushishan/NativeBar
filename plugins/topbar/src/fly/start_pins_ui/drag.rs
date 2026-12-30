@@ -10,6 +10,7 @@ pub(in crate::fly) fn drag_crossed(down: (i32, i32), cur: (i32, i32)) -> bool {
 }
 
 pub(super) fn top_drop_hit(pin_layout: &crate::start_pins::PinLayout, b: &start_bento::BentoLayout, from: usize, pt: (i32, i32)) -> Option<(usize, crate::start_pins::DropAction, RECT)> {
+    if pt.1 < 0 || pt.1 >= sc(b.footer_y) { return None; }
     let dragged_is_group = matches!(pin_layout.items.get(from), Some(crate::start_pins::StartItem::Group { .. }));
     for &(idx, lrc) in &b.pin_tiles {
         let rc = start_bento::to_phys(lrc);
@@ -142,6 +143,7 @@ pub(in crate::fly) unsafe fn live_pin_drag(d: &mut PinDrag) {
             }
             d.src = PinDragSrc::Top(to);
             d.dirty = true;
+            start::pin_drag_changed();
             PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             seed_tile_glide(
                 &old_pos,
@@ -195,6 +197,7 @@ pub(in crate::fly) unsafe fn live_pin_drag(d: &mut PinDrag) {
             }
             d.src = PinDragSrc::Member { group, member: to };
             d.dirty = true;
+            start::pin_drag_changed();
             PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             if let Some(crate::start_pins::StartItem::Group { apps, .. }) = layout.items.get(group) {
                 seed_tile_glide(

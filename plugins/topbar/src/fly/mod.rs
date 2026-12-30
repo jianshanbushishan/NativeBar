@@ -1,6 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 mod appicons;
+mod app_search;
 mod start;
 mod start_pins_ui;
 mod radio;
@@ -151,6 +152,7 @@ enum Act {
     CdAdd,
     CdDelete(u64),
     CdJump(i32, i32, i32),
+    StartAll,
     StartPinPage(i8), // -1 prev, +1 next
     StartPinDot(usize),
     StartWeatherCity,
@@ -253,7 +255,7 @@ pub(crate) fn open_kind() -> Option<Kind> {
 }
 
 pub fn has_text_input() -> bool {
-    (FLY.get() == Some(Kind::Start) && (cal_todo_input::focused() || start_bento::note_focused() || start_popovers::city_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
+    (FLY.get() == Some(Kind::Start) && (app_search::showing() || cal_todo_input::focused() || start_bento::note_focused() || start_popovers::city_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
         || (FLY.get() == Some(Kind::Cal) && cal_cd_input::focused())
         || (FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some()))
 }
@@ -282,7 +284,8 @@ fn start_language_changed() -> bool {
 
 /// Direct edits and missed broadcasts share the bar's existing tick.
 pub(crate) unsafe fn poll_start_preferences() {
-    if crate::start_prefs::poll_disk() | start_language_changed() {
+    crate::start_prefs::poll_disk();
+    if start_language_changed() {
         clear_tile_glide();
         OVER.set(None);
         if is_open(Kind::Start) {
@@ -292,11 +295,12 @@ pub(crate) unsafe fn poll_start_preferences() {
     }
 }
 
-/// Shared Start prefs changed: reload, resize if needed, repaint in place.
+/// The worker published a new snapshot. Update any open Start panel in place.
 pub(super) unsafe fn start_preferences_changed() {
-    crate::start_prefs::reload();
     start_bento::invalidate_cache();
     if is_open(Kind::Start) {
+        if crate::start_prefs::current().show_weather { crate::weather::trigger_refresh_if_stale(); }
+        if crate::start_prefs::current().show_media { crate::quick::refresh_media(); }
         clear_tile_glide();
         OVER.set(None);
         resize_state_panel(FH.get(), Kind::Start);

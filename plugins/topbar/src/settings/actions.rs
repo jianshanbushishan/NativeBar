@@ -3,7 +3,7 @@
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use winrust_common::{
-    autodark::{self, AutoDarkMode, ScheduleKind},
+    autodark::{self, AutoDarkMode},
     ipc,
     shortcuts,
     style as st,
@@ -43,6 +43,8 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::FocusLocationInput
             | StudioAction::ClearLocationInput
             | StudioAction::DismissStatus
+            | StudioAction::RetrySave
+            | StudioAction::DiscardSave
             | StudioAction::StartWatchdog
             | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
@@ -65,20 +67,11 @@ pub(super) fn preview_flyout_opacity(o: Opt, pct: u8) {
 
 /// Persist taskbar opacity and the active AutoDark slot in the same transaction.
 pub(super) fn opacity_patch(pct: u8) -> ConfigPatch {
-    let clamped = pct.min(100);
-    let mut cfg = autodark::config();
-    if cfg.mode != AutoDarkMode::Fixed {
-        let is_day = autodark::active_look()
-            .map(|(_, _, d)| d)
-            .unwrap_or_else(|| st::bar_style().light());
-        if is_day {
-            cfg.day_opacity = clamped;
-        } else {
-            cfg.night_opacity = clamped;
-        }
-        return ConfigPatch::default().opacity(clamped).autodark(cfg);
+    let p = ConfigPatch::default().opacity(pct);
+    match draft::active_opacity(autodark::config(), pct) {
+        Some(cfg) => p.autodark(cfg),
+        None => p,
     }
-    ConfigPatch::default().opacity(clamped)
 }
 
 pub(super) fn opt_needs_relayout(o: Opt) -> bool {
@@ -92,9 +85,13 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
     if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll) {
         studio.borrow_mut().armed_confirm = None;
     }
-    if studio.borrow().pending_save.is_some()
-        && (is_mutating(&act) || matches!(act, StudioAction::PauseAndRestore | StudioAction::SetLang(_)))
-    {
+    if matches!(act, StudioAction::RetrySave) { return save::retry(studio); }
+    if matches!(act, StudioAction::DiscardSave) { return save::discard(studio); }
+    if let StudioAction::SetTrayRule(key, _) = &act && !studio.borrow().visible_tray_key(key) { return; }
+    if matches!(act, StudioAction::StepOpacity(0) | StudioAction::StepFlyoutOpacity(_, 0)) { return; }
+    let needs_writer = is_mutating(&act) || matches!(act, StudioAction::PauseAndRestore | StudioAction::SetLang(_));
+    if needs_writer && !studio.borrow().can_edit() {
+        studio.borrow_mut().busy_message();
         return;
     }
     if is_mutating(&act) && bar_settings_locked() {
@@ -107,6 +104,16 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             false,
         );
         return;
+    }
+    if needs_writer {
+        if save::change(studio, &act) {
+            if matches!(act, StudioAction::SetStartGrid(..)) { studio.borrow_mut().custom_start_grid = false; }
+            return;
+        }
+        if studio.borrow().pending_save.is_some() {
+            studio.borrow_mut().busy_message();
+            return;
+        }
     }
     let submit = |patch| save::edit(studio, patch);
     let patch = ConfigPatch::default();
@@ -219,62 +226,9 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 true,
             );
         }
-        StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
-        StudioAction::SetGlassPreset(bar, start, cal) => {
-            let p = opacity_patch(bar)
-                .opt(Opt::StartOpacity, crate::encode_flyout_opacity(start))
-                .opt(Opt::CalOpacity, crate::encode_flyout_opacity(cal));
-            submit(p);
-        }
-        StudioAction::StepOpacity(delta) if delta != 0 => {
-            let next = (st::bar_opacity() as i32 + delta as i32).clamp(0, 100) as u8;
-            submit(opacity_patch(next));
-        }
-        StudioAction::StepOpacity(_) => {}
-        StudioAction::StepFlyoutOpacity(o, delta) if delta != 0 => {
-            let cur = if o == Opt::StartOpacity { crate::start_opacity() } else { crate::cal_opacity() };
-            let next = (cur as i32 + delta as i32).clamp(crate::MIN_FLYOUT_OPACITY as i32, 100) as u8;
-            submit(patch.opt(o, crate::encode_flyout_opacity(next)));
-        }
-        StudioAction::StepFlyoutOpacity(_, _) => {}
-        StudioAction::SetAutoDarkMode(mode) => {
-            let mut cfg = autodark::config();
-            cfg.mode = mode;
-            if mode == AutoDarkMode::Schedule {
-                cfg.schedule_kind = ScheduleKind::SunriseSunset;
-                cfg.sun_lat_x10 = crate::weather::current_lat_x10();
-            }
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::SetScheduleKind(kind) => {
-            let mut cfg = autodark::config();
-            cfg.schedule_kind = kind;
-            if kind == ScheduleKind::SunriseSunset {
-                cfg.sun_lat_x10 = crate::weather::current_lat_x10();
-            }
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::CycleDayStyle => {
-            let mut cfg = autodark::config();
-            let pos = st::ALL.iter().position(|&s| s == cfg.day_style).unwrap_or(2);
-            cfg.day_style = st::ALL[(pos + 1) % st::ALL.len()];
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::CycleNightStyle => {
-            let mut cfg = autodark::config();
-            let pos = st::ALL.iter().position(|&s| s == cfg.night_style).unwrap_or(3);
-            cfg.night_style = st::ALL[(pos + 1) % st::ALL.len()];
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::StepLightMins(delta) => {
-            let mut cfg = autodark::config();
-            cfg.light_mins = ((cfg.light_mins as i32 + delta as i32).rem_euclid(1440)) as u16;
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::StepDarkMins(delta) => {
-            let mut cfg = autodark::config();
-            cfg.dark_mins = ((cfg.dark_mins as i32 + delta as i32).rem_euclid(1440)) as u16;
-            submit(patch.autodark(cfg));
+        StudioAction::DismissStatus => {
+            let mut s = studio.borrow_mut();
+            if !s.failed_save() { s.status_msg = None; }
         }
         StudioAction::ToggleAutoDarkOverride => {
             let cfg = autodark::config();
@@ -287,11 +241,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             crate::autodark_rt::sync_windows_global_theme(is_day);
             apply_window_frame(h);
             repaint_live_bar();
-        }
-        StudioAction::ToggleSyncGlobalApps => {
-            let mut cfg = autodark::config();
-            cfg.sync_global_apps = !cfg.sync_global_apps;
-            submit(patch.autodark(cfg));
         }
         StudioAction::SetStyle(style) => {
             let mut cfg = autodark::config();
@@ -325,7 +274,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
             submit(p);
         }
-        StudioAction::SetCorners(c) => submit(patch.corners(c)),
         StudioAction::PickColor(idx) => {
             let p = st::pal();
             if let Some(c) = ask_color(h, if idx == 0 { p.bg } else { p.accent }) {
@@ -337,53 +285,11 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             let p = st::pal();
             submit(patch.color(4, winrust_ui::ensure_contrast(p.accent, p.bg, 4.6)));
         }
-        StudioAction::SetSide(side) => submit(patch.side(side)),
-        StudioAction::ToggleFloating => submit(patch.floating(!st::floating())),
-        StudioAction::SetAutoHide(mode) => submit(patch.autohide(mode)),
-        StudioAction::SetBarSize(n) => submit(patch.bar_size(n)),
-        StudioAction::SetMonitor(dev) => submit(patch.user_file("topbar-bar-monitor.txt", (!dev.is_empty()).then(|| dev.into_bytes()))),
-        StudioAction::ToggleSecondBars => submit(patch.user_file("topbar-primary-only.txt", second::enabled().then(|| vec![b'1']))),
-        StudioAction::SetAlignLeft(left) => submit(patch.align_left(left)),
-        StudioAction::ToggleStartLeft => submit(patch.start_left(!st::start_left())),
-        StudioAction::SetStartGrid(cols, rows) => {
-            studio.borrow_mut().custom_start_grid = false;
-            submit(patch.start_pin_cols(cols).start_pin_rows(rows));
-        }
-        StudioAction::SetStartPinCols(cols) => submit(patch.start_pin_cols(cols)),
-        StudioAction::SetStartPinRows(rows) => submit(patch.start_pin_rows(rows)),
         StudioAction::ToggleCustomStartGrid => {
             studio.borrow_mut().custom_start_grid = true;
         }
-        StudioAction::ToggleStartWidget(idx) => {
-            let sp = crate::start_prefs::current();
-            let p = match idx {
-                0 => patch.start_weather(!sp.show_weather),
-                1 => patch.start_poetry(!sp.show_poetry),
-                2 => patch.start_pomo(!sp.show_pomo),
-                3 => patch.start_todo(!sp.show_todo),
-                4 => patch.start_media(!sp.show_media),
-                5 => patch.start_note(!sp.show_note),
-                _ => patch,
-            };
-            submit(p);
-        }
-        StudioAction::ToggleStartPowerBit(pid) => {
-            let next = crate::toggle_power_bit(crate::opt(Opt::HideStartPower), pid);
-            submit(patch.opt(Opt::HideStartPower, next));
-        }
-        StudioAction::SetClockHour(hour) => {
-            let f = clock_format::current();
-            submit(clock_format::Format { hour, ..f }.patch());
-        }
-        StudioAction::ToggleClockSeconds => submit(clock_format::current().with_seconds(!clock_format::seconds()).patch()),
-        StudioAction::ToggleClockWeekday => {
-            let f = clock_format::current();
-            submit(clock_format::Format { weekday: !f.weekday, ..f }.patch());
-        }
-        StudioAction::ToggleTrayAll => submit(patch.tray_all(!st::tray_all())),
         StudioAction::SetTrayFilter(f) => studio.borrow_mut().tray_filter = f,
         StudioAction::CollapseAllTrayToOverflow => submit(pillar_modules::collapse_patch()),
-        StudioAction::SetTrayRule(key, rule) => submit(patch.tray_rule(&key, Some(rule))),
         StudioAction::SetShortcutGroup(g) => studio.borrow_mut().shortcut_group = g,
         StudioAction::RecordShortcut(act) => {
             let mut s = studio.borrow_mut();
@@ -404,8 +310,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             };
             save::start(studio, save::Request::Resolve(other, key));
         }
-        StudioAction::ToggleOpt(o) => submit(patch.opt(o, u32::from(crate::opt(o) == 0))),
-        StudioAction::SetOpt(o, v) => submit(patch.opt(o, v)),
         StudioAction::SetLocation(idx) => {
             let idx = idx % crate::weather::CITIES.len();
             let mut cfg = autodark::config();
@@ -431,7 +335,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
             submit(patch.start_custom_city(name, lat_x100, lon_x100).autodark(cfg));
         }
-        StudioAction::SetCustomFont(face) => submit(patch.font(&face)),
         StudioAction::SetLang(l) => save::start(studio, save::Request::Language(l)),
         StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
         StudioAction::StartWatchdog => {
@@ -500,5 +403,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 save::start(studio, save::Request::Reset(6));
             }
         }
+        _ => unreachable!("draft and retry actions are handled before dispatch"),
     }
 }

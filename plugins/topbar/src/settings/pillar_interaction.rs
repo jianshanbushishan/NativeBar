@@ -43,7 +43,7 @@ pub(super) fn draw_shortcuts(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: 
             let mut row = FlexRow::new(inner.next(m.ctrl_h), m.px(6));
             let reset_r = row.take_right(m.px(96));
             state.bind(4099, StudioAction::ResetAllShortcuts);
-            draw_button(ctx, 4099, reset_r, t!("Сбросить", "Reset All", zh: "全部默认"), ButtonKind::Subtle, !state.locked);
+            draw_button(ctx, 4099, reset_r, t!("Сбросить", "Reset All", zh: "全部默认"), ButtonKind::Subtle, !state.locked && state.pending_save.is_none());
 
             let sr = row.take_left(m.px(140).min(row.remaining().w() / 3));
             state.bind(4096, StudioAction::FocusShortcutSearch);
@@ -95,8 +95,8 @@ pub(super) fn draw_shortcuts(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: 
                 t!("Замен.", "Take", zh: "替换"),
                 t!("Обмен", "Swap", zh: "互换"),
             ];
-            for (idx, act) in visible_acts.into_iter().enumerate() {
-                let base = 4100 + (idx as u32) * 4;
+            for act in visible_acts {
+                let base = 4100 + (act as u32) * 4;
                 let rec_id = base;
                 let clr_id = base + 1;
                 let rep_id = base + 2;
@@ -129,7 +129,7 @@ pub(super) fn draw_shortcuts(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: 
                     is_rec,
                     conflict_msg.as_deref(),
                     action_labels,
-                    !state.locked,
+                    !state.locked && state.pending_save.is_none(),
                 );
             }
         },

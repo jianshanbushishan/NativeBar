@@ -2,11 +2,32 @@
 
 use super::*;
 
-static SHELL_PIN_NAMES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-
-fn shell_pin_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
-    SHELL_PIN_NAMES.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct NameCache {
+    generation: u64,
+    ready: HashMap<String, Option<String>>,
+    pending: HashSet<String>,
 }
+
+static CACHE: std::sync::LazyLock<Mutex<NameCache>> = std::sync::LazyLock::new(|| Mutex::new(NameCache::default()));
+struct Lookup { id: String, key: String, generation: u64 }
+
+// Separate from the identity STA. A slow AppsFolder provider must not hold
+// the pin action in "checking" or delay a user's save.
+static WORK: crate::shared::StaWorker<Lookup, ()> = crate::shared::StaWorker::new(
+    std::time::Duration::from_secs(1), || (), |_, req, _| {
+        if req.generation != APPS_GEN.load(Acquire) { return; }
+        let name = query_shell_apps_folder_name(&req.id);
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if req.generation != cache.generation || req.generation != APPS_GEN.load(Acquire) { return; }
+        cache.pending.remove(&req.key);
+        let redraw = name.is_some();
+        if cache.ready.len() >= 128 { cache.ready.clear(); }
+        cache.ready.insert(req.key, name);
+        drop(cache);
+        let hw = start_hwnd();
+        if redraw && !hw.is_null() { unsafe { PostMessageW(hw, WM_APP_APPS, 0, 0); } }
+    });
 
 /// Returns the AUMID portion of a `shell:AppsFolder\<AUMID>` path (case-insensitive prefix).
 pub(in crate::fly) fn strip_apps_folder_prefix(path: &str) -> Option<&str> {
@@ -121,38 +142,36 @@ fn query_shell_apps_folder_name(aumid: &str) -> Option<String> {
     }
 }
 
-/// Looks up a `shell:AppsFolder\<AUMID>` display name from `APP_NAMES` or the cached Shell lookup table.
-/// If `allow_shell` is true and the AUMID is not cached yet, queries the Shell once and caches the result.
-fn lookup_apps_folder_name(aumid: &str, allow_shell: bool) -> Option<String> {
+/// Memory-only lookup. On a miss the UI immediately paints the readable
+/// AUMID fallback and coalesces visible-name requests until the STA replies.
+fn lookup_apps_folder_name(aumid: &str) -> Option<String> {
     let key = aumid.to_lowercase();
-    if let Ok(guard) = APP_NAMES.try_lock() {
-        if let Some(name) = guard.as_ref().and_then(|ids| ids.get(&key)).cloned() {
-            return Some(name);
-        }
+    if let Ok(guard) = APP_NAMES.try_lock()
+        && let Some(name) = guard.as_ref().and_then(|ids| ids.get(&key)).cloned()
+    {
+        return Some(name);
     }
-    if let Some(cached) = shell_pin_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
-        return cached;
+    let generation = APPS_GEN.load(Acquire);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if generation != cache.generation {
+        *cache = NameCache { generation, ..Default::default() };
     }
-    if !allow_shell {
-        return None;
+    if let Some(name) = cache.ready.get(&key) { return name.clone(); }
+    if cache.pending.len() >= 48 || !cache.pending.insert(key.clone()) { return None; }
+    drop(cache);
+    if !WORK.submit(Lookup { id: aumid.into(), key: key.clone(), generation }) {
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).pending.remove(&key);
     }
-    let resolved = query_shell_apps_folder_name(aumid);
-    shell_pin_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, resolved.clone());
-    resolved
+    None
 }
 
-/// Pre-resolves Shell display names for any pinned `shell:AppsFolder\...` entries before `APPS` is locked for paint.
+/// Prime the first page. Other pages and open folders ask only for visible rows.
 pub(in crate::fly) fn warm_pin_names(items: &[crate::start_pins::StartItem]) {
-    let mut paths = Vec::new();
-    for item in items {
-        match item {
-            crate::start_pins::StartItem::App(p) => paths.push(p.as_str()),
-            crate::start_pins::StartItem::Group { apps, .. } => paths.extend(apps.iter().map(String::as_str)),
-        }
-    }
-    for path in paths {
-        if let Some(aumid) = strip_apps_folder_prefix(path) {
-            let _ = lookup_apps_folder_name(aumid, true);
+    for item in items.iter().take(crate::start_prefs::current().pins_per_page()) {
+        if let crate::start_pins::StartItem::App(path) = item
+            && let Some(aumid) = strip_apps_folder_prefix(path)
+        {
+            let _ = lookup_apps_folder_name(aumid);
         }
     }
 }
@@ -179,7 +198,7 @@ pub(super) fn resolve_pin_name_with(
 /// Resolves a pinned Start item's display name: indexed `apps` first, then cached Shell display name for UWP pins,
 /// then a readable AUMID fallback (never `"Microsoft"` from `file_stem()`).
 pub(in crate::fly) fn app_name_for_path(apps: &[AppEntry], path: &str) -> String {
-    resolve_pin_name_with(apps, path, |aumid| lookup_apps_folder_name(aumid, false))
+    resolve_pin_name_with(apps, path, lookup_apps_folder_name)
 }
 
 #[cfg(test)]
@@ -187,7 +206,7 @@ mod tests {
     use super::*;
 
     fn app_entry(name: &str, path: &str) -> AppEntry {
-        AppEntry::new(name.to_string(), wide(path))
+        AppEntry::new(name.to_string(), path.into())
     }
 
     #[test]

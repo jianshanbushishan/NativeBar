@@ -67,7 +67,7 @@ impl Format {
 }
 
 pub(crate) fn toggle_seconds() {
-    unsafe { wnd::edit(current().with_seconds(!seconds()).patch()); }
+    unsafe { wnd::toggle_seconds(); }
 }
 
 pub(crate) fn reload() -> bool {
@@ -151,7 +151,11 @@ fn effective_seconds(format: Format, system: bool) -> bool {
 }
 
 pub(crate) fn seconds() -> bool {
-    effective_seconds(CURRENT.get(), SHOW_SECONDS.get())
+    shows_seconds(CURRENT.get())
+}
+
+pub(super) fn shows_seconds(format: Format) -> bool {
+    effective_seconds(format, SHOW_SECONDS.get())
 }
 
 #[cfg(test)]

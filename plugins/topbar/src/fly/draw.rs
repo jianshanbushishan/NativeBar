@@ -102,7 +102,12 @@ thread_local! { static CANVAS: RefCell<crate::surface::Surface> = RefCell::defau
 
 pub(super) fn take_canvas() -> crate::surface::Surface { CANVAS.take() }
 
-pub(super) fn release_canvas() { CANVAS.take(); forget_moving(); }
+pub(super) fn release_canvas() {
+    pages::start_weather::reset_widths();
+    let canvas = CANVAS.take();
+    if !canvas.dc.is_null() { crate::residency::after_burst(); }
+    forget_moving();
+}
 
 pub(super) fn cached_canvas_dc() -> HDC { CANVAS.with_borrow(|s| s.dc) }
 
@@ -162,22 +167,33 @@ pub(in crate::fly) unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::S
     let gt = glass_tokens();
     let cal_rgn = k == Kind::Cal;
     let shell_rad = if cal_rgn { sc(28) } else { sc(16) };
-    // Full-bleed vertical frosted shell gradient (`t.top` -> `t.bottom`) so Win11 DWM rounded
-    // corners clip cleanly without dark fringes; Calendar clips via rounded region (`sc(28)`).
-    if cal_rgn {
-        fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, shell_rad);
-        let rim = RECT { left: cr.left, top: cr.top, right: cr.right - 1, bottom: cr.bottom - 1 };
-        fill_outline_alpha(dc, rim, 0, argb(gt.shell_dwm_border, 255), 1.0, shell_rad);
-        let inner = inset(rim, 1);
-        fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
-    } else {
-        fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, 0);
-        // Delicate luminous inner glass rim (`rgba(255,255,255,0.72)` light / `0.11` dark)
-        let inner = RECT { left: cr.left + 1, top: cr.top + 1, right: cr.right - 2, bottom: cr.bottom - 2 };
-        fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
+    // Start paints opaque rectangles over the right column and footer. Keep the full gradient
+    // coordinates, but rasterize only the visible portion. Search uses the whole background.
+    let clip = if k == Kind::Start && !app_search::showing() { SaveDC(dc) } else { 0 };
+    let shell_visible = if clip == 0 { true } else {
+        let b = start_bento::bento_compute();
+        let right = if b.cabin_x > 0 { sc(b.cabin_x) } else { cr.right };
+        IntersectClipRect(dc, 0, 0, right, sc(b.footer_y)) != NULLREGION
+    };
+    if shell_visible {
+        // Full-bleed vertical frosted shell gradient (`t.top` -> `t.bottom`) so Win11 DWM rounded
+        // corners clip cleanly without dark fringes; Calendar clips via rounded region (`sc(28)`).
+        if cal_rgn {
+            fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, shell_rad);
+            let rim = RECT { left: cr.left, top: cr.top, right: cr.right - 1, bottom: cr.bottom - 1 };
+            fill_outline_alpha(dc, rim, 0, argb(gt.shell_dwm_border, 255), 1.0, shell_rad);
+            let inner = inset(rim, 1);
+            fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
+        } else {
+            fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, 0);
+            // Delicate luminous inner glass rim (`rgba(255,255,255,0.72)` light / `0.11` dark)
+            let inner = RECT { left: cr.left + 1, top: cr.top + 1, right: cr.right - 2, bottom: cr.bottom - 2 };
+            fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
+        }
+        // Restrained 1px top frosted-glass catchlight fading gently at left & right edges
+        draw_top_catchlight(dc, cr.left + sc(20), cr.right - sc(20), cr.top + 1, gt.shell_spec_argb);
     }
-    // Restrained 1px top frosted-glass catchlight fading gently at left & right edges
-    draw_top_catchlight(dc, cr.left + sc(20), cr.right - sc(20), cr.top + 1, gt.shell_spec_argb);
+    if clip != 0 { RestoreDC(dc, clip); }
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (ui_face(), winrust_common::style::icon_face());
     let mut font = |f, px, wt| canvas.font(f, sc(px), wt);

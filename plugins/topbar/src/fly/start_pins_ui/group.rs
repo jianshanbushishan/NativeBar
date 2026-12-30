@@ -116,14 +116,10 @@ pub(in crate::fly) fn move_pin_group_sel(wp: usize) -> bool {
 }
 
 pub(in crate::fly) unsafe fn launch_path(path: &str) {
-    let store_name = lock_apps().iter().find(|a| a.path_str.eq_ignore_ascii_case(path) && a.is_store).map(|a| a.name.clone());
-    if let Some(name) = store_name {
-        bump_name(&name);
-    }
     launch_from_start(&wide(path));
 }
 
-pub(super) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
+pub(in crate::fly) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
     let item = lock_pins().items.get(idx).cloned();
     match item {
         Some(crate::start_pins::StartItem::App(path)) => {

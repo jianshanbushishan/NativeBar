@@ -13,7 +13,9 @@ thread_local! {
 /// Whether going from `old` to `new` under the pointer changes nothing but the highlight of rows of the list or pinned
 /// tiles (a power button also changes the hint beside it).
 fn rows_only(old: Option<Act>, new: Option<Act>) -> bool {
-    [old, new].iter().all(|a| matches!(a, None | Some(Act::PinItem(_))))
+    [old, new].iter().all(|a| matches!(a, None | Some(Act::StartAll | Act::PinItem(_) | Act::StartWeatherCity
+        | Act::PomoToggle | Act::PomoReset | Act::PomoMode(_) | Act::StartPinPage(_)
+        | Act::StartLightDark | Act::StartThemeToggle | Act::StartOpenSettings | Act::Media(_))))
 }
 
 /// The pointer went from `old` to `new`: repaints what that changes.

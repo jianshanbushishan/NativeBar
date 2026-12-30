@@ -90,8 +90,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
     if l.clock.1 <= l.clock.0 { return; }
     let cb = side_clock_rect(cr.right, l.clock.0, l.clock.1, titles, sc(NARROW_PAD_X), sc(6));
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
-    paint_vert_clock(dc, cb, f_bold, f_small);
+    super::apps_damage::clock(BAR.load(Relaxed) as HWND, dc, cb, hot, false, f_bold, f_small);
 }
 
 

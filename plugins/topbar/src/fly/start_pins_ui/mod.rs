@@ -124,6 +124,28 @@ pub(super) fn lock_pins() -> std::sync::MutexGuard<'static, crate::start_pins::P
     PIN_LAYOUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Pin fixtures, wheel tests and real panel tests all touch the same process-wide layout.
+/// Keep the lease through teardown and restore the snapshot even on assertion failure.
+#[cfg(test)]
+pub(super) fn pin_test_guard() -> impl Drop {
+    static LOCK: Mutex<()> = Mutex::new(());
+    struct Fixture {
+        _lease: std::sync::MutexGuard<'static, ()>,
+        saved: crate::start_pins::PinLayout,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let mut pins = lock_pins();
+            *pins = std::mem::take(&mut self.saved);
+            start::reset_pin_fixture();
+            PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+        }
+    }
+    let lease = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    start::reset_pin_fixture();
+    Fixture { _lease: lease, saved: lock_pins().clone() }
+}
+
 pub(super) struct CatalogGuard(std::sync::MutexGuard<'static, std::sync::Arc<Vec<AppEntry>>>);
 
 impl std::ops::Deref for CatalogGuard {
@@ -173,7 +195,7 @@ mod names;
 mod rename;
 
 pub(in crate::fly) use names::{app_name_for_path, warm_pin_names};
-pub(in crate::fly) use group::{activate_pin_group_sel, char_byte_idx, close_pin_group, end_group_rename_drag, group_card_rect, group_member_rect, group_title_rect, group_visible_rows, launch_path, move_pin_group_sel, open_group_snapshot, open_group_snapshot_for_h, scroll_pin_group};
+pub(in crate::fly) use group::{activate_pin_item, activate_pin_group_sel, char_byte_idx, close_pin_group, end_group_rename_drag, group_card_rect, group_member_rect, group_title_rect, group_visible_rows, launch_path, move_pin_group_sel, open_group_snapshot, open_group_snapshot_for_h, scroll_pin_group};
 pub(in crate::fly) use rename::{commit_group_rename, handle_group_rename_char, handle_group_rename_key, handle_group_rename_move, start_group_rename};
 pub(in crate::fly) use drag::{cancel_pin_drag, clear_tile_glide, drag_crossed, group_member_glide_key, live_pin_drag, pin_drop_preview, pin_item_glide_key, sync_start_after_pin_change, tile_glide_offset};
 pub(in crate::fly) use drag_drop::finish_pin_drag;

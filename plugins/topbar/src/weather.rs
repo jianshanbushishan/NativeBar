@@ -7,7 +7,6 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicBool;
-#[cfg(not(test))]
 use std::time::Duration;
 use std::{sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}}, time::Instant};
 #[cfg(not(test))]
@@ -20,20 +19,17 @@ pub(crate) enum WeatherKind { Clear, PartlyCloudy, Cloudy, Rain, Snow }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CityPreset {
     pub(crate) name: &'static str, pub(crate) lat: f32, pub(crate) lon: f32,
-    pub(crate) fallback_temp: i32, pub(crate) fallback_hi: i32, pub(crate) fallback_lo: i32,
-    pub(crate) fallback_kind: WeatherKind, pub(crate) fallback_aqi: &'static str,
-    pub(crate) fallback_hum: u8, pub(crate) fallback_wind: &'static str, pub(crate) fallback_slots: [i32; 4],
 }
 
 pub(crate) const CITIES: &[CityPreset] = &[
-    CityPreset { name: "杭州 · 西湖", lat: 30.27, lon: 120.15, fallback_temp: 14, fallback_hi: 16, fallback_lo: 8, fallback_kind: WeatherKind::PartlyCloudy, fallback_aqi: "优 32", fallback_hum: 58, fallback_wind: "东南 2级", fallback_slots: [14, 16, 13, 10] },
-    CityPreset { name: "北京 · 朝阳", lat: 39.92, lon: 116.44, fallback_temp: 5, fallback_hi: 7, fallback_lo: -3, fallback_kind: WeatherKind::Clear, fallback_aqi: "优 28", fallback_hum: 34, fallback_wind: "北风 3级", fallback_slots: [5, 7, 3, -1] },
-    CityPreset { name: "上海 · 静安", lat: 31.23, lon: 121.45, fallback_temp: 15, fallback_hi: 17, fallback_lo: 9, fallback_kind: WeatherKind::Cloudy, fallback_aqi: "良 46", fallback_hum: 64, fallback_wind: "东风 2级", fallback_slots: [15, 17, 14, 11] },
-    CityPreset { name: "深圳 · 南山", lat: 22.53, lon: 113.93, fallback_temp: 23, fallback_hi: 25, fallback_lo: 18, fallback_kind: WeatherKind::PartlyCloudy, fallback_aqi: "优 26", fallback_hum: 68, fallback_wind: "微风 2级", fallback_slots: [23, 25, 22, 20] },
-    CityPreset { name: "成都 · 武侯", lat: 30.64, lon: 104.04, fallback_temp: 12, fallback_hi: 14, fallback_lo: 7, fallback_kind: WeatherKind::Cloudy, fallback_aqi: "良 52", fallback_hum: 72, fallback_wind: "微风 1级", fallback_slots: [12, 14, 11, 9] },
-    CityPreset { name: "南京 · 玄武", lat: 32.05, lon: 118.80, fallback_temp: 11, fallback_hi: 13, fallback_lo: 4, fallback_kind: WeatherKind::Clear, fallback_aqi: "优 36", fallback_hum: 51, fallback_wind: "东北 2级", fallback_slots: [11, 13, 10, 6] },
-    CityPreset { name: "武汉 · 武昌", lat: 30.55, lon: 114.32, fallback_temp: 13, fallback_hi: 15, fallback_lo: 6, fallback_kind: WeatherKind::PartlyCloudy, fallback_aqi: "良 48", fallback_hum: 60, fallback_wind: "东南 2级", fallback_slots: [13, 15, 12, 8] },
-    CityPreset { name: "西安 · 雁塔", lat: 34.22, lon: 108.95, fallback_temp: 9, fallback_hi: 11, fallback_lo: 1, fallback_kind: WeatherKind::Clear, fallback_aqi: "良 54", fallback_hum: 42, fallback_wind: "西风 2级", fallback_slots: [9, 11, 7, 3] },
+    CityPreset { name: "杭州 · 西湖", lat: 30.27, lon: 120.15 },
+    CityPreset { name: "北京 · 朝阳", lat: 39.92, lon: 116.44 },
+    CityPreset { name: "上海 · 静安", lat: 31.23, lon: 121.45 },
+    CityPreset { name: "深圳 · 南山", lat: 22.53, lon: 113.93 },
+    CityPreset { name: "成都 · 武侯", lat: 30.64, lon: 104.04 },
+    CityPreset { name: "南京 · 玄武", lat: 32.05, lon: 118.80 },
+    CityPreset { name: "武汉 · 武昌", lat: 30.55, lon: 114.32 },
+    CityPreset { name: "西安 · 雁塔", lat: 34.22, lon: 108.95 },
 ];
 
 const PRESET_META: &[(&str, &str, &str)] = &[
@@ -96,6 +92,8 @@ pub(crate) struct WeatherSnapshot {
     pub(crate) slots: [(String, i32, WeatherKind); 4],
     #[allow(dead_code)]
     pub(crate) live: bool,
+    pub(crate) observed: String,
+    fetched: u64,
 }
 
 impl WeatherKind {
@@ -136,46 +134,10 @@ fn current_loc_key() -> LocKey {
     LocKey { name, lat_x100: to_x100(lat, 9000.0), lon_x100: to_x100(lon, 18000.0), preset_idx }
 }
 
-fn default_slot_labels() -> [String; 3] {
-    let h = unsafe {
-        let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
-        st.wHour as u32
-    };
-    [format!("{:02}:00", (h + 3) % 24), format!("{:02}:00", (h + 6) % 24), format!("{:02}:00", (h + 9) % 24)]
-}
-
-fn fallback_snapshot_for(loc: &LocKey) -> WeatherSnapshot {
-    let now_lbl = t!("Сейчас", "Now", zh: "现在", tw: "現在").to_string();
-    let hrs = default_slot_labels();
-    if let Some(idx) = loc.preset_idx {
-        let idx = idx % CITIES.len();
-        let c = CITIES[idx];
-        let k = c.fallback_kind;
-        let k2 = if k == WeatherKind::PartlyCloudy { WeatherKind::Clear } else { k };
-        return WeatherSnapshot {
-            city_idx: idx, city: c.name.to_string(),
-            lat_x100: to_x100(c.lat, 9000.0), lon_x100: to_x100(c.lon, 18000.0),
-            temp: c.fallback_temp, high: c.fallback_hi, low: c.fallback_lo, kind: k, desc: k.label(),
-            aqi: c.fallback_aqi.to_string(), humidity: c.fallback_hum, wind: c.fallback_wind.to_string(),
-            slots: [(now_lbl, c.fallback_slots[0], k), (hrs[0].clone(), c.fallback_slots[1], k2), (hrs[1].clone(), c.fallback_slots[2], k), (hrs[2].clone(), c.fallback_slots[3], WeatherKind::Clear)],
-            live: false,
-        };
-    }
-    let k = WeatherKind::PartlyCloudy;
-    WeatherSnapshot {
-        city_idx: 0, city: loc.name.clone(), lat_x100: loc.lat_x100, lon_x100: loc.lon_x100,
-        temp: 18, high: 22, low: 13, kind: k, desc: k.label(),
-        aqi: "—".to_string(), humidity: 55, wind: wind_level(8.0),
-        slots: [(now_lbl, 18, k), (hrs[0].clone(), 21, WeatherKind::Clear), (hrs[1].clone(), 19, k), (hrs[2].clone(), 15, WeatherKind::Clear)],
-        live: false,
-    }
-}
-
-struct WeatherCache { loc: LocKey, snap: Option<WeatherSnapshot>, last_fetch: Option<Instant>, disk_loaded: bool }
+struct WeatherCache { loc: LocKey, snap: Option<WeatherSnapshot>, last_fetch: Option<Instant> }
 static STATE: Mutex<WeatherCache> = Mutex::new(WeatherCache {
     loc: LocKey { name: String::new(), lat_x100: 0, lon_x100: 0, preset_idx: None },
-    snap: None, last_fetch: None, disk_loaded: false,
+    snap: None, last_fetch: None,
 });
 
 struct GeocodeState { query: String, searching: bool, results: Vec<CityCandidate>, error: Option<&'static str> }
@@ -201,11 +163,6 @@ pub(crate) fn current_location() -> (String, f32, f32, Option<usize>) {
     let idx = (prefs.weather_city as usize) % CITIES.len();
     let c = CITIES[idx];
     (c.name.to_string(), c.lat, c.lon, Some(idx))
-}
-
-/// Latitude in tenths of a degree (`i16`) for the active location (custom city or preset).
-pub(crate) fn current_lat_x10() -> i16 {
-    (current_location().1 * 10.0).round().clamp(-600.0, 600.0) as i16
 }
 
 /// Short label for Studio: custom city name if set, otherwise localized preset short name.
@@ -376,7 +333,7 @@ pub(crate) fn select_preset(idx: usize) {
     let idx = idx % CITIES.len();
     #[cfg(not(test))]
     {
-        let mut prefs = crate::start_prefs::current();
+        let mut prefs = crate::start_prefs::reload();
         prefs.weather_city = idx as u8;
         prefs.weather_city_name.clear();
         prefs.weather_lat_x100 = 0;
@@ -399,7 +356,7 @@ pub(crate) fn select_custom(name: &str, lat: f32, lon: f32) {
     let (lat_x100, lon_x100) = (to_x100(lat, 9000.0), to_x100(lon, 18000.0));
     #[cfg(not(test))]
     {
-        let mut prefs = crate::start_prefs::current();
+        let mut prefs = crate::start_prefs::reload();
         prefs.weather_city_name = clean;
         prefs.weather_lat_x100 = lat_x100;
         prefs.weather_lon_x100 = lon_x100;
@@ -413,52 +370,90 @@ pub(crate) fn select_custom(name: &str, lat: f32, lon: f32) {
     on_location_changed();
 }
 
-pub(crate) fn snapshot() -> WeatherSnapshot {
+pub(crate) fn snapshot() -> Option<WeatherSnapshot> {
     let loc = current_loc_key();
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if !st.disk_loaded {
-        st.disk_loaded = true;
-        st.loc = loc.clone();
-        #[cfg(not(test))]
-        if let Ok(raw) = read_or_missing(&crate::appdata_file("topbar-weather.txt")) {
-            if let Some(loaded) = decode_cache(&raw, &loc) { st.snap = Some(loaded); }
-        }
-    }
-    if st.loc != loc { st.loc = loc.clone(); st.snap = None; st.last_fetch = None; }
-    st.snap.clone().unwrap_or_else(|| fallback_snapshot_for(&loc))
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if st.loc != loc { return None; }
+    let mut snap = st.snap.clone()?;
+    let age = now().checked_sub(snap.fetched)?;
+    if age > 86400 { return None; }
+    snap.live &= age < REFRESH_SECS;
+    Some(snap)
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+const REFRESH_SECS: u64 = 1800;
+
+// Preserve the original refresh deadline across a bar restart. A cache hit
+// must not grant the forecast another full interval on every launch.
+fn cached_fetch_time(fetched: u64, wall: u64, at: Instant) -> Option<Instant> {
+    let age = wall.checked_sub(fetched)?;
+    if age >= REFRESH_SECS { return None; }
+    at.checked_sub(Duration::from_secs(age))
+}
+
+#[test]
+fn restarting_reuses_only_the_remaining_forecast_interval() {
+    let at = Instant::now() + Duration::from_secs(3600);
+    assert_eq!(cached_fetch_time(100, 100, at), Some(at));
+    assert_eq!(cached_fetch_time(100, 1899, at), Some(at - Duration::from_secs(1799)));
+    assert_eq!(cached_fetch_time(100, 1900, at), None);
+    assert_eq!(cached_fetch_time(101, 100, at), None);
 }
 
 pub(crate) fn trigger_refresh_if_stale() {
     #[cfg(not(test))]
     {
         let loc = current_loc_key();
-        let should = {
+        let read_disk = {
             let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             if st.loc != loc {
-                st.loc = loc.clone(); st.snap = None; st.last_fetch = None; true
-            } else {
-                st.last_fetch.is_none_or(|t| t.elapsed() >= Duration::from_secs(1800))
+                st.loc = loc.clone(); st.snap = None; st.last_fetch = None;
             }
+            if st.last_fetch.is_some_and(|t| t.elapsed() < Duration::from_secs(REFRESH_SECS))
+                || FETCHING.swap(true, Relaxed) { return; }
+            st.snap.is_none()
         };
-        if !should || FETCHING.swap(true, Relaxed) { return; }
-        std::thread::spawn(move || {
-            let res = fetch_open_meteo(&loc);
-            let retrigger = {
+        if !crate::shared::spawn(move || {
+            let file = crate::appdata_file("topbar-weather.txt");
+            let mut fresh = false;
+            if read_disk && let Ok(raw) = read_or_missing(&file)
+                && let Some(cached) = decode_cache(&raw, &loc) {
                 let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 if st.loc == loc {
-                    st.last_fetch = Some(Instant::now());
-                    if let Some(snap) = res {
-                        let _ = write_atomic_bytes(&crate::appdata_file("topbar-weather.txt"), encode_cache(&snap).as_bytes());
-                        st.snap = Some(snap);
-                        GEN.fetch_add(1, Relaxed);
-                    }
-                    false
-                } else { true }
-            };
+                    st.last_fetch = cached_fetch_time(cached.fetched, now(), Instant::now());
+                    fresh = st.last_fetch.is_some();
+                    st.snap = Some(cached);
+                    GEN.fetch_add(1, Relaxed);
+                }
+            }
+            if !fresh && current_loc_key() == loc {
+                refresh_forecast(&loc, &file);
+            }
             FETCHING.store(false, Relaxed);
-            if retrigger { trigger_refresh_if_stale(); }
-        });
+            if current_loc_key() != loc { trigger_refresh_if_stale(); }
+        }) { FETCHING.store(false, Relaxed); }
     }
+}
+
+#[cfg(not(test))]
+fn refresh_forecast(loc: &LocKey, file: &std::path::Path) {
+    let res = fetch_open_meteo(loc);
+    let encoded = res.as_ref().map(encode_cache);
+    let same = {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if &st.loc == loc {
+            st.last_fetch = Some(Instant::now());
+            if res.is_some() { st.snap = res; }
+            else if let Some(old) = &mut st.snap { old.live = false; }
+            GEN.fetch_add(1, Relaxed);
+            true
+        } else { false }
+    };
+    if same && let Some(raw) = encoded { let _ = winrust_common::launch::as_user(|| write_atomic_bytes(file, raw.as_bytes())); }
 }
 
 fn cache_sig(name: &str, lat_x100: i32, lon_x100: i32) -> String {
@@ -467,32 +462,34 @@ fn cache_sig(name: &str, lat_x100: i32, lon_x100: i32) -> String {
 
 fn encode_cache(s: &WeatherSnapshot) -> String {
     format!(
-        "v2\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{}\n",
+        "v3\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{}\t{}\t{}\t{},{},{}\n",
         cache_sig(&s.city, s.lat_x100, s.lon_x100), s.temp, s.high, s.low, s.kind as u8, s.humidity,
         s.wind.replace('\t', " "), s.aqi.replace('\t', " "),
         s.slots[0].1, s.slots[1].1, s.slots[2].1, s.slots[3].1,
+        s.fetched, s.observed, s.slots[1].0, s.slots[2].0, s.slots[3].0,
     )
 }
 
 fn decode_cache(raw: &str, want: &LocKey) -> Option<WeatherSnapshot> {
     let f: Vec<&str> = raw.lines().next()?.trim().split('\t').collect();
-    if f.len() < 10 || f[0] != "v2" || f[1] != cache_sig(&want.name, want.lat_x100, want.lon_x100) { return None; }
+    if f.len() != 13 || f[0] != "v3" || f[1] != cache_sig(&want.name, want.lat_x100, want.lon_x100) { return None; }
     let (temp, high, low) = (f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?);
     let kind = match f[5].parse::<u8>().ok()? {
         0 => WeatherKind::Clear, 1 => WeatherKind::PartlyCloudy, 2 => WeatherKind::Cloudy,
-        3 => WeatherKind::Rain, 4 => WeatherKind::Snow, _ => WeatherKind::PartlyCloudy,
+        3 => WeatherKind::Rain, 4 => WeatherKind::Snow, _ => return None,
     };
     let (humidity, wind, aqi) = (f[6].parse().ok()?, f[7].to_string(), f[8].to_string());
-    let nums: Vec<i32> = f[9].split(',').filter_map(|s| s.parse().ok()).collect();
-    if nums.len() < 4 { return None; }
-    let now_lbl = t!("Сейчас", "Now", zh: "现在", tw: "現在").to_string();
-    let hrs = default_slot_labels();
+    let nums: Vec<i32> = f[9].split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+    let fetched = f[10].parse().ok()?;
+    let hrs: Vec<_> = f[12].split(',').map(str::to_string).collect();
+    if nums.len() != 4 || hrs.len() != 3 || now().checked_sub(fetched)? > 86400 { return None; }
+    let now_lbl = f[11].get(11..16)?.to_string();
     Some(WeatherSnapshot {
         city_idx: want.preset_idx.unwrap_or(0), city: want.name.clone(),
         lat_x100: want.lat_x100, lon_x100: want.lon_x100,
         temp, high, low, kind, desc: kind.label(), aqi, humidity, wind,
         slots: [(now_lbl, nums[0], kind), (hrs[0].clone(), nums[1], kind), (hrs[1].clone(), nums[2], kind), (hrs[2].clone(), nums[3], kind)],
-        live: true,
+        live: false, fetched, observed: f[11].to_owned(),
     })
 }
 
@@ -505,34 +502,32 @@ pub(crate) fn parse_open_meteo(json: &str, city_idx: usize) -> Option<WeatherSna
 }
 
 fn parse_open_meteo_for(json: &str, name: &str, lat_x100: i32, lon_x100: i32, preset_idx: Option<usize>) -> Option<WeatherSnapshot> {
-    let cur = &json[json.find("\"current\":{")?..];
+    let object = |key: &str| json.split_once(key)?.1.trim_start().strip_prefix('{')?.split_once('}').map(|p| p.0);
+    let cur = object("\"current\":")?;
+    let hourly = object("\"hourly\":")?;
+    let daily = object("\"daily\":")?;
+    let observed = extract_json_str(cur, "\"time\"")?;
     let temp = extract_num(cur, "\"temperature_2m\":")?.round() as i32;
-    let hum = extract_num(cur, "\"relative_humidity_2m\":").unwrap_or(55.0).clamp(0.0, 100.0).round() as u8;
-    let kind = WeatherKind::from_wmo(extract_num(cur, "\"weather_code\":").unwrap_or(1.0).round() as i32);
-    let wind_kmh = extract_num(cur, "\"wind_speed_10m\":").unwrap_or(8.0);
-    let mut slots_t = [temp, temp + 1, temp - 1, temp - 3];
-    if let Some(hpos) = json.find("\"hourly\":{") {
-        if let Some(arr) = extract_num_array(&json[hpos..], "\"temperature_2m\":[") {
-            let now_h = unsafe {
-                let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
-                windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
-                st.wHour as usize
-            };
-            for (k, offset) in [0usize, 3, 6, 9].into_iter().enumerate() {
-                if let Some(&v) = arr.get(now_h + offset).or_else(|| arr.get(offset)) { slots_t[k] = v.round() as i32; }
-            }
-        }
-    }
-    let high = slots_t.iter().copied().max().unwrap_or(temp).max(temp + 1);
-    let low = slots_t.iter().copied().min().unwrap_or(temp).min(temp - 2);
-    let now_lbl = t!("Сейчас", "Now", zh: "现在", tw: "現在").to_string();
-    let hrs = default_slot_labels();
-    let aqi = preset_idx.map(|i| CITIES[i % CITIES.len()].fallback_aqi).unwrap_or("—").to_string();
+    let hum = extract_num(cur, "\"relative_humidity_2m\":")?.clamp(0.0, 100.0).round() as u8;
+    let kind = WeatherKind::from_wmo(extract_num(cur, "\"weather_code\":")?.round() as i32);
+    let wind_kmh = extract_num(cur, "\"wind_speed_10m\":")?;
+    let high = extract_num(daily, "\"temperature_2m_max\":[")?.round() as i32;
+    let low = extract_num(daily, "\"temperature_2m_min\":[")?.round() as i32;
+    let times: Vec<_> = hourly.split_once("\"time\":[")?.1.split_once(']')?.0
+        .split(',').map(|s| s.trim().trim_matches('"')).collect();
+    let values: Vec<_> = hourly.split_once("\"temperature_2m\":[")?.1.split_once(']')?.0.split(',').collect();
+    let prefix = observed.get(..13)?;
+    let start = times.iter().position(|t| t.starts_with(prefix))?;
+    let slot = |offset: usize| {
+        let i = start + offset;
+        let v = values.get(i)?.trim().parse::<f32>().ok()?;
+        Some((times.get(i)?.get(11..16)?.to_string(), v.round() as i32, kind))
+    };
+    let slots = [(observed.get(11..16)?.to_owned(), temp, kind), slot(3)?, slot(6)?, slot(9)?];
     Some(WeatherSnapshot {
         city_idx: preset_idx.unwrap_or(0), city: name.to_string(), lat_x100, lon_x100,
-        temp, high, low, kind, desc: kind.label(), aqi, humidity: hum, wind: wind_level(wind_kmh),
-        slots: [(now_lbl, slots_t[0], kind), (hrs[0].clone(), slots_t[1], kind), (hrs[1].clone(), slots_t[2], kind), (hrs[2].clone(), slots_t[3], kind)],
-        live: true,
+        temp, high, low, kind, desc: kind.label(), aqi: "—".into(), humidity: hum, wind: wind_level(wind_kmh),
+        slots, observed, fetched: now(), live: true,
     })
 }
 
@@ -651,16 +646,10 @@ fn extract_num(hay: &str, key: &str) -> Option<f32> {
     rest[..end].parse::<f32>().ok()
 }
 
-fn extract_num_array(hay: &str, key: &str) -> Option<Vec<f32>> {
-    let rest = &hay[hay.find(key)? + key.len()..];
-    let vals: Vec<f32> = rest[..rest.find(']')?].split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect();
-    (!vals.is_empty()).then_some(vals)
-}
-
 #[cfg(not(test))]
 fn fetch_open_meteo(loc: &LocKey) -> Option<WeatherSnapshot> {
     let path = format!(
-        "/v1/forecast?latitude={:.2}&longitude={:.2}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m&forecast_days=2&timezone=auto",
+        "/v1/forecast?latitude={:.2}&longitude={:.2}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto",
         loc.lat_x100 as f32 / 100.0, loc.lon_x100 as f32 / 100.0,
     );
     let body = winhttp_get("api.open-meteo.com", &path)?;
@@ -735,16 +724,21 @@ mod tests {
 
     #[test]
     fn parses_open_meteo_and_round_trips_cache() {
-        let sample = r#"{"current":{"temperature_2m":14.6,"relative_humidity_2m":58,"weather_code":2,"wind_speed_10m":9.2},"hourly":{"temperature_2m":[8,9,10,11,12,13,14,15,16,17,18,17,16,15,14,13,12,11,10,9,8,7,6,5,5,6,7,8,9,10,11,12,13,14,15,16]}}"#;
+        let sample = r#"{"daily":{"temperature_2m_max":[22],"temperature_2m_min":[3]},"current":{"time":"2026-02-01T21:45","temperature_2m":14.6,"relative_humidity_2m":58,"weather_code":2,"wind_speed_10m":9.2},"hourly":{"time":["2026-02-01T21:00","2026-02-01T22:00","2026-02-01T23:00","2026-02-02T00:00","2026-02-02T01:00","2026-02-02T02:00","2026-02-02T03:00","2026-02-02T04:00","2026-02-02T05:00","2026-02-02T06:00"],"temperature_2m":[8,9,10,11,12,13,14,15,16,17,18,17,16,15,14,13,12,11,10,9,8,7,6,5,5,6,7,8,9,10,11,12,13,14,15,16]}}"#;
         let snap = parse_open_meteo(sample, 0).unwrap();
         assert_eq!(snap.temp, 15);
         assert_eq!(snap.humidity, 58);
         assert_eq!(snap.kind, WeatherKind::PartlyCloudy);
         assert!(snap.live);
+        assert_eq!((snap.high, snap.low, snap.slots[1].0.as_str(), snap.slots[1].1), (22, 3, "00:00", 11));
+        assert!(parse_open_meteo(&sample.replace("10,11", "10,null"), 0).is_none());
         let enc = encode_cache(&snap);
         let want0 = LocKey { name: CITIES[0].name.to_string(), lat_x100: 3027, lon_x100: 12015, preset_idx: Some(0) };
         let want1 = LocKey { name: CITIES[1].name.to_string(), lat_x100: 3992, lon_x100: 11644, preset_idx: Some(1) };
         let dec = decode_cache(&enc, &want0).unwrap();
+        assert!(!dec.live);
+        assert_eq!(dec.slots, snap.slots);
+        assert!(decode_cache(&enc.replace(&snap.fetched.to_string(), "1"), &want0).is_none());
         assert_eq!((dec.temp, dec.high, dec.low, dec.humidity, dec.kind), (snap.temp, snap.high, snap.low, snap.humidity, snap.kind));
         assert!(decode_cache(&enc, &want1).is_none());
 

@@ -159,7 +159,7 @@ pub(crate) unsafe fn sync() {
         for (m, _) in free_work_areas(&want) {
             set_work_area(rect(tray::appbar::work_for(m, m)));
         }
-        update(BAR.load(Relaxed) as HWND);
+        update(BAR.load(Relaxed) as HWND, &mut front_covers());
     });
 }
 
@@ -191,7 +191,7 @@ pub(crate) unsafe fn keep_bar_awake(bar: HWND) {
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide once the pointer and popups have been gone for the hide delay.
 /// Return primary coverage from the same physical-pixel snapshot, if there are secondary bars.
-pub(crate) unsafe fn update(main: HWND) -> Option<bool> {
+pub(crate) unsafe fn update(main: HWND, front: &mut impl FnMut(HWND, [i32; 4]) -> bool) -> Option<bool> {
     let list = bars();
     if list.is_empty() { return None; }
     per_monitor(|| {
@@ -208,7 +208,7 @@ pub(crate) unsafe fn update(main: HWND) -> Option<bool> {
             let over = workarea::over_edge(m, b, (pt.x, pt.y), shown, edge);
             let hides = match i18n::style::autohide_mode() {
                 i18n::style::AutoHide::Always => true,
-                i18n::style::AutoHide::Smart => front_covers(w, b),
+                i18n::style::AutoHide::Smart => front(w, b),
                 i18n::style::AutoHide::Off => false,
             };
             let keep = crate::fullscreen::KeepOpen {

@@ -6,9 +6,12 @@ use super::*;
 
 thread_local! { static KEYED: Cell<Option<Act>> = const { Cell::new(None) }; } // what the keys went to last
 
+pub(super) fn clear() { KEYED.set(None); }
+
 const STEP: i32 = 5; // per cent of a slider, for one key
 
 pub(super) fn has(k: Kind) -> bool {
+    if k == Kind::Start { return !app_search::showing() && app_search::available(); }
     matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) && PASS.with_borrow(|p| p.is_none())
 }
 
@@ -73,8 +76,10 @@ pub(super) unsafe fn key(k: Kind, vk: VIRTUAL_KEY) -> bool {
 
 /// Enter or Space, as WM_CHAR: a network that asks for its password would get the character of a WM_KEYDOWN.
 pub(super) unsafe fn click(k: Kind) {
+    if k == Kind::Start && (KEYED.get().is_none() || KEYED.get() != OVER.get()) { return; }
     let over = OVER.get().filter(|a| !matches!(a, Act::VolSlide | Act::BrightSlide));
     if let Some((rc, a)) = targets(k).into_iter().find(|t| Some(t.1) == over) {
+        if let Act::PinItem(i) = a { activate_pin_item(start_w(), i); return; }
         run_act(a, rc, (rc.left + rc.right) / 2);
     }
 }

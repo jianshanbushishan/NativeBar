@@ -18,25 +18,27 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
     }
     let file = !path.starts_with("shell:");
     let admin = safe_admin_target(path).and_then(|(w, s)| admin::Launcher::for_app(w, &s));
-    let pin_label = if start_pinned(path) { t!("Убрать из Пуска", "Remove from Start", ar: "الإزالة من ابدأ", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除", uk: "Прибрати з «Пуску»", pl: "Usuń z menu Start") } else { t!("Добавить в Пуск", "Add to Start", ar: "الإضافة إلى ابدأ", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zum Startmenü hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가", uk: "Додати до Пуску", pl: "Dodaj do menu Start") };
+    let check = PinMenu::new(path);
     let menu = [
         (1, t!("Открыть", "Open", ar: "فتح", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити", pl: "Otwórz")),
         (2, admin_label()),
         (3, t!("Расположение файла", "Open file location", ar: "فتح موقع الملف", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置", uk: "Розташування файлу", pl: "Otwórz lokalizację pliku")),
-        (4, pin_label),
+        (4, check.label()),
         (5, uninstall::label()),
     ];
     let removable = uninstall::removable(path);
     for (id, label) in menu {
         if (file || id != 3) && (removable || id != 5) {
-            let flags = if id == 2 && admin.is_none() { MF_GRAYED } else { MF_STRING };
+            let flags = if (id == 2 && admin.is_none()) || (id == 4 && check.pending()) { MF_GRAYED } else { MF_STRING };
             AppendMenuW(m, flags, id, wide(label).as_ptr());
         }
     }
     let mut pt = POINT { x, y };
     ClientToScreen(hw, &mut pt);
     i18n::style::menus();
+    check.watch_popup(m);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    check.stop();
     DestroyMenu(m);
     match cmd {
         1 => {
@@ -51,7 +53,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
             winrust_common::reveal(path);
         }
         4 => {
-            start_toggle(path);
+            check.pick();
             return; // stay open, the list just changed
         }
         5 => {

@@ -152,6 +152,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         Act::CdAdd => { cal_cd_input::submit(); }
         Act::CdDelete(id) => { crate::countdown::delete(id); }
         Act::CdJump(y, m, d) => cal_cd_input::jump_calendar_to((y, m, d)),
+        Act::StartAll => app_search::open_search(),
         Act::StartPinPage(delta) => { start_bento::step_pin_page(delta); }
         Act::StartPinDot(p) => {
             let b = start_bento::bento_compute();
@@ -175,6 +176,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::StartPoemNote => {} // hover-only floating appreciation card; no layout change
         Act::StartNoteInput => {
+            crate::scratchpad::retry();
             cal_todo_input::set_focused(false);
             start_bento::set_note_focused(true);
         }

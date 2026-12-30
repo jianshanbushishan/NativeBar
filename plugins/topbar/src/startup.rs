@@ -146,7 +146,6 @@ pub(super) fn run() {
         // Start opens immediately with its pins and scans the catalog on first use (fly::open).
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         mark_colors(|_| ()); // read app accents before the first frame
-        load_pins(); // shortcut metadata only, icons are requested by visible cells
         fly::init(GetModuleHandleW(null()));
         let hi = GetModuleHandleW(null());
         let class = wide("topbar");
@@ -197,6 +196,8 @@ pub(super) fn run() {
         shared::let_users_write();
         popups::start_desktop_watch();
         bar_anim(hwnd);
+        UpdateWindow(hwnd);
+        pins::discover_startup(hwnd);
         fs_update(hwnd);
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0);
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);

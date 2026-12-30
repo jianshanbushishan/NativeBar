@@ -350,7 +350,16 @@ pub(in crate::fly::draw) unsafe fn draw_glass_card(
     diam: i32,
     gt: &GlassTokens,
 ) {
+    // The opaque face hides the interior of each shadow layer. Keep rounded corners and a margin.
+    let clip = SaveDC(dc);
+    if clip != 0 {
+        let inner = inset(rc, diam / 2 + 2);
+        if inner.right > inner.left && inner.bottom > inner.top {
+            ExcludeClipRect(dc, inner.left, inner.top, inner.right, inner.bottom);
+        }
+    }
     draw_soft_shadow(dc, rc, diam, gt.dark, false);
+    if clip != 0 { RestoreDC(dc, clip); }
     if fill_from == fill_to {
         fill(dc, rc, fill_from, diam);
     } else {
@@ -414,6 +423,7 @@ mod tests {
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());
         }
+        let _guard = pin_test_guard();
         let prev_scale = SCALE.replace(1.5);
         let prev_room = BAR_ROOM.replace(sc(960));
         // Seed rich representative pins (6 apps + 2 folders) and todos for realistic visual audit

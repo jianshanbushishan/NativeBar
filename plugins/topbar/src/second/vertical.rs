@@ -193,8 +193,7 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
 
     if side.clock {
         let cb = crate::paint::side_clock_rect(cr.right, cr.bottom - side.clock_w, cr.bottom - sc(6), titles, sc(crate::paint::NARROW_PAD_X), sc(6));
-        glow(dc, CLOCK, hot == CLOCK, cb, pal().bg, tray::hover::color(), sc(8));
-        crate::paint::paint_vert_clock(dc, cb, f_bold, f_small);
+        paint::apps_damage::clock(hwnd, dc, cb, hot, true, f_bold, f_small);
     }
 }
 

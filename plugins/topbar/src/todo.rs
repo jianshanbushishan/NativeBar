@@ -106,12 +106,7 @@ fn store_path() -> std::path::PathBuf {
 }
 
 fn read<T>(f: impl FnOnce(&TodoStore) -> T) -> T {
-    let mut s = STORE.lock().unwrap();
-    if !s.loaded && s.error.is_none() {
-        let _ = s.load(&store_path());
-        GEN.fetch_add(1, Relaxed);
-    }
-    f(&s)
+    f(&STORE.lock().unwrap())
 }
 
 fn change<T>(reschedule: bool, f: impl FnOnce(&mut TodoStore, &Path) -> Option<T>) -> Option<T> {
@@ -277,7 +272,21 @@ pub(crate) fn generation() -> u64 {
 }
 
 pub(crate) fn load_once() {
-    change(false, |s, path| { let _ = s.load(path); None::<()> });
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if read(|s| s.loaded) { return; }
+    crate::shared::spawn_one(&BUSY, || {
+        let mut loaded = TodoStore::new();
+        let _ = loaded.load(&store_path());
+        let mut state = STORE.lock().unwrap();
+        // An explicit edit may have loaded and committed a newer list meanwhile.
+        if state.loaded { return; }
+        let ready = loaded.loaded;
+        *state = loaded;
+        GEN.fetch_add(1, Relaxed);
+        drop(state);
+        crate::start_prefs::notify();
+        if ready { crate::bar_timer::wake(); }
+    });
 }
 
 pub(crate) fn list_for(date: Date, show_all: bool) -> Vec<TodoItem> {
@@ -350,7 +359,12 @@ pub(crate) fn poll_due(today: Date, hour: u8, minute: u8) -> Vec<TodoItem> {
     {
         // Avoid even resolving the user profile path on the normal, idle path.
         let s = STORE.lock().unwrap();
-        if s.loaded && s.next_due.is_none_or(|at| at > now) {
+        if !s.loaded {
+            drop(s);
+            load_once();
+            return Vec::new();
+        }
+        if s.next_due.is_none_or(|at| at > now) {
             return Vec::new();
         }
     }

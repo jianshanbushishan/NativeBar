@@ -31,54 +31,155 @@ pub(super) fn direct_app(path: &str) -> bool {
     file.ends_with(".exe") && !matches!(file, "applicationframehost.exe" | "explorer.exe") && !path.contains(r"\windowsapps\")
 }
 
-/// Reads the `.lnk`'s own target path via `IShellLinkW::GetPath` without falling back to `GetIconLocation`.
-pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<String> {
-    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-    sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+/// Read the link itself once, never its icon as an executable. Any explicit
+/// shell semantics (or an unreadable field) rule out the direct launch path.
+struct LaunchLink {
+    target: String,
+    args: String,
+    aumid: String,
+    shell: bool,
+}
+
+unsafe fn target_of(sl: &IShellLinkW) -> Option<String> {
     let mut b = [0u16; 520];
     sl.GetPath(&mut b, null_mut(), 0).ok()?;
-    Some(String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]))
+    Some(String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]))
 }
 
-/// True when the `.lnk` specifies a working directory, non-normal show state, or Run-as-admin flag.
-pub(crate) unsafe fn lnk_needs_shell(lnk: &[u16]) -> bool {
-    (|| -> Option<bool> {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<String> {
+    target_of(&load_shell_link(lnk, None)?)
+}
+
+impl LaunchLink {
+    unsafe fn read(path: &[u16]) -> Option<Self> {
+        let sl = load_shell_link(path, None)?;
+        let target = target_of(&sl)?;
         let mut dir = [0u16; 520];
-        if sl.GetWorkingDirectory(&mut dir).is_ok() && dir[0] != 0 {
-            return Some(true);
-        }
-        if sl.GetShowCmd().is_ok_and(|cmd| cmd.0 != SW_SHOWNORMAL) {
-            return Some(true);
-        }
-        let runas = sl.cast::<windows::Win32::UI::Shell::IShellLinkDataList>().ok()
-            .and_then(|dl| dl.GetFlags().ok())
-            .is_some_and(|flags| flags & 0x0000_2000 != 0); // SLDF_RUNAS_USER
-        Some(runas)
-    })()
-    .unwrap_or(false)
+        let shell = sl.GetWorkingDirectory(&mut dir).is_err() || dir[0] != 0
+            || !sl.GetShowCmd().is_ok_and(|cmd| cmd.0 == SW_SHOWNORMAL)
+            || sl.cast::<windows::Win32::UI::Shell::IShellLinkDataList>().ok()
+                .and_then(|dl| dl.GetFlags().ok())
+                .is_none_or(|flags| flags & 0x0000_2000 != 0); // SLDF_RUNAS_USER
+        let aumid = if target.is_empty() || msix_family(&target).is_some() { link_aumid(&sl) } else { String::new() };
+        Some(Self { target, args: link_args(&sl), aumid, shell })
+    }
+
+    fn direct(&self) -> bool { !self.shell && direct_app(&self.target) }
+
+    unsafe fn app_id(&self) -> Option<String> {
+        if self.target.is_empty() { return packaged(&self.aumid).then(|| self.aumid.clone()); }
+        let (family, _) = msix_family(&self.target)?;
+        let names = if self.aumid.trim().to_lowercase().starts_with(&format!("{family}!")) { vec![] } else { exe_names(&self.target) };
+        shortcut_target_id(&self.target, &self.aumid, &names, &fly::apps_folder())
+    }
 }
 
-/// The same action for an idle pin, one window or a group, on both bars. Single-instance apps may reuse a window.
+pub(crate) const LAUNCH_READY: u32 = WM_APP + 181;
+static PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct Ticket;
+
+impl Drop for Ticket {
+    fn drop(&mut self) { PENDING.fetch_sub(1, std::sync::atomic::Ordering::Release); }
+}
+
+pub(crate) fn launches_done() -> bool { PENDING.load(std::sync::atomic::Ordering::Acquire) == 0 }
+
+enum Request {
+    Open(Vec<u16>),
+    Instance(DragButton, u32),
+    Idle { lnk: Vec<u16>, revision: u64, target: String, skip: Vec<usize>, owner: isize },
+}
+
+struct Checked {
+    revision: u64,
+    target: String,
+    hidden: Option<(usize, u32, bool)>,
+    _ticket: Ticket,
+}
+
+static READY: Mutex<Vec<Checked>> = Mutex::new(Vec::new());
+static LAUNCH: crate::shared::StaWorker<(Request, Ticket), ()> = crate::shared::StaWorker::new(
+    std::time::Duration::from_secs(2), || (), |_, (request, ticket), _| unsafe {
+        match request {
+            Request::Open(path) => open_now(&path),
+            Request::Instance(button, pid) => instance_now(button, pid),
+            Request::Idle { lnk, revision, target, skip, owner } => {
+                let target = if msix_family(&target).is_some() {
+                    i18n::launch::as_user(|| fix_msix_pin(&lnk, &target)).flatten().unwrap_or(target)
+                } else { target };
+                // SKIP is UI-thread local. The scan gets a copy and the UI
+                // rechecks the winning HWND and live tray ownership on return.
+                SKIP.set(skip.into_iter().map(|v| v as HWND).collect());
+                let hidden = hidden_window_of(&target).map(|(h, tray)| (h as usize, pid_of(h), tray));
+                SKIP.take();
+                let mut ready = READY.lock().unwrap();
+                ready.push(Checked { revision, target, hidden, _ticket: ticket });
+                if PostMessageW(owner as HWND, LAUNCH_READY, 0, 0) == 0 { ready.pop(); }
+            }
+        }
+    });
+
+unsafe fn dispatch(request: Request) {
+    AllowSetForegroundWindow(u32::MAX);
+    PENDING.fetch_add(1, std::sync::atomic::Ordering::Release);
+    LAUNCH.submit((request, Ticket));
+}
+
+pub(crate) unsafe fn launch_pin(pin: &Pin) {
+    dispatch(Request::Idle {
+        lnk: pin.lnk.clone(), revision: pin.revision, target: pin.target.clone(),
+        skip: SKIP.with_borrow(|v| v.iter().map(|&w| w as usize).collect()),
+        owner: BAR.load(Relaxed),
+    });
+}
+
+pub(crate) unsafe fn finish_launch(hwnd: HWND) {
+    if hwnd as isize != BAR.load(Relaxed) { return; }
+    let replies = std::mem::take(&mut *READY.lock().unwrap());
+    for checked in replies {
+        let Some(lnk) = PINS.with_borrow_mut(|pins| {
+            let pin = pins.iter_mut().find(|p| p.revision == checked.revision)?;
+            pin.target.clone_from(&checked.target);
+            Some(pin.lnk.clone())
+        }) else { continue };
+        let hidden = checked.hidden.filter(|&(w, pid, _)| {
+            pid != 0 && pid_of(w as HWND) == pid && !SKIP.with_borrow(|s| s.contains(&(w as HWND)))
+        });
+        let tray = app_has_tray_icon(&checked.target, 0);
+        if let Some((w, _, main)) = hidden
+            && hidden_pin_action(true, tray, main) == PinAction::ShowHidden
+        {
+            let w = w as HWND;
+            ShowWindowAsync(w, if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW });
+            bring(w);
+        } else {
+            open(&lnk);
+        }
+    }
+}
+
 pub(crate) unsafe fn launch_instance(button: DragButton) {
     thumbs::hide_preview();
-    AllowSetForegroundWindow(u32::MAX);
+    let pid = match &button { DragButton::Window(w) => pid_of(*w as HWND), DragButton::Pin(_) => 0 };
+    dispatch(Request::Instance(button, pid));
+}
+
+unsafe fn instance_now(button: DragButton, pid: u32) {
     match button {
         DragButton::Pin(lnk) => {
             let path = wstr_of(&lnk);
-            // Read the actual link, not lnk_target's fallback to an icon path.
-            let exe = direct_link_path(&lnk).filter(|p| direct_app(p)).unwrap_or_default();
-            if exe.is_empty() && msix_app_id(&path).is_some_and(|id| activate_app(&id)) {
-                return;
+            if let Some(link) = LaunchLink::read(&lnk) {
+                if link.direct() && i18n::launch::new_instance(&link.target, &link.args, "") { return; }
+                if link.app_id().is_some_and(|id| activate_app(&id)) { return; }
             }
-            i18n::launch::new_instance(&exe, &lnk_args(&lnk), &path);
+            i18n::launch::new_instance("", "", &path);
         }
         DragButton::Window(w) => {
             let w = w as HWND;
+            if pid == 0 || pid_of(w) != pid { return; }
             let exe = exe_of(w);
             if std::path::Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")) {
-                i18n::launch::program("explorer.exe"); // Explorer's windows have no app id to activate (#880)
+                i18n::launch::program("explorer.exe");
             } else if direct_app(&exe) && !is_host(&exe) {
                 i18n::launch::new_instance(&exe, "", "");
             } else {
@@ -95,23 +196,6 @@ pub(crate) unsafe fn launch_instance(button: DragButton) {
 pub(super) fn shortcut_target_id(target: &str, known: &str, names: &[String], entries: &[(String, String)]) -> Option<String> {
     let (family, _) = msix_family(target)?;
     pick_app_id(&family, known, names, entries)
-}
-
-/// App id of the Store app a .lnk of a pin points into (its package folder) or names (no file target), None for anything else.
-/// A package can hold several apps that run one exe - ChatGPT and Skydive are both ChatGPT.exe (#2072) - so the id
-/// is never the package's first Apps folder entry: the shortcut's own AppUserModelID first, else the app whose Start
-/// menu name is the exe's own (`shortcut_target_id`).
-unsafe fn msix_app_id(lnk: &str) -> Option<String> {
-    if lnk.to_lowercase().ends_with(".lnk") && direct_link_path(&wide(lnk)).is_some_and(|p| p.is_empty()) {
-        return Some(lnk_aumid(&wide(lnk))).filter(|id| packaged(id));
-    }
-    let w = wide(lnk);
-    let target = lnk_target(&w);
-    // the exe's version strings and the Apps folder listing only for a shortcut into a package folder
-    let (family, _) = msix_family(&target)?;
-    let known = lnk_aumid(&w);
-    let names = if known.trim().to_lowercase().starts_with(&format!("{family}!")) { vec![] } else { exe_names(&target) };
-    shortcut_target_id(&target, &known, &names, &fly::apps_folder())
 }
 
 /// Starts a Store app by its app id. false = it did not start (the caller falls back to explorer).
@@ -147,59 +231,60 @@ pub(crate) fn packaged(aumid: &str) -> bool {
     aumid.contains('!')
 }
 
-/// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
-/// launcher), and everything started from it must not inherit that.
+/// Transfer foreground rights at the click, but never open a shortcut or
+/// create a process on the UI thread. Queue acceptance is not a launch result.
 pub(crate) unsafe fn open(path: &[u16]) {
-    let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-    let p = String::from_utf16_lossy(&path[..n]);
-    // the bar never takes the foreground (WS_EX_NOACTIVATE), so what it starts (via explorer / runas) may not come to the
-    // front either; it did get the click, which lets it hand that right on (#207)
-    AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
-    if [".lnk", ".appref-ms", ".url"].iter().any(|ext| p.to_lowercase().ends_with(ext)) {
+    dispatch(Request::Open(path.to_vec()));
+}
+
+unsafe fn open_now(path: &[u16]) {
+    let p = wstr_of(path);
+    let lower = p.to_lowercase();
+    if lower.starts_with("ms-settings:") {
+        return winrust_common::settings::open(&p);
+    }
+    let link = lower.ends_with(".lnk").then(|| LaunchLink::read(path)).flatten();
+    let id = if lower.starts_with(r"shell:appsfolder\") {
+        Some(p[r"shell:appsfolder\".len()..].to_string())
+    } else { link.as_ref().and_then(|l| l.app_id()) };
+    if !launch_target(&p, link.as_ref(), id.as_deref()) { return; }
+    if [".lnk", ".appref-ms", ".url"].iter().any(|ext| lower.ends_with(ext)) {
         bump(&p);
-    }
-    if p.to_lowercase().starts_with("ms-settings:") {
-        return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
-    }
-    // A .lnk pointing at a real desktop exe (Helium's chrome.exe, etc.): start the target directly with the
-    // shortcut's arguments and the session user's normal token instead of routing through explorer.exe,
-    // which adds a whole extra shell process hop and drops the click's foreground handoff. A shortcut with its own
-    // Start in, Run as administrator or Run minimized / maximized keeps going through the shell, which applies them.
-    if p.to_lowercase().ends_with(".lnk")
-        && !lnk_needs_shell(path)
-        && let Some(exe) = direct_link_path(path).filter(|e| direct_app(e))
-        && winrust_common::launch::executable_cmdline(std::path::Path::new(&exe), &lnk_args(path))
-    {
-        return;
-    }
-    // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
-    // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
-    let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
-    // A desktop program listed in the Apps folder (Remote Desktop, Control Panel) has no package: the activation manager
-    // cannot start it, and only an Explorer with the user's token opens its shell address (#1244).
-    if let Some(id) = aumid {
-        if !packaged(&id) {
-            let explorer = winrust_common::launch::system_program("explorer.exe");
-            if winrust_common::launch::executable_args(std::path::Path::new(&explorer), &[&p]) {
-                return;
-            }
-        } else if activate_app(&id) {
-            return;
-        }
-    }
-    // A program is a path to Explorer, and Explorer is not the shell on a WinRust machine: `explorer.exe wt.exe` only
-    // opens a folder window, so the Win+X "Terminal" item showed the file manager and a task manager never started.
-    if winrust_common::launch::is_program(&p) {
-        winrust_common::launch::program(&p);
-        return;
-    }
-    // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
-    // desktop user's normal token. ShellExecuteW from here would inherit this bar's admin rights, and an elevated app
-    // cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
-    // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
-    // host and does not become a shell or raise a taskbar.
-    if Command::new(winrust_common::launch::system_program("explorer.exe")).arg(&p).spawn().is_err() {
-        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    } else if let Some(id) = id {
+        let name = fly::APP_NAMES.lock().unwrap().as_ref().and_then(|m| m.get(&id.to_lowercase())).cloned();
+        if let Some(name) = name { bump_name(&name); }
     }
 }
 
+unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>) -> bool {
+    if let Some(link) = link && link.direct()
+        && i18n::launch::executable_cmdline(std::path::Path::new(&link.target), &link.args)
+    {
+        return true;
+    }
+    if let Some(id) = id && packaged(id) && activate_app(id) { return true; }
+    if i18n::launch::is_program(path) { return i18n::launch::program(path); }
+    // Preserve shell verbs, show state and working directory. Never fall back to
+    // the elevated bar's process token if the desktop-user handoff fails.
+    let explorer = winrust_common::launch::system_program("explorer.exe");
+    i18n::launch::executable_args(std::path::Path::new(&explorer), &[path])
+        || (!i18n::proc::elevated() && ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(path).as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_shell_flags_and_non_program_targets_keep_the_shell_path() {
+        let mut link = LaunchLink { target: r"C:\Apps\Editor.exe".into(), args: "--profile A".into(), aumid: String::new(), shell: false };
+        assert!(link.direct());
+        link.shell = true;
+        assert!(!link.direct());
+        link.shell = false;
+        for target in ["", "explorer.exe", r"C:\WindowsApps\Family\App.exe", "document.txt"] {
+            link.target = target.into();
+            assert!(!link.direct());
+        }
+    }
+}

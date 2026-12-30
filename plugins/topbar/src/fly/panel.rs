@@ -3,7 +3,11 @@
 use super::*;
 
 pub fn init(hi: HINSTANCE) {
-    pinned_load();
+    prefetch_pins();
+    crate::scratchpad::preload();
+    crate::start_prefs::refresh();
+    crate::todo::load_once();
+    preload_power();
     unsafe {
         let class = wide("topbar_fly");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
@@ -56,7 +60,7 @@ pub(super) fn close_with(glass: bool, motion_enabled: bool) {
         }
         // closed mid-drag (it lost the focus with the button held): the release never comes here, so the slider (or the scrollbar)
         // would stay grabbed and the next click in a later flyout would end it (with the volume sound)
-        DRAG.set(0);
+        if DRAG.replace(0) == 1 { end_volume_drag(); }
         if GetCapture() == h {
             ReleaseCapture();
         }
@@ -83,7 +87,7 @@ pub(super) fn detach_for_replace() -> HWND {
     unsafe {
         kill_ghost();
         if h.is_null() || IsWindow(h) == 0 { return null_mut(); }
-        DRAG.set(0);
+        if DRAG.replace(0) == 1 { end_volume_drag(); }
         if GetCapture() == h { ReleaseCapture(); }
         KillTimer(h, 1); KillTimer(h, 2); KillTimer(h, 3);
         REPLACING.set(h);
@@ -117,12 +121,32 @@ pub(super) fn forget_ghost() {
     CAL_FADE.take();
 }
 
+const OPEN_MS: u64 = 150;
+const CLOSE_MS: u64 = 100;
+
+fn opening_progress(elapsed: u64, animated: bool) -> f32 {
+    if !animated || elapsed >= OPEN_MS { return 1.0; }
+    let remaining = (1.0 - elapsed as f32 / OPEN_MS as f32).powi(3);
+    // Below half an alpha step both the rounded opacity and integer rise
+    // have reached their targets. Stop requesting identical frames.
+    if remaining < 0.5 / 255.0 { 1.0 } else { 1.0 - remaining }
+}
+
 pub(super) fn opening_opacity(now: u64) -> f32 {
-    if !winrust_common::motion::enabled() {
-        return 1.0; // there at once with Windows' animation effects off
+    opening_progress(now.saturating_sub(T0.get()), winrust_common::motion::enabled())
+}
+
+#[test]
+fn opening_stops_on_the_final_visible_frame() {
+    assert_eq!(opening_progress(0, false), 1.0);
+    assert_eq!(opening_progress(0, true), 0.0);
+    for ms in 1..=OPEN_MS {
+        let p = opening_progress(ms, true);
+        assert!(p >= opening_progress(ms - 1, true) && p <= 1.0);
+        assert_eq!(p == 1.0, (255.0 * p).round() == 255.0);
     }
-    let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
-    1.0 - (1.0 - t).powi(3)
+    assert_eq!(opening_progress(OPEN_MS - 1, true), 1.0);
+    assert_eq!(opening_progress(u64::MAX, true), 1.0);
 }
 
 pub(super) fn flyout_target_alpha(k: Option<Kind>) -> u8 {
@@ -217,7 +241,7 @@ pub(super) unsafe fn anim_step(hw: HWND) {
         return;
     }
     if hw == g {
-        let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
+        let t = (now.saturating_sub(gt0) as f32 / CLOSE_MS as f32).min(1.0);
         let q = t * t;
         let alpha = ((1.0 - q).clamp(0.0, 1.0) * GHOST_ALPHA.get() as f32).round() as u8;
         move_and_fade(hw, gpos.0, gpos.1 + (q * sc(10) as f32) as i32, alpha);
@@ -230,7 +254,7 @@ pub(super) unsafe fn anim_step(hw: HWND) {
         let p = opening_opacity(now);
         let (x, y) = FIN.get();
         move_and_fade(hw, x, y + ((1.0 - p) * sc(14) as f32) as i32, fade_alpha(FLY.get(), p));
-        if now.saturating_sub(T0.get()) >= 220 {
+        if p >= 1.0 {
             if is_open(Kind::Cal) { hover_calendar(hw); }
             KillTimer(hw, 3);
         } else {
@@ -266,6 +290,8 @@ pub fn toggle_click(k: Kind) {
 }
 
 pub(super) fn start_closed() {
+    app_search::close_search();
+    crate::scratchpad::flush_ready();
     close_start_icons();
     crate::residency::after_burst();
     start_changed();
@@ -287,10 +313,8 @@ pub fn toggle(k: Kind) {
     open_panel(k, None);
 }
 
-/// For a standalone preview, prepare the hidden flyout in
-/// parallel with that scan, but always finish loading before its first paint.
+/// Use the regular background loader if the standalone scan was not started.
 pub fn preview_start(catalog: Option<std::thread::JoinHandle<()>>) {
-    if catalog.is_none() { load_apps(); }
     open_panel(Kind::Start, catalog);
 }
 

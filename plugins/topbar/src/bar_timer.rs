@@ -163,14 +163,6 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             drop_target::poll();
             popups::poll_brightness_osd();
         }
-        _ if wp == 9 => {
-            let (pct, ac) = BAT.get();
-            if IsWindowVisible(hwnd) == 0 || FULLSCREEN.load(Relaxed) || !winrust_common::motion::enabled() || !battery_moves(pct, ac) {
-                KillTimer(hwnd, 9);
-            } else {
-                InvalidateRect(hwnd, null(), 0);
-            }
-        }
         _ if wp == 4 => paint::invalidate_animation(hwnd),
         _ if wp == 5 => bar_step(hwnd),
         _ if wp == 8 => {

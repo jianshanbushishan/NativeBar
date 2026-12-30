@@ -209,6 +209,21 @@ fn draw_clock_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     state.note_anchor(StudioAnchor::ClockFormat, card.top);
 }
 
+impl StudioState {
+    fn matches_tray(&self, entry: &crate::tray::TrayEntry, query: &str) -> bool {
+        (self.tray_filter == 0 || self.tray_filter == entry.rule as u8 + 1)
+            && (query.is_empty() || entry.key.contains(query) || entry.app.contains(query)
+                || entry.title.to_lowercase().contains(query))
+    }
+
+    // Reject stale clicks and key presses between a filter/model change and WM_PAINT.
+    pub(super) fn visible_tray_key(&self, key: &str) -> bool {
+        self.active_pillar == 3 && !self.show_modified_only && self.search_query.trim().is_empty()
+            && self.view().tray.rows.iter().any(|row| row.key == key
+                && self.matches_tray(row, &self.tray_search.trim().to_lowercase()))
+    }
+}
+
 pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
@@ -223,16 +238,26 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
     let tq = state.tray_search.trim().to_lowercase();
     let filtered: Vec<_> = all_entries
         .iter()
-        .filter(|entry| {
-            let match_rule = match state.tray_filter {
-                1 => entry.rule == TrayRule::Bar,
-                2 => entry.rule == TrayRule::Overflow,
-                3 => entry.rule == TrayRule::Hidden,
-                _ => true,
-            };
-            match_rule && (tq.is_empty() || entry.key.contains(&tq) || entry.app.contains(&tq) || entry.title.to_lowercase().contains(&tq))
-        })
+        .filter(|entry| state.matches_tray(entry, &tq))
         .collect();
+
+    // Keep IDs stable across reordering, never recycle a departed app's ID.
+    // Only retain visible keys. A filtered-out selection loses focus permanently.
+    if let Some(id) = ctx.focus.focused_id() && id >= 0x10000
+        && !filtered.iter().any(|e| state.tray_bases.get(&e.key).is_some_and(|&base| id >= base && id < base + 3)) {
+        ctx.focus.set_focus(None, false);
+    }
+    if filtered.len() != state.tray_bases.len() || filtered.iter().any(|e| !state.tray_bases.contains_key(&e.key)) {
+        let mut previous = std::mem::take(&mut state.tray_bases);
+        for entry in &filtered {
+            let base = previous.remove(&entry.key).unwrap_or_else(|| {
+                let base = state.next_tray_base;
+                state.next_tray_base += 3;
+                base
+            });
+            state.tray_bases.insert(entry.key.clone(), base);
+        }
+    }
 
     let mut heights = vec![tile_h, m.ctrl_h];
     if filtered.is_empty() {
@@ -266,7 +291,7 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
             let mut row = FlexRow::new(inner.next(m.ctrl_h), m.px(6));
             let bulk_r = row.take_right(m.px(98));
             state.bind(3209, StudioAction::CollapseAllTrayToOverflow);
-            draw_button(ctx, 3209, bulk_r, t!("Всё в меню", "All Drawer", zh: "全收抽屉"), ButtonKind::Subtle, !state.locked && can_collapse);
+            draw_button(ctx, 3209, bulk_r, t!("Всё в меню", "All Drawer", zh: "全收抽屉"), ButtonKind::Subtle, !state.locked && state.pending_save.is_none() && can_collapse);
 
             let sr = row.take_left(m.px(140).min(row.remaining().w() / 3));
             state.bind(3206, StudioAction::FocusTraySearch);
@@ -310,9 +335,9 @@ pub(super) fn draw_tray(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut 
                     t!("Меню", "Drawer", zh: "抽屉"),
                     t!("Скрыть", "Hide", zh: "隐藏"),
                 ];
-                for (i, entry) in filtered.into_iter().enumerate() {
+                for entry in filtered {
                     let key = &entry.key;
-                    let base = 3300 + (i as u32) * 3;
+                    let base = state.tray_bases[key];
                     state.bind(base, StudioAction::SetTrayRule(key.clone(), TrayRule::Bar));
                     state.bind(base + 1, StudioAction::SetTrayRule(key.clone(), TrayRule::Overflow));
                     state.bind(base + 2, StudioAction::SetTrayRule(key.clone(), TrayRule::Hidden));

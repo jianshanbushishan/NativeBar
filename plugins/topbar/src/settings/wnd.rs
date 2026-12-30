@@ -30,8 +30,18 @@ thread_local! {
 
 pub(crate) unsafe fn finish_save(bar: HWND) { STUDIO.with(|s| save::check(s, bar)); }
 
-pub(super) unsafe fn edit(patch: ConfigPatch) {
-    if !bar_settings_locked() { STUDIO.with(|s| save::edit(s, patch)); }
+pub(super) unsafe fn toggle_seconds() {
+    STUDIO.with(|s| {
+        if s.borrow().model.is_some() {
+            actions::dispatch_action(s, null_mut(), 0, StudioAction::ToggleClockSeconds);
+        } else if !bar_settings_locked() && s.borrow().can_edit() {
+            save::toggle_seconds(s);
+        }
+    });
+}
+
+pub(crate) fn saving() -> bool {
+    STUDIO.with(|cell| !cell.try_borrow().is_ok_and(|s| s.pending_save.is_none() && s.drag_slider.is_none()))
 }
 
 pub(crate) fn defer_trial_stop() -> bool {
@@ -65,6 +75,7 @@ pub(crate) unsafe fn invalidate() {
     STUDIO.with_borrow_mut(|s| {
         if s.hwnd == h {
             s.model = Some(model);
+            s.project_draft();
             s.locked = locked;
         }
     });
@@ -161,6 +172,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             hwnd: h,
             login_task,
             pending_save: s.pending_save.take(),
+            status_msg: s.status_msg.take(),
             dpi_scale,
             active_pillar: p,
             anchor_highlight: (anchor != StudioAnchor::Overview).then_some(anchor),
@@ -169,6 +181,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             model: Some(model),
             ..StudioState::closed()
         };
+        s.project_draft();
     });
 
     actions::apply_window_frame(h);
@@ -220,6 +233,29 @@ unsafe fn update_live(h: HWND) {
     sync_live_timer(h);
 }
 
+impl StudioState {
+    fn pointer_hit(&mut self, x: i32, y: i32) -> Option<(u32, winrust_ui::UiRole, RectI)> {
+        let hit = self.focus.hit_test(x, y).map(|n| (n.id, n.role, n.rect));
+        self.focus.set_focus(hit.map(|n| n.0), false);
+        self.active_input = ActiveInput::None;
+        self.recording_action = None;
+        hit
+    }
+
+    fn activate(&mut self) -> Option<(u32, StudioAction)> {
+        match self.active_input {
+            ActiveInput::LocationInput => return Some((5107, StudioAction::SubmitLocationInput)),
+            ActiveInput::None => {}
+            _ => {
+                self.active_input = ActiveInput::None;
+                return None;
+            }
+        }
+        let id = self.focus.focused_node().filter(|n| n.enabled)?.id;
+        Some((id, self.actions.get(&id)?.clone()))
+    }
+}
+
 unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
     let watchdog = matches!(action, StudioAction::StartWatchdog);
     STUDIO.with(|studio| actions::dispatch_action(studio, h, id, action));
@@ -268,7 +304,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_PAINT => paint_studio(h),
         save::READY => finish_save(h),
         WM_TIMER if wp == save::TIMER => finish_save(h),
-        WM_CLOSE if STUDIO.with_borrow_mut(save::defer_close) => return 0,
+        WM_CLOSE => {
+            if GetCapture() == h { ReleaseCapture(); }
+            if !STUDIO.with_borrow_mut(save::defer_close) { return DefWindowProcW(h, msg, wp, lp); }
+            repaint(h);
+        }
         WM_SETFOCUS => {
             if STUDIO.with_borrow(|s| s.frame.is_some()) { invalidate(); }
         }
@@ -334,6 +374,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 STUDIO.with_borrow_mut(|s| {
                     s.tray_pending = false;
                     if let Some(model) = &mut s.model { model.tray = tray; }
+                    s.project_draft();
                 });
                 repaint(h);
             } else if wp == LOGIN_TASK_TIMER {
@@ -363,7 +404,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let mut preview = None;
             let handled_drag = STUDIO.with_borrow_mut(|s| {
                 if let Some((id, track)) = s.dragging_slider {
-                    if !s.locked && s.pending_save.is_none() {
+                    if !s.locked {
                         let pct = slider_pct(id, x, track);
                         if s.drag_slider != Some((id, pct)) {
                             s.drag_slider = Some((id, pct));
@@ -372,8 +413,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         }
                         return false;
                     }
-                    s.dragging_slider = None;
-                    s.drag_slider = None;
                     return false;
                 }
                 if let Some((start_y, start_off)) = s.dragging_scroll {
@@ -408,30 +447,28 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             SetFocus(h);
             enum Press { Slider(u32, RectI, u8), Scroll(i32, i32), Node(u32), None }
             let press = STUDIO.with_borrow_mut(|s| {
-                s.focus.set_pointer_mode();
+                let hit = s.pointer_hit(x, y);
                 if s.layout.is_some_and(|layout| layout.scrollbar.contains(x, y)) && s.scroll.max_offset() > 0 {
                     return Press::Scroll(y, s.scroll.offset);
                 }
-                if let Some(node) = s.focus.hit_test(x, y) {
-                    let id = node.id;
-                    if node.role == winrust_ui::UiRole::Slider && !s.locked && s.pending_save.is_none() {
-                        let track = node.rect;
+                if let Some((id, role, track)) = hit {
+                    if role == winrust_ui::UiRole::Slider && !s.locked && s.can_edit() {
                         return Press::Slider(id, track, slider_pct(id, x, track));
                     }
                     s.pressed_id = Some(id);
-                    if !matches!(id, 1 | 3206 | 4096 | 5105) {
-                        s.active_input = ActiveInput::None;
-                    }
                     return Press::Node(id);
                 }
-                s.active_input = ActiveInput::None;
-                s.recording_action = None;
                 s.armed_confirm = None;
                 Press::None
             });
             match press {
                 Press::Slider(id, track, pct) => {
                     STUDIO.with_borrow_mut(|s| {
+                        s.flyout_preview = match id {
+                            SLIDER_START => Some((Opt::StartOpacity, crate::opt(Opt::StartOpacity))),
+                            SLIDER_CAL => Some((Opt::CalOpacity, crate::opt(Opt::CalOpacity))),
+                            _ => None,
+                        };
                         s.dragging_slider = Some((id, track));
                         s.drag_slider = Some((id, pct));
                     });
@@ -453,28 +490,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             repaint(h);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            let commit_slider = STUDIO.with_borrow_mut(|s| {
+            let (commit_slider, restore) = STUDIO.with_borrow_mut(|s| {
                 s.pressed_id = None;
                 s.dragging_slider = None;
                 s.dragging_scroll = None;
-                s.drag_slider.take()
+                (s.drag_slider.take(), s.flyout_preview.take())
             });
+            // Only the drag owns this in-memory override. Failure/discard must
+            // never leave an unsaved preview as the live flyout setting.
+            if let Some((o, value)) = restore { crate::options::set_opt_memory(o, value); }
             if let Some((id, pct)) = commit_slider {
-                let patch = match id {
-                    SLIDER_START => ConfigPatch::default().opt(Opt::StartOpacity, crate::encode_flyout_opacity(pct)),
-                    SLIDER_CAL => ConfigPatch::default().opt(Opt::CalOpacity, crate::encode_flyout_opacity(pct)),
-                    _ => actions::opacity_patch(pct),
-                };
-                STUDIO.with(|s| save::edit(s, patch));
-                STUDIO.with_borrow_mut(|s| {
-                    if s.pending_save.is_some() && let Some(model) = &mut s.model {
-                        match id {
-                            SLIDER_START => model.start_opacity = pct,
-                            SLIDER_CAL => model.cal_opacity = pct,
-                            _ => model.opacity = pct,
-                        }
-                    }
-                });
+                STUDIO.with(|s| { save::change(s, &StudioAction::SetOpacity(id, pct)); });
             }
             if msg == WM_LBUTTONUP {
                 ReleaseCapture();
@@ -553,12 +579,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         repaint(h);
                         return 0;
                     }
-                    0x0D if input_mode == ActiveInput::LocationInput => {
-                        dispatch(h, 5107, StudioAction::SubmitLocationInput);
-                        repaint(h);
-                        return 0;
-                    }
-                    0x0D | 0x09 => {
+                    0x0D => {}
+                    0x09 => {
                         STUDIO.with_borrow_mut(|s| s.active_input = ActiveInput::None);
                     }
                     _ => return 0,
@@ -582,14 +604,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     repaint(h);
                 }
                 0x20 | 0x0D => {
-                    let hit = STUDIO.with_borrow(|s| {
-                        let id = s.focus.focused_id()?;
-                        Some((id, s.actions.get(&id).cloned()?))
-                    });
-                    if let Some((id, a)) = hit {
+                    if let Some((id, a)) = STUDIO.with_borrow_mut(StudioState::activate) {
                         dispatch(h, id, a);
-                        repaint(h);
                     }
+                    repaint(h);
                 }
                 _ => return DefWindowProcW(h, msg, wp, lp),
             }
@@ -687,4 +705,60 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
     let prev = shortcuts::cached_table()[act as usize];
     STUDIO.with(|s| save::start(s, save::Request::Bind(act, next, prev)));
     repaint(h);
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    fn draw(s: &mut StudioState, keys: &[&str]) {
+        s.model.as_mut().unwrap().tray.rows = keys.iter().map(|&key| crate::tray::TrayEntry {
+            key: key.into(), title: key.into(), app: key.into(),
+            online: true, icon: None, rule: TrayRule::Bar,
+        }).collect();
+        let tokens = s.view().tokens;
+        winrust_ui::render_offscreen(&tokens, 780, 520, None, None, |ctx| unsafe {
+            s.mark_dirty();
+            s.present(ctx.cv.dc(), ctx.cv.bounds());
+        });
+    }
+
+    #[test]
+    fn tray_focus_follows_app_and_rule_then_search_consumes_enter() {
+        let mut s = StudioState { active_pillar: 3, ..Default::default() };
+        draw(&mut s, &["a.exe", "b.exe"]);
+        let hide = s.tray_bases["a.exe"] + 2;
+        s.focus.set_focus(Some(hide), true);
+        draw(&mut s, &["b.exe", "a.exe"]);
+        assert!(matches!(s.activate(), Some((_, StudioAction::SetTrayRule(k, TrayRule::Hidden))) if k == "a.exe"));
+        let r = s.focus.nodes().iter().find(|n| n.id == 3206).unwrap().rect;
+        assert_eq!(s.pointer_hit(r.left + 1, r.top + 1).unwrap().0, 3206);
+        assert_eq!(s.focus.focused_id(), Some(3206));
+        s.active_input = ActiveInput::TraySearch;
+        s.tray_search = "b.exe".into();
+        assert!(!s.visible_tray_key("a.exe"));
+        draw(&mut s, &["a.exe", "b.exe"]);
+        assert!(s.activate().is_none());
+        assert_eq!(s.active_input, ActiveInput::None);
+        assert!(!s.actions.contains_key(&hide));
+        assert!(s.view().tray.rows.iter().all(|e| e.rule == TrayRule::Bar));
+        s.tray_search.clear();
+        draw(&mut s, &["a.exe", "b.exe"]);
+        s.focus.set_focus(Some(s.tray_bases["a.exe"] + 2), true);
+        draw(&mut s, &["b.exe"]);
+        assert!(s.activate().is_none());
+    }
+
+    #[test]
+    fn only_city_input_submits_on_enter_even_if_another_button_has_focus() {
+        let mut s = StudioState::closed();
+        for mode in [ActiveInput::GlobalSearch, ActiveInput::TraySearch, ActiveInput::ShortcutSearch] {
+            s.active_input = mode;
+            s.focus.set_focus(Some(30), true);
+            assert!(s.activate().is_none());
+            assert_eq!(s.active_input, ActiveInput::None);
+        }
+        s.active_input = ActiveInput::LocationInput;
+        assert!(matches!(s.activate(), Some((5107, StudioAction::SubmitLocationInput))));
+    }
 }

@@ -28,7 +28,7 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             if a == Act::BrightSlide {
                 BRIGHT_READ.with_borrow_mut(ReadSlot::invalidate);
             } else {
-                read_volume();
+                begin_volume_drag();
             }
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());

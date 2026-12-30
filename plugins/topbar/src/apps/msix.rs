@@ -140,7 +140,7 @@ pub(crate) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
     load_shell_link(lnk, None).as_ref().map(|sl| link_aumid(sl)).unwrap_or_default()
 }
 
-unsafe fn link_aumid(sl: &IShellLinkW) -> String {
+pub(crate) unsafe fn link_aumid(sl: &IShellLinkW) -> String {
     use windows::{core::GUID, Win32::{Foundation::PROPERTYKEY, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::IPropertyStore}};
     (|| -> Option<String> {
         let ps: IPropertyStore = sl.cast().ok()?;

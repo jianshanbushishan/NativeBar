@@ -23,7 +23,7 @@ pub(crate) use icons::{lnk_icon_at, icon_batch, lnk_icon_known, icon_px, labeled
 use icons::msix_exe_icon;
 pub(crate) use process::{end_app, end_app_later};
 pub(crate) use win_icon::{is_app_frame, Artwork, inspect_window, store_frame_aumid};
-pub(crate) use msix::{ShortcutInfo, link_args, msix_family, fix_msix_pin, package_dir, pin_order_file, pin_key, lnk_aumid, win_text_prop, icon_res, win_relaunch_icon, win_relaunch_name, relaunch_icon, win_aumid};
+pub(crate) use msix::{ShortcutInfo, link_args, link_aumid, msix_family, fix_msix_pin, package_dir, pin_order_file, pin_key, lnk_aumid, win_text_prop, icon_res, win_relaunch_icon, win_relaunch_name, relaunch_icon, win_aumid};
 pub(crate) use msix::exe_names;
 pub(crate) use msix_id::pick_app_id;
 #[cfg(test)]

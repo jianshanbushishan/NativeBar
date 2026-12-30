@@ -50,10 +50,18 @@ pub(super) fn more(tile: u8) -> Option<Act> {
     }
 }
 
-/// Start's supported power buttons on this machine (system capabilities only), see `start_power`.
+static POWER_ORDER: OnceLock<Vec<u8>> = OnceLock::new();
+
+pub(super) fn preload_power() {
+    crate::shared::spawn(|| {
+        let order = crate::start_power(winrust_common::power::can_hibernate(), crate::has_other_accounts());
+        if POWER_ORDER.set(order).is_ok() { crate::start_prefs::notify(); }
+    });
+}
+
+/// Only universal commands are shown until the capability probe completes.
 pub(crate) fn base_power_order() -> &'static [u8] {
-    static ORDER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    ORDER.get_or_init(|| crate::start_power(winrust_common::power::can_hibernate(), crate::has_other_accounts()))
+    POWER_ORDER.get().map(Vec::as_slice).unwrap_or(&[0, 5, 1, 2, 3])
 }
 
 /// Start's visible power buttons, filtered live by `Opt::HideStartPower`.
@@ -148,7 +156,7 @@ pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
     // a long menu on a small or scaled screen gets lower rows instead of running off it
     let row = MITEMS.with_borrow(|m| {
         let count = |f: fn(&MItem) -> bool| m.iter().filter(|i| f(i)).count() as i32;
-        let (heads, seps, subs) = (count(|i| i.head), count(|i| i.sep), count(|i| !i.sub.is_empty()));
+        let (heads, seps, subs) = (count(|i| i.head && !i.disabled), count(|i| i.sep), count(|i| !i.sub.is_empty()));
         let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
         ((room - y - 6 - MCAPTION * heads - 9 * seps - MSUB * subs) / (m.len() as i32 - heads).max(1)).clamp(22, mrow())
     });
@@ -158,7 +166,7 @@ pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
                 if it.sep {
                     y += 9;
                 }
-                let h = if it.head { MCAPTION } else if it.sub.is_empty() { row } else { row + MSUB };
+                let h = if it.head && !it.disabled { MCAPTION } else if it.sub.is_empty() { row } else { row + MSUB };
                 y += h;
                 (y - h, y)
             })

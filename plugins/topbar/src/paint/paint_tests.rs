@@ -1,4 +1,4 @@
-use super::icons::{battery_color, charge_moves};
+use super::icons::{battery_color, battery_fill};
 use super::surface::{FrameBuf, frame_buffer, present, replace_dc_bitmap, take_background};
 use crate::BG_SNAP;
 use std::cell::Cell;
@@ -22,13 +22,10 @@ fn battery_colour_prefers_charging_and_low_over_the_power_saver() {
 }
 
 #[test]
-fn the_battery_moves_only_while_charging_with_the_animation_on() {
-    assert!(charge_moves(0, true, true, false) && charge_moves(99, true, true, false));
-    assert!(!charge_moves(100, true, true, false)); // full
-    assert!(!charge_moves(80, true, false, false)); // held by a charge limit
-    assert!(!charge_moves(80, false, false, false)); // on battery
-    assert!(!charge_moves(-1, true, true, false)); // no battery
-    assert!((-1..=100).all(|pct| !charge_moves(pct, true, true, true))); // the animation is off
+fn battery_fill_is_static_and_clamped_to_the_available_pixels() {
+    assert_eq!(battery_fill(15, -1), 0);
+    assert_eq!(battery_fill(15, 50), 8);
+    assert_eq!(battery_fill(15, 101), 15);
 }
 
 #[test]

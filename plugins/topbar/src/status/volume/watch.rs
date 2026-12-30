@@ -3,11 +3,7 @@
 
 use super::*;
 use super::state::{VolumeSnapshot, scalar_to_percent, should_drop_enumerator_hresult, should_rebind_on_default};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Release}},
-    mpsc::{Receiver, SyncSender, sync_channel},
-};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -22,11 +18,6 @@ use windows::{
     core::{PCWSTR, implement},
 };
 
-pub(super) enum AudioCmd {
-    Poll(u32),
-    Rebind,
-}
-
 #[implement(IAudioEndpointVolumeCallback)]
 struct EndpointCallback {
     generation: u64,
@@ -39,14 +30,16 @@ impl IAudioEndpointVolumeCallback_Impl for EndpointCallback_Impl {
         }
         let data = unsafe { &*pnotify };
         let is_self = data.guidEventContext == TOPBAR_EVENT_CTX;
-        let turn = TURN.load(Acquire);
-        let should_post = HUB.lock().unwrap_or_else(|e| e.into_inner()).on_notify(
+        let mut sync = hub();
+        let turn = sync.turn();
+        let should_post = sync.on_notify(
             self.generation,
             data.fMasterVolume,
             data.bMuted.as_bool(),
             is_self,
             turn,
         );
+        drop(sync);
         if should_post {
             post_volume_read();
         }
@@ -56,14 +49,12 @@ impl IAudioEndpointVolumeCallback_Impl for EndpointCallback_Impl {
 
 #[implement(IMMNotificationClient)]
 struct DeviceClient {
-    tx: SyncSender<AudioCmd>,
-    rebind_needed: Arc<AtomicBool>,
+    tx: SyncSender<()>,
 }
 
 impl DeviceClient {
     fn signal_rebind(&self) {
-        self.rebind_needed.store(true, Release);
-        let _ = self.tx.try_send(AudioCmd::Rebind);
+        let _ = self.tx.try_send(());
     }
 }
 
@@ -101,16 +92,17 @@ impl IMMNotificationClient_Impl for DeviceClient_Impl {
 /// Active `IAudioEndpointVolume` binding with RAII callback unregistration so switching devices or exiting never leaks.
 struct BoundEndpoint {
     ep: IAudioEndpointVolume,
-    cb: IAudioEndpointVolumeCallback,
+    cb: Option<IAudioEndpointVolumeCallback>,
+    generation: u64,
     id: String,
     name: String,
 }
 
 impl Drop for BoundEndpoint {
     fn drop(&mut self) {
-        HUB.lock().unwrap_or_else(|e| e.into_inner()).clear_generation();
+        hub().clear_generation();
         unsafe {
-            let _ = self.ep.UnregisterControlChangeNotify(&self.cb);
+            if let Some(cb) = &self.cb { let _ = self.ep.UnregisterControlChangeNotify(cb); }
         }
     }
 }
@@ -119,8 +111,7 @@ impl Drop for BoundEndpoint {
 struct AudioWatcher {
     en: Option<(IMMDeviceEnumerator, IMMNotificationClient)>,
     bound: Option<BoundEndpoint>,
-    tx: SyncSender<AudioCmd>,
-    rebind_needed: Arc<AtomicBool>,
+    tx: SyncSender<()>,
 }
 
 impl Drop for AudioWatcher {
@@ -131,8 +122,8 @@ impl Drop for AudioWatcher {
 }
 
 impl AudioWatcher {
-    fn new(tx: SyncSender<AudioCmd>, rebind_needed: Arc<AtomicBool>) -> Self {
-        Self { en: None, bound: None, tx, rebind_needed }
+    fn new(tx: SyncSender<()>) -> Self {
+        Self { en: None, bound: None, tx }
     }
 
     fn drop_enumerator(&mut self) {
@@ -150,7 +141,6 @@ impl AudioWatcher {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let client: IMMNotificationClient = DeviceClient {
             tx: self.tx.clone(),
-            rebind_needed: self.rebind_needed.clone(),
         }.into();
         if en.RegisterEndpointNotificationCallback(&client).is_ok() {
             self.en = Some((en.clone(), client));
@@ -192,7 +182,7 @@ impl AudioWatcher {
             if bound.id == id {
                 if bound.name != name {
                     bound.name = name.clone();
-                    HUB.lock().unwrap_or_else(|e| e.into_inner()).set_device_name(name.clone());
+                    hub().set_device_name(name.clone());
                 }
                 if let Some(vol) = Self::read_endpoint(&bound.ep) {
                     return VolumeSnapshot { vol, name };
@@ -206,54 +196,46 @@ impl AudioWatcher {
         let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
             return VolumeSnapshot::unavailable();
         };
-        let generation = HUB.lock().unwrap_or_else(|e| e.into_inner()).begin_generation(name.clone());
+        let generation = hub().begin_generation(name.clone());
         let cb: IAudioEndpointVolumeCallback = EndpointCallback { generation }.into();
-        if ep.RegisterControlChangeNotify(&cb).is_ok() {
-            let vol = Self::read_endpoint(&ep).unwrap_or((-1, false));
-            self.bound = Some(BoundEndpoint { ep, cb, id, name: name.clone() });
-            VolumeSnapshot { vol, name }
-        } else {
-            HUB.lock().unwrap_or_else(|e| e.into_inner()).clear_generation();
-            let vol = Self::read_endpoint(&ep).unwrap_or((-1, false));
-            VolumeSnapshot { vol, name }
-        }
+        // A driver without callbacks can still be controlled and polled.
+        let cb = ep.RegisterControlChangeNotify(&cb).is_ok().then_some(cb);
+        let vol = Self::read_endpoint(&ep).unwrap_or((-1, false));
+        self.bound = Some(BoundEndpoint { ep, cb, generation, id, name: name.clone() });
+        VolumeSnapshot { vol, name }
     }
 
-    unsafe fn refresh(&mut self, req_turn: u32) {
-        let snap = self.sync_binding();
-        let current_turn = TURN.load(Acquire);
-        let should_post = HUB.lock().unwrap_or_else(|e| e.into_inner()).on_worker_read(req_turn, current_turn, snap);
-        if should_post {
-            post_volume_read();
+    unsafe fn refresh(&mut self) {
+        let (turn, write) = hub().begin_read();
+        let mut snap = self.sync_binding();
+        // sync_binding checked the current default device ID. Writes use that
+        // exact bound interface and cannot follow a switch to a new endpoint.
+        if let (Some(write), Some(bound)) = (write, &self.bound)
+            && write.targets(bound.generation) && snap.vol.0 >= 0 {
+            let level_ok = write.level.is_none_or(|v| {
+                bound.ep.SetMasterVolumeLevelScalar(v as f32 / 100.0, &TOPBAR_EVENT_CTX).is_ok()
+            });
+            if level_ok && snap.vol.1 != write.mute {
+                let _ = bound.ep.SetMute(write.mute, &TOPBAR_EVENT_CTX);
+            }
+            snap.vol = Self::read_endpoint(&bound.ep).unwrap_or((-1, false));
         }
+        if hub().finish_read(turn, snap) { post_volume_read(); }
     }
 }
 
-pub(super) fn spawn_watcher(initial_vol: (i32, bool), initial_name: String) -> Option<SyncSender<AudioCmd>> {
-    HUB.lock().unwrap_or_else(|e| e.into_inner()).seed(initial_vol, initial_name);
-    let (tx, rx): (SyncSender<AudioCmd>, Receiver<AudioCmd>) = sync_channel(8);
+pub(super) fn spawn_watcher(initial_vol: (i32, bool), initial_name: String) -> Option<SyncSender<()>> {
+    hub().seed(initial_vol, initial_name);
+    let (tx, rx) = sync_channel(1);
     let tx_worker = tx.clone();
-    let rebind_needed = Arc::new(AtomicBool::new(false));
     let started = crate::shared::spawn(move || unsafe {
         let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         {
-            let mut watcher = AudioWatcher::new(tx_worker, rebind_needed.clone());
-            watcher.refresh(TURN.load(Acquire));
-            while let Ok(cmd) = rx.recv() {
-                let rebind = rebind_needed.swap(false, AcqRel);
-                match cmd {
-                    AudioCmd::Poll(turn) => watcher.refresh(if rebind { TURN.load(Acquire) } else { turn }),
-                    AudioCmd::Rebind => {
-                        if rebind || watcher.bound.is_none() {
-                            watcher.refresh(TURN.load(Acquire));
-                        }
-                    }
-                }
-            }
+            let mut watcher = AudioWatcher::new(tx_worker);
+            watcher.refresh();
+            while rx.recv().is_ok() { watcher.refresh(); }
         }
-        if com_ok {
-            CoUninitialize();
-        }
+        if com_ok { CoUninitialize(); }
     });
     started.then_some(tx)
 }

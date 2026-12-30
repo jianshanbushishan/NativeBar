@@ -1,26 +1,23 @@
-//! Master volume access on the UI thread plus push-based updates from Core Audio callbacks.
-
+//! UI previews and coalesced requests. All Core Audio access belongs to the watcher.
 use super::*;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}},
-    mpsc::SyncSender,
-};
+use std::sync::{Mutex, MutexGuard, mpsc::{SyncSender, TrySendError}};
 use windows::core::GUID;
 
 mod state;
 mod watch;
 
 use state::VolumeSync;
-use watch::{AudioCmd, spawn_watcher};
+use watch::spawn_watcher;
 
 /// Unique Core Audio event context GUID for volume/mute writes made by topbar itself so `OnNotify` does not echo
 /// our own UI actions back as external changes while dragging the slider or scrolling the bar.
 const TOPBAR_EVENT_CTX: GUID = GUID::from_u128(0x6b94_d5f2_4e1a_4c8b_9a31_7d0e_3f8c_2837);
 
-/// Moves on with every volume this thread read or set itself: an answer asked for before that is out of date.
-static TURN: AtomicU32 = AtomicU32::new(0);
 static HUB: Mutex<VolumeSync> = Mutex::new(VolumeSync::new());
+
+fn hub() -> MutexGuard<'static, VolumeSync> {
+    HUB.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub(super) fn post_volume_read() {
     let bar = BAR.load(Relaxed) as HWND;
@@ -29,68 +26,36 @@ pub(super) fn post_volume_read() {
     }
 }
 
-pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
-    let en = AUDIO_EN.with_borrow_mut(|en| {
-        if en.is_none() {
-            *en = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
-        }
-        en.clone()
-    })?;
-    let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else {
-        AUDIO_EN.set(None); // audio service restarted: a new enumerator next time
-        EP.set(None);
-        OUTPUT_NAME.set(String::new());
-        return None;
-    };
-    let id = winrust_common::audio::dev_id(&dev)?;
-    if EP_ID.with_borrow(|cur| *cur != id) || EP.with_borrow(Option::is_none) {
-        EP.set(dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok());
-        OUTPUT_NAME.set(winrust_common::audio::dev_name(&dev));
-        EP_ID.set(id);
-    }
-    EP.with_borrow(Clone::clone)
+/// Wakeups carry no state. A full one-slot channel already guarantees another
+/// worker pass and that pass claims the most recent pending request.
+pub(crate) fn poll_volume() {
+    thread_local!(static ASK: RefCell<Option<SyncSender<()>>> = const { RefCell::new(None) });
+    ASK.with_borrow_mut(|ask| {
+        if let Some(tx) = ask && !matches!(tx.try_send(()), Err(TrySendError::Disconnected(_))) { return; }
+        *ask = spawn_watcher(VOL.get(), OUTPUT_NAME.with_borrow(Clone::clone));
+    });
 }
 
-pub(crate) unsafe fn read_volume() {
-    read_volume_here();
-    TURN.fetch_add(1, Release);
-    let name = OUTPUT_NAME.with_borrow(Clone::clone);
-    HUB.lock().unwrap_or_else(|e| e.into_inner()).note_local(VOL.get(), Some(name));
+pub(crate) fn read_volume() { poll_volume(); }
+
+pub(crate) fn begin_volume_drag() {
+    hub().begin_drag();
+    read_volume();
 }
 
-/// The volume into this thread's own `VOL` and `OUTPUT_NAME`.
-unsafe fn read_volume_here() {
-    let v = endpoint().and_then(|e| Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())));
-    if v.is_none() {
-        EP.set(None); // device gone: look the endpoint up again next time
-    }
-    VOL.set(v.unwrap_or((-1, false)));
-}
-
-/// Starts the background Core Audio watcher (`IAudioEndpointVolumeCallback` + `IMMNotificationClient`) on first call
-/// and triggers a low-cost fallback poll on subsequent 1-second ticks (recovers automatically if `audiosrv` restarts).
-/// The first reading is waited for synchronously so the bar never starts with a crossed-out speaker icon.
-pub(crate) unsafe fn poll_volume() {
-    thread_local!(static ASK: RefCell<Option<SyncSender<AudioCmd>>> = const { RefCell::new(None) });
-    if ASK.with_borrow(Option::is_none) {
-        read_volume();
-        let name = OUTPUT_NAME.with_borrow(Clone::clone);
-        if let Some(tx) = spawn_watcher(VOL.get(), name) {
-            ASK.set(Some(tx));
-        }
-        return;
-    }
-    let turn = TURN.load(Acquire);
-    ASK.with_borrow(|a| a.as_ref().map(|tx| tx.try_send(AudioCmd::Poll(turn)))); // full: worker still busy
+pub(crate) fn end_volume_drag() {
+    hub().end_drag();
+    read_volume();
 }
 
 /// Applies a pending volume/output-device update from the Core Audio watcher.
 /// Returns `true` if `VOL` or `OUTPUT_NAME` actually changed.
 fn take_volume() -> bool {
-    let current_turn = TURN.load(Acquire);
     let current_vol = VOL.get();
     let snap = OUTPUT_NAME.with_borrow(|name| {
-        HUB.lock().unwrap_or_else(|e| e.into_inner()).take(current_turn, current_vol, name)
+        let mut sync = hub();
+        let turn = sync.turn();
+        sync.take(turn, current_vol, name)
     });
     let Some(snap) = snap else {
         return false;
@@ -115,42 +80,23 @@ pub(crate) unsafe fn handle_volume_read(hwnd: HWND) {
     }
 }
 
-pub(crate) unsafe fn set_volume(v: i32) {
+fn preview(vol: (i32, bool), set_level: bool) {
+    if hub().request(vol, set_level) { VOL.set(vol); }
+    poll_volume();
+}
+
+pub(crate) fn set_volume(v: i32) {
     let v = v.clamp(0, 100);
-    if let Some(e) = endpoint() {
-        let (prev_v, prev_muted) = VOL.get();
-        let want_mute = v <= 0;
-        let vol_ok = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, &TOPBAR_EVENT_CTX).is_ok();
-        let mute_ok = if prev_v < 0 || want_mute != prev_muted {
-            e.SetMute(want_mute, &TOPBAR_EVENT_CTX).is_ok() // some drivers still play at 0 (#340)
-        } else {
-            true
-        };
-        if vol_ok && mute_ok {
-            VOL.set((v, want_mute));
-            TURN.fetch_add(1, Release);
-            HUB.lock().unwrap_or_else(|e| e.into_inner()).note_local((v, want_mute), None);
-        } else {
-            read_volume();
-        }
-    }
+    preview((v, v == 0), true);
 }
 
-pub(crate) unsafe fn add_volume(delta: i32) {
-    if let Some(e) = endpoint() {
-        // from the device itself, not the last poll: it may be up to a second old or from the previous device
-        let now = e.GetMasterVolumeLevelScalar().map(|f| (f * 100.0).round() as i32).unwrap_or(VOL.get().0);
-        let v = (now.max(0) + delta).clamp(0, 100);
-        let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, &TOPBAR_EVENT_CTX);
-        let _ = e.SetMute(v == 0, &TOPBAR_EVENT_CTX);
-        read_volume();
-    }
+pub(crate) fn add_volume(delta: i32) {
+    let current = VOL.get().0;
+    if current < 0 { read_volume(); return; }
+    set_volume(current.saturating_add(delta));
 }
 
-pub(crate) unsafe fn toggle_mute() {
-    if let Some(e) = endpoint() {
-        let muted = e.GetMute().map(|m| m.as_bool()).unwrap_or(VOL.get().1);
-        let _ = e.SetMute(!muted, &TOPBAR_EVENT_CTX);
-        read_volume();
-    }
+pub(crate) fn toggle_mute() {
+    let (level, mute) = VOL.get();
+    preview((level, !mute), false);
 }

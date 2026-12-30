@@ -52,7 +52,9 @@ pub(super) fn power_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
     }
     let pw = power_order();
     let n = pw.len() as i32;
-    pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 38 + 38 * i as i32, h - 42, w - 16 - n * 38 + 38 * (i as i32 + 1) - 6, h - 10), Act::Power(p))).collect()
+    let pitch = ((w - 144) / n.max(1)).clamp(26, 38);
+    let x = w - 16 - n * pitch;
+    pw.iter().enumerate().map(|(i, &p)| (r(x + pitch * i as i32, h - 42, x + pitch * (i as i32 + 1) - 6, h - 10), Act::Power(p))).collect()
 }
 
 
@@ -169,6 +171,9 @@ pub(super) unsafe fn place_at_bar(k: Kind, bar_hwnd: HWND, bar: RECT, top: bool)
     let br = [bar.left, bar.top, bar.right, bar.bottom];
     // Start's height comes from the room on this monitor, not on the main one (a taller monitor showed fewer rows)
     BAR_ROOM.set(mon.map_or(0, |m| crate::second::panel_room(m, br, sc(16), edge)));
+    if k == Kind::Start && let Some(m) = mon {
+        start_bento::set_width(m[2] - m[0] - sc(16) - if edge.is_vert() { bar.right - bar.left } else { 0 });
+    }
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     // not `opens_at_left`: these bars keep Start with the other buttons when the main one has it alone in the corner
     let start_left = i18n::style::align_left();

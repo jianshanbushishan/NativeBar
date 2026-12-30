@@ -158,6 +158,6 @@ pub(super) fn draw_modified_view(state: &mut StudioState, ctx: &mut UiCtx<'_>, c
         state.bind(jid, StudioAction::JumpAnchor(item.anchor));
         state.bind(rid, StudioAction::RevertModified(item.key));
         draw_button(ctx, jid, jump_r, t!("Перейти", "Locate", zh: "定位"), ButtonKind::Subtle, true);
-        draw_button(ctx, rid, rev_r, t!("Сброс", "Revert", zh: "还原"), ButtonKind::Secondary, !state.locked);
+        draw_button(ctx, rid, rev_r, t!("Сброс", "Revert", zh: "还原"), ButtonKind::Secondary, !state.locked && state.pending_save.is_none());
     }
 }

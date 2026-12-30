@@ -3,13 +3,7 @@ use super::*;
 
 thread_local! {
     pub(super) static WIRED: Cell<bool> = const { Cell::new(false) }; // physical non-Wi-Fi default route (#555)
-    pub(super) static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
-}
-
-thread_local! {
-    static AUDIO_EN: RefCell<Option<IMMDeviceEnumerator>> = const { RefCell::new(None) }; // created once
     pub(crate) static OUTPUT_NAME: RefCell<String> = const { RefCell::new(String::new()) };
-    static EP_ID: RefCell<String> = const { RefCell::new(String::new()) }; // id of the device EP belongs to
 }
 
 pub(crate) fn arcs_lit(q: i32) -> i32 {
@@ -113,5 +107,5 @@ pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT)
 mod volume;
 mod wifi;
 
-pub(crate) use volume::{poll_volume, read_volume, handle_volume_read, set_volume, add_volume, toggle_mute};
+pub(crate) use volume::{begin_volume_drag, end_volume_drag, poll_volume, read_volume, handle_volume_read, set_volume, add_volume, toggle_mute};
 pub(crate) use wifi::{wlan_present, wlan_radio_on, set_wlan_radio, wlan_iface_radio_on, read_wifi, show_wifi, net};

@@ -3,26 +3,24 @@
 
 use super::*;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct AppEntry {
     pub(super) name: String,
     pub(super) lower: String,
-    pub(super) path: Vec<u16>,
+    // The catalog outlives the panel. Only the background Shell calls need UTF-16.
     pub(super) path_str: String,
     shortcut_version: Option<(u64, u64)>, // last write and size from the background directory scan
-    pub(super) is_store: bool,
+    shortcut_target: Option<String>, // reusable only while shortcut_version matches
 }
 
 impl AppEntry {
-    pub(super) fn new(name: String, path: Vec<u16>) -> Self {
+    pub(super) fn new(name: String, path_str: String) -> Self {
         let lower = name.to_lowercase();
-        let path_str = wstr(&path);
-        let is_store = path_str.starts_with("shell:");
-        Self { name, lower, path, path_str, shortcut_version: None, is_store }
+        Self { name, lower, path_str, shortcut_version: None, shortcut_target: None }
     }
 }
 
-pub(in crate::fly) fn start_w() -> i32 { start_bento::BENTO_W }
+pub(in crate::fly) fn start_w() -> i32 { start_bento::panel_width() }
 
 pub(in crate::fly) fn start_h() -> i32 { start_bento::bento_size().1 }
 
@@ -44,12 +42,22 @@ pub(crate) static APP_NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new
 mod catalog;
 mod loader;
 mod pins_io;
+mod pin_index;
+mod pin_menu;
+#[cfg(test)]
+pub(super) use pin_index::invalidate as reset_pin_fixture;
 #[cfg(test)]
 mod start_tests;
 
 pub use catalog::apps_folder;
 pub use loader::load_apps;
-pub use pins_io::{start_pin, start_pinned, start_toggle};
+pub(crate) use pins_io::start_pin_files;
+pub(crate) use pin_menu::PinMenu;
+pub(in crate::fly) use pin_menu::{PIN_READY, pin_ready};
+pub(in crate::fly) use pin_index::prefetch_pins;
+pub(crate) use pin_index::pin_writes_ready;
+use pin_index::start_pinned;
+pub(super) use pin_index::pin_drag_changed;
 pub(in crate::fly) use pins_io::{on_files, pinned_load, save_pins};
 #[cfg(test)]
 pub(in crate::fly) use catalog::{Shown, apps_folder_target, shown_like_windows};

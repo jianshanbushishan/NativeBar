@@ -164,14 +164,64 @@ unsafe fn taskband_links(cache: &mut LinkCache) -> Vec<((String, String), PathBu
     out
 }
 
-/// Pinned apps (the .lnk files Windows keeps for the taskbar) with their target exe. Visible buttons request artwork on demand.
+pub(crate) const STARTUP_READY: u32 = WM_APP + 180;
+static STARTUP: Mutex<Option<(isize, Vec<Pin>)>> = Mutex::new(None);
+
+/// Start only after the first frame. All filesystem, registry and shortcut work
+/// stays on the STA. Return just owned metadata to the UI thread.
+pub(crate) fn discover_startup(hwnd: HWND) {
+    static SCAN: crate::shared::StaWorker<isize, ()> = crate::shared::StaWorker::new(
+        std::time::Duration::ZERO, || (), |_, owner, _| unsafe {
+            let pins = if can_edit_shortcuts() {
+                winrust_common::launch::as_user(|| discover(true)).unwrap_or_else(|| discover(false))
+            } else { discover(false) };
+            let rows: Vec<_> = pins.iter().map(|p| (p.target.clone(), p.args.clone())).collect();
+            *STARTUP.lock().unwrap() = Some((owner, pins));
+            PostMessageW(owner as HWND, STARTUP_READY, 0, 0);
+            // A disconnected network drive may stall diagnostics. Publish first.
+            if can_edit_shortcuts() {
+                let _ = winrust_common::launch::as_user(|| log_targets(rows));
+            }
+        });
+    SCAN.submit(hwnd as isize);
+}
+
+/// Preserve any interactive pin added while the directory was being scanned.
+fn append_new(pins: &mut Vec<Pin>, newer: Vec<Pin>) {
+    for p in newer {
+        pins.retain(|old| old.lnk != p.lnk && (p.target.is_empty() || p.target != old.target || p.args != old.args));
+        pins.push(p);
+    }
+}
+
+pub(crate) unsafe fn publish_startup(hwnd: HWND) {
+    let Some((owner, mut pins)) = STARTUP.lock().unwrap().take() else { return };
+    if owner != hwnd as isize || BAR.load(Relaxed) != owner { return; }
+    append_new(&mut pins, PINS.take());
+    // First-frame windows already have keys. Seed the saved pin order ahead
+    // of them, retaining the relative order of the running applications.
+    BUTTON_ORDER.with_borrow_mut(|order| {
+        order.retain(|key| matches!(key, DragButton::Window(_)));
+        order.splice(..0, pins.iter().map(|p| DragButton::Pin(p.lnk.clone())));
+    });
+    PINS.set(pins);
+    note_icons_loaded();
+    refresh_buttons();
+    InvalidateRect(hwnd, null(), 0);
+    second::invalidate();
+}
+
+#[cfg(test)]
 pub(crate) unsafe fn load_pins() {
-    let Some(appdata) = std::env::var_os("APPDATA") else { return };
-    PINS.take();
+    PINS.set(discover(can_edit_shortcuts()));
+    note_icons_loaded();
+}
+
+unsafe fn discover(writable: bool) -> Vec<Pin> {
+    let Some(appdata) = std::env::var_os("APPDATA") else { return Vec::new() };
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
     files.sort();
-    let writable = can_edit_shortcuts();
     if writable {
         // keep a copy of every pin shortcut, for taskband_links() to restore from (copies of pins removed in Windows are harmless: only a pin Windows still lists is restored)
         let bk = appdata_file(r"topbar-taskband\backup");
@@ -191,35 +241,31 @@ pub(crate) unsafe fn load_pins() {
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     let files = arrange_pins(files, |f| cache.read(f).key(), &fav, &order);
-    PINS.set(materialize(files, &mut cache));
-    note_icons_loaded();
-    if !writable { return; }
-    // The existence probe can block on a disconnected network drive. Move only
-    // owned strings to the worker, never a thread-local pin or icon handle.
-    let rows: Vec<_> = PINS.with_borrow(|pins| pins.iter().map(|p| (p.target.clone(), p.args.clone())).collect());
-    crate::shared::spawn(move || {
-        use std::fmt::Write;
-        let mut log = String::new();
-        for (target, args) in rows {
-            let status = if !target.is_empty() && !std::path::Path::new(&target).exists() { "MISSING-TARGET" } else { "ok" };
-            let _ = writeln!(log, "{status} | {target} {args}");
-        }
-        let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
-    });
+    materialize(files, &mut cache, writable)
+}
+
+fn log_targets(rows: Vec<(String, String)>) {
+    use std::fmt::Write;
+    let mut log = String::new();
+    for (target, args) in rows {
+        let status = if !target.is_empty() && !std::path::Path::new(&target).exists() { "MISSING-TARGET" } else { "ok" };
+        let _ = writeln!(log, "{status} | {target} {args}");
+    }
+    let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
 }
 
 #[cfg(test)]
 pub(crate) unsafe fn load_pin_files(files: Vec<PathBuf>) -> Vec<Pin> {
-    materialize(files, &mut LinkCache::default())
+    materialize(files, &mut LinkCache::default(), false)
 }
 
-unsafe fn materialize(files: Vec<PathBuf>, cache: &mut LinkCache) -> Vec<Pin> {
+unsafe fn materialize(files: Vec<PathBuf>, cache: &mut LinkCache, writable: bool) -> Vec<Pin> {
     let mut pins = Vec::new();
     for f in files {
         let lnk = wide(&f.to_string_lossy());
         let ShortcutInfo { target, args, aumid } = cache.read(&f).clone();
         // Only an actual package repair reopens the link for writing.
-        let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
+        let target = if writable { fix_msix_pin(&lnk, &target).unwrap_or(target) } else { target };
         let aumid = aumid.to_lowercase();
         pins.push(Pin { lnk, target, args, aumid, revision: icon_service::next_pin() });
     }
@@ -276,4 +322,12 @@ fn startup_link_reads_scale_with_distinct_files_only() {
         }
         assert_eq!(reads, n);
     }
+}
+
+#[test]
+fn pin_added_during_startup_wins_and_other_profiles_survive() {
+    let pin = |i: u64, args: &str| Pin { lnk: wide(&i.to_string()), target: "a.exe".into(), args: args.into(), aumid: String::new(), revision: i };
+    let mut initial = vec![pin(1, "old"), pin(2, "profile")];
+    append_new(&mut initial, vec![pin(3, "old")]);
+    assert_eq!(initial.iter().map(|p| p.revision).collect::<Vec<_>>(), [2, 3]);
 }
