@@ -9,15 +9,28 @@ scale used by the painters. This does not exercise display discovery, work
 area reservation, WM_DPICHANGED delivery, or presentation to a physical screen.
 """
 import argparse
-import importlib.util
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime
 
 
 SERVICE = r"""
+#[cfg(test)]
+pub(crate) fn bench_loaded(visible: &[(HWND, i32)]) -> bool {
+    SERVICE.with_borrow(|s| {
+        s.work.lock().unwrap().pending.is_empty() && visible.iter().all(|&(w, px)| {
+            s.windows.get(&Window::of(w)).is_some_and(|meta| {
+                let key = Key::Image(Source::App(meta.art.clone()), px);
+                s.bar.entries.get(&key).is_some_and(|e| e.icon.0.is_some())
+            })
+        })
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn soak_counts() -> (usize, usize, usize, usize) {
     SERVICE.with_borrow(|s| {
@@ -288,6 +301,65 @@ fn soak_secondary() {
 """
 
 
+def snapshot_and_build(folder, env):
+    names = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+    for name in names.decode().split("\0"):
+        if name and Path(name).is_file():
+            out = folder / name
+            out.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(name, out)
+    second = folder / "plugins/topbar/src/second"
+    with (second.parent / "icon_service.rs").open("a", encoding="utf8") as stream:
+        stream.write(SERVICE)
+    with (second.parent / "main.rs").open("a", encoding="utf8") as stream:
+        stream.write("\nstatic BENCH_UI: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();\n")
+    for module, fns in (("icons", ["item_icon"]), ("win_icon", ["inspect_window", "window_copy"]),
+                        ("msix", ["win_aumid", "win_relaunch_icon", "relaunch_icon"])):
+        path = second.parent / "apps" / (module + ".rs")
+        text = path.read_text(encoding="utf8")
+        for fn_name in fns:
+            offset = text.index("{", text.index("unsafe fn " + fn_name + "(")) + 1
+            guard = f'\n    assert_ne!(crate::BENCH_UI.get(), Some(&std::thread::current().id()), "UI called {fn_name}");'
+            text = text[:offset] + guard + text[offset:]
+        path.write_text(text, encoding="utf8")
+    with (second / "draw.rs").open("a", encoding="utf8") as stream:
+        stream.write(PROBE)
+    contrast = folder / "plugins/topbar/src/icon_contrast.rs"
+    text = contrast.read_text(encoding="utf8")
+    call = """draw_app(preferred(icon, size, false), icon, |actual| {
+        DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
+    });"""
+    assert text.count(call) == 1
+    text = text.replace(call, """let first = preferred(icon, size, false);
+    let (mut attempts, mut errors, mut ok) = (0, [0u32; 3], false);
+    let forced = if INJECT.get() {
+        DRAWS.with_borrow(|v| match v.len() { 0 => 1, 1 => 2, _ => 0 })
+    } else { 0 };
+    draw_app(first, icon, |actual| {
+        windows_sys::Win32::Foundation::SetLastError(0);
+        ok = attempts >= forced && DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0;
+        if !ok { errors[attempts] = windows_sys::Win32::Foundation::GetLastError(); }
+        attempts += 1;
+        ok
+    });
+    DRAWS.with_borrow_mut(|v| v.push((x, y, size, first as usize, ok, attempts, errors)));""")
+    contrast.write_text(text + TRACE, encoding="utf8")
+    ipc = folder / "common/src/ipc.rs"
+    text = ipc.read_text(encoding="utf8")
+    start = text.index("{", text.index("pub fn sandbox_config_root()")) + 1
+    end = text.index("\n}", start)
+    ipc.write_text(text[:start] + '\n    Some(std::env::var_os("WR_BENCH_ROOT").unwrap().into())'
+                   + text[end:], encoding="utf8")
+    cmd = ["cargo", "test", "--offline", "--locked", "--release", "--manifest-path",
+           str(folder / "Cargo.toml"), "-p", "topbar", "--bin", "topbar",
+           "--no-run", "--message-format=json-render-diagnostics", "-j", "3"]
+    artifacts = [json.loads(line) for line in subprocess.check_output(cmd, env=env).splitlines()]
+    executable, = [m["executable"] for m in artifacts
+                   if m.get("reason") == "compiler-artifact" and m.get("executable")
+                   and m["profile"]["test"] and m["target"]["name"] == "topbar"]
+    return shutil.copyfile(executable, folder / "secondary-test.exe")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", default=240, type=int)
@@ -296,11 +368,6 @@ def main():
     args = parser.parse_args()
     if args.seconds < 0:
         parser.error("seconds must be nonnegative")
-    spec = importlib.util.spec_from_file_location("multimon", Path(__file__).with_name("bench-multimon.py"))
-    bench = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bench)
-    bench.PROBE = PROBE
-    bench.SERVICE_PROBE += SERVICE
     target = Path("target").resolve()
     target.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -316,34 +383,7 @@ def main():
                    WINRUST_SHORTCUTS=str(root / "user/WinRust/shortcuts.txt"),
                    CARGO_TARGET_DIR=str(target / "interaction-build"))
         folder = root / "source"
-        bench.snapshot(folder, None)
-        contrast = folder / "plugins/topbar/src/icon_contrast.rs"
-        text = contrast.read_text(encoding="utf8")
-        call = """draw_app(preferred(icon, size, false), icon, |actual| {
-        DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
-    });"""
-        assert text.count(call) == 1
-        text = text.replace(call, """let first = preferred(icon, size, false);
-    let (mut attempts, mut errors, mut ok) = (0, [0u32; 3], false);
-    let forced = if INJECT.get() {
-        DRAWS.with_borrow(|v| match v.len() { 0 => 1, 1 => 2, _ => 0 })
-    } else { 0 };
-    draw_app(first, icon, |actual| {
-        windows_sys::Win32::Foundation::SetLastError(0);
-        ok = attempts >= forced && DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0;
-        if !ok { errors[attempts] = windows_sys::Win32::Foundation::GetLastError(); }
-        attempts += 1;
-        ok
-    });
-    DRAWS.with_borrow_mut(|v| v.push((x, y, size, first as usize, ok, attempts, errors)));""")
-        contrast.write_text(text + TRACE, encoding="utf8")
-        ipc = folder / "common/src/ipc.rs"
-        text = ipc.read_text(encoding="utf8")
-        start = text.index("{", text.index("pub fn sandbox_config_root()")) + 1
-        end = text.index("\n}", start)
-        ipc.write_text(text[:start] + '\n    Some(std::env::var_os("WR_BENCH_ROOT").unwrap().into())'
-                       + text[end:], encoding="utf8")
-        probe = bench.build(folder, env)
+        probe = snapshot_and_build(folder, env)
         cmd = [str(probe), "--nocapture", "--test-threads=1", "--exact", "second::draw::soak_secondary"]
         print(log, flush=True)
         with log.open("x", encoding="utf8") as stream:

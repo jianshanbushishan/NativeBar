@@ -8,9 +8,9 @@ Rust allocation counts include the test harness and overlap the default
 Windows heap. Compare each signal across cycles, without adding them together.
 """
 import argparse
+import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -38,8 +38,17 @@ def build(folder):
         f.write("\n#[cfg(test)] mod soak {\n")
         f.write((ROOT / "scripts/probes/studio-soak.rs").read_text(encoding="utf8"))
         f.write("\n}\n")
-    builder = runpy.run_path(str(ROOT / "scripts/bench-interaction.py"))["build_probe"]
-    return builder(folder, dict(os.environ, CARGO_TARGET_DIR=str(TARGET / "studio-window-build")))
+    cmd = ["cargo", "test", "--offline", "--locked", "--release", "--manifest-path",
+           str(folder / "Cargo.toml"), "-p", "topbar", "--bin", "topbar",
+           "--no-run", "--message-format=json-render-diagnostics"]
+    env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET / "studio-window-build"))
+    artifacts = [json.loads(line) for line in subprocess.check_output(cmd, env=env).splitlines()]
+    executable, = [m["executable"] for m in artifacts
+                   if m.get("reason") == "compiler-artifact" and m.get("executable")
+                   and m["profile"]["test"] and m["target"]["name"] == "topbar"]
+    probe = folder / "interaction-test.exe"
+    shutil.copyfile(executable, probe)
+    return probe
 
 
 def main():

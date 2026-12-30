@@ -14,11 +14,10 @@ This repository builds a focused, ultra-lightweight taskbar suite consisting of 
 
 - **`topbar`** (`plugins/topbar`): native Win32 taskbar replacement.
   - **Flexible placement**: bottom, top, left, or right screen edge; full-width bar or floating dock; smart auto-hide (hide only when overlapped by a window); per-monitor taskbars.
-  - **4 core styles + 3-Mode AutoDark**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` with `Fixed`, `FollowSystem` (echo-guarded), and `Schedule` (custom times or offline solar calculation), plus Day/Night pair selection.
-  - **Built-in flyouts**: Start menu (pinned apps, groups, instant search, all apps, power menu with inline confirm), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Do Not Disturb.
-  - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, per-monitor Alt+Tab switcher, dynamic 3-state system tray routing (`Bar` / `Overflow` / `Hidden`), Win+X menu.
-  - **Built-in system monitor widgets**: lightweight CPU, RAM, GPU, and Network readouts directly on the bar.
-  - **WinRust Studio**: 9-tab (3-group) visual settings workbench built on `winrust-ui` with collapsible Live Preview (4-edge aware), inline sub-tabs & 2-column compact switch tiles, Workspace Presets, `.wrprofile` snapshots & `WINRUST-PROFILE-1` share codes, undo stack (`Ctrl+Z`), standalone System Tray & Keyboard Shortcut pages (with live conflict Replace/Swap), Pomodoro/To-Do/Lunar integration, and plain-language crash recovery status.
+  - **4 core styles, 12 color themes & 3-Mode AutoDark**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` plus 12 curated color themes, with `Fixed`, `FollowSystem` (echo-guarded), and `Schedule` (custom times or offline sunrise/sunset based on your selected city), plus independent translucency sliders for the Taskbar, Start Menu, and Calendar & Notifications.
+  - **Built-in flyouts**: Start menu (pinned apps, groups, Bento info cards — Weather, Poetry, Pomodoro, To-Do, Now Playing, Scratchpad — instant search, all apps, power menu), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Lunar calendar & Do Not Disturb.
+  - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, dynamic 3-state system tray routing (`Bar` / `Overflow` / `Hidden`), Win+X menu.
+  - **WinRust Studio**: compact 6-tab visual settings window built on `winrust-ui` (Appearance & Glass, Layout, Start & Clock, System Tray, Shortcuts, System) with progressive disclosure drawers, unified Location setting (shared by AutoDark Sunrise/Sunset and Start Menu Weather), undo stack (`Ctrl+Z`), inline shortcut recorder with conflict Replace/Swap, Chinese & English language switcher, and plain-language crash recovery status.
 - **`winrust-ui`** (`crates/winrust-ui`): shared native Direct2D/DirectWrite design system with 3-tier WCAG AA/AAA tokens, layout primitives, analytic springs, focus tree, reusable widgets, and headless DIB/PNG/contrast audit helpers.
 - **`reshell`** (`ReShell`): minimal crash-recovery watchdog exposing the `Local\winrust-reshell-heartbeat` mutex that keeps `topbar` alive and restores the stock Windows taskbar if needed.
 - **`winrust-common`** (`common`): shared Win32 helpers, i18n (15 languages), styles, 3-mode `autodark`, `.wrprofile` snapshots & tray rules (`profile`), `ipc`, shortcuts, audio, Bluetooth, and DirectWrite text rendering.
@@ -73,15 +72,15 @@ If Setup reports an interruption, sign in as the same desktop user and choose re
 
 ## Studio settings and trials
 
-- Built-in workspace presets preserve privacy mode, tray rules, custom colors and shortcuts. A full profile import can replace these preferences. During a Studio session, Ctrl+Z restores up to 12 successful configuration edits.
-- The clock follows Windows by default. Toggling seconds changes only Topbar. Studio reads legacy Block F1 and drag preview registry values until you save a local override.
+- During a Studio session, `Ctrl+Z` restores up to 12 successful configuration edits.
+- The clock follows Windows by default. Toggling seconds changes only Topbar.
 - Trial settings, tasks and focus counts use a separate profile. Windows taskbar pins are read-only during trials. Pins with no shortcut file may be absent. After sleep, overdue tasks keep their original reminder time and the focus timer accounts for elapsed time.
 
 ## Topbar permissions
 
 Topbar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Setup still needs administrator approval.
 
-If clicks on an elevated app's tray icon do not work, open **WinRust Studio → System & Safety → Safety & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
+If clicks on an elevated app's tray icon do not work, open **WinRust Studio → System → Advanced & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
 
 This switch requires the installed Topbar logon task. It is unavailable during trials or when only the Run registry entry is in use. Profiles and factory resets leave this setting unchanged.
 

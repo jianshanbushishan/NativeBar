@@ -25,13 +25,11 @@ i18n:
   - changed-files:
       - any-glob-to-any-file:
           - 'README.*.md'
-          - 'ROADMAP.*.md'
 
 documentation:
   - changed-files:
       - any-glob-to-any-file:
           - 'docs/**'
           - 'README.md'
-          - 'ROADMAP.md'
           - 'CONTRIBUTING.md'
           - 'SECURITY.md'

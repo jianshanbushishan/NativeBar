@@ -1,7 +1,6 @@
 """ADR-0002 architecture & module size check (supersedes mechanical 300-line ADR-0001).
 
-Checks every non-test Rust source file in the workspace (excluding inline `#[cfg(test)]` blocks
-and registered static lookup tables):
+Checks every non-test Rust source file in the workspace (excluding inline `#[cfg(test)]` blocks):
   - Hard ceiling: 1,200 lines (prevents monolithic regressions while allowing cohesive deep modules).
   - Soft advisory note: > 800 lines (logged as informational, non-blocking).
   - Layering hygiene: `common/` must not depend on `winrust_ui`, and `crates/winrust-ui` must not
@@ -17,10 +16,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOFT_WARN = 800
 HARD_LIMIT = 1200
-
-TABLES = {
-    'common/src/tables.rs',
-}
 
 MOD_OPEN = re.compile(r'\s*mod\s+\w+\s*\{')
 
@@ -132,7 +127,7 @@ def main():
         files += [Path(dirpath) / f for f in filenames if f.endswith('.rs')]
     for path in sorted(files):
         rel = path.relative_to(ROOT).as_posix()
-        if rel in TABLES or is_test_file(rel):
+        if is_test_file(rel):
             continue
         raw = path.read_text(encoding='utf-8')
         kept = strip_inline_tests(raw)
