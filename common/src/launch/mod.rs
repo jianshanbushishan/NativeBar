@@ -24,12 +24,10 @@ mod url;
 pub use as_user::{as_user, user_profile};
 pub use env::{system_modules, trust_env};
 pub use job::leave_job;
-pub use lnk::shortcut_arguments;
-pub use paths::{desktop_dir, downloads_dir, file_command_lines, is_program, program_data_dir, program_files_dir, program_files_x86_dir, quoted_arg, system32_dir, system_program, syswow64_dir, windows_dir};
-pub use session::has_session_user_token;
-pub use url::{is_safe_http_url, url};
+pub use paths::{is_program, program_data_dir, program_files_dir, system32_dir, system_program, windows_dir};
+pub use url::url;
 
-use paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, ext_of, line_params, script_line, shortcut_line};
+use paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, ext_of, file_command_lines, line_params, quoted_arg, script_line, shortcut_line};
 use session::as_session_user;
 use std::{path::Path, process::Command};
 
@@ -391,7 +389,6 @@ mod tests {
         assert!(std::path::Path::new(&super::windows_dir()).is_dir(), "{}", super::windows_dir());
         assert!(std::path::Path::new(&super::program_files_dir()).is_dir(), "{}", super::program_files_dir());
         assert!(std::path::Path::new(&super::program_data_dir()).is_dir(), "{}", super::program_data_dir());
-        for dir in [super::desktop_dir(), super::downloads_dir()] { assert!(dir.is_empty() || std::path::Path::new(&dir).is_dir(), "{dir}"); }
     }
 
     #[test]

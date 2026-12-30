@@ -1,11 +1,7 @@
 //! Simplified Pomodoro timer engine (25m Focus / 5m Break) with daily count persistence.
 
-use std::{io, path::Path, time::{Duration, Instant}};
+use std::{io, path::Path, sync::Mutex, time::{Duration, Instant}};
 use winrust_common::style::{read_or_missing, write_atomic_bytes};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicU64, Ordering::Relaxed},
-};
 
 pub(crate) const FOCUS_SECS: u32 = 25 * 60;
 pub(crate) const BREAK_SECS: u32 = 5 * 60;
@@ -38,11 +34,6 @@ pub(crate) struct PomoSnapshot {
 }
 
 impl PomoSnapshot {
-    /// True while counting down or paused mid-session (controls taskbar pill visibility).
-    pub(crate) fn active(&self) -> bool {
-        self.running || self.paused
-    }
-
     pub(crate) fn mmss(&self) -> String {
         format!("{:02}:{:02}", self.remaining / 60, self.remaining % 60)
     }
@@ -174,13 +165,9 @@ impl PomoState {
     }
 
     fn refresh(&mut self, now: Instant, today: Date) {
-        let prev = (self.day, self.completed_today, self.retry_at.is_some());
         self.sync_day(today);
         if (!self.loaded || self.dirty) && self.retry_at.is_none_or(|at| now >= at) {
             self.retry_at = self.sync_count(&store_path()).err().map(|_| now + Duration::from_secs(60));
-        }
-        if prev != (self.day, self.completed_today, self.retry_at.is_some()) {
-            bump();
         }
     }
 
@@ -211,7 +198,6 @@ fn seconds(duration: Duration) -> u32 {
 }
 
 static STATE: Mutex<PomoState> = Mutex::new(PomoState::new());
-static GEN: AtomicU64 = AtomicU64::new(0);
 
 fn store_path() -> std::path::PathBuf {
     crate::appdata_file("topbar-pomo.txt")
@@ -224,24 +210,12 @@ fn decode_count(raw: &str) -> Option<(Date, u32)> {
     parts.next().is_none().then_some((date, count))
 }
 
-fn bump() {
-    GEN.fetch_add(1, Relaxed);
-}
-
-pub(crate) fn generation() -> u64 {
-    GEN.load(Relaxed)
-}
-
 pub(crate) fn snapshot() -> PomoSnapshot {
     let mut s = STATE.lock().unwrap();
     let time = unsafe { crate::display_now() };
     let today = (time.wYear as i32, time.wMonth as i32, time.wDay as i32);
     s.refresh(Instant::now(), today);
     s.snapshot(Instant::now())
-}
-
-pub(crate) fn next_tick_ms() -> Option<u32> {
-    countdown().map(|c| c.display_ms)
 }
 
 pub(crate) fn countdown() -> Option<Countdown> {
@@ -252,7 +226,6 @@ fn change(f: impl FnOnce(&mut PomoState)) {
     {
         let mut s = STATE.lock().unwrap();
         f(&mut s);
-        bump();
     }
     crate::bar_timer::wake();
 }
@@ -275,14 +248,12 @@ pub(crate) fn set_mode(mode: PomoMode) {
 pub(crate) fn toggle_link_todo(id: u64) {
     let mut s = STATE.lock().unwrap();
     s.linked_todo = if s.linked_todo == Some(id) { None } else { Some(id) };
-    bump();
 }
 
 pub(crate) fn clear_link_if(id: u64) {
     let mut s = STATE.lock().unwrap();
     if s.linked_todo == Some(id) {
         s.linked_todo = None;
-        bump();
     }
 }
 
@@ -290,24 +261,11 @@ pub(crate) fn tick(today: Date) -> Option<PomoFinished> {
     let mut s = STATE.lock().unwrap();
     let now = Instant::now();
     s.refresh(now, today);
-    let prev = seconds(s.remaining);
     let result = s.tick(now);
-    if result.is_some() || prev != seconds(s.remaining) {
-        bump();
-    }
     if result.is_some() && s.dirty {
         s.refresh(now, today);
     }
     result
-}
-
-pub(crate) fn bar_tip() -> String {
-    let snap = snapshot();
-    let label = match snap.mode {
-        PomoMode::Focus => t!("Фокус", "Focus", zh: "专注", tw: "專注", ja: "集中"),
-        PomoMode::Break => t!("Перерыв", "Break", zh: "休息", tw: "休息", ja: "休憩"),
-    };
-    format!("{label} · {}", snap.mmss())
 }
 
 #[cfg(test)]
@@ -325,7 +283,7 @@ mod tests {
         assert!(s.tick(late).is_none());
         assert!(s.tick(late).is_none());
         let snap = s.snapshot(late);
-        assert!(snap.active() && snap.running);
+        assert!(snap.running);
         assert_eq!(snap.mmss(), "01:05");
         assert!(snap.progress() > 0.9);
         let timer = s.countdown(late).unwrap();
@@ -339,7 +297,7 @@ mod tests {
         assert!(done.was_focus);
         assert_eq!(done.completed_today, 1);
         assert_eq!(done.linked_todo, Some(42));
-        assert!(!s.snapshot(wake).active());
+        assert!(!s.snapshot(wake).running && !s.snapshot(wake).paused);
         assert_eq!(s.mode, PomoMode::Break);
         assert_eq!(s.snapshot(wake).mmss(), "05:00");
         assert!(s.tick(wake).is_none());
@@ -351,12 +309,12 @@ mod tests {
         let mut s = PomoState::new();
         let start = Instant::now();
         assert_eq!(s.snapshot(start).mmss(), "25:00");
-        assert!(!s.snapshot(start).active());
+        assert!(!s.snapshot(start).running && !s.snapshot(start).paused);
         s.toggle(start);
         s.toggle(start + Duration::from_millis(250));
         let later = start + Duration::from_secs(900);
         assert_eq!(s.countdown(later).map(|c| c.display_ms), None);
-        assert!(s.snapshot(later).active());
+        assert!(s.snapshot(later).paused);
         s.toggle(later);
         assert_eq!(s.countdown(later).map(|c| c.display_ms), Some(750));
         assert!(s.tick(later + Duration::from_millis(1_499_749)).is_none());

@@ -36,8 +36,7 @@ pub(crate) fn reset_locked() {
 
 pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] {
     OPT_VALS.get_or_init(|| {
-        let mut vals = OPTS.map(|(o, f)| if matches!(o, Opt::StartGrid) { 0 } else { read_opt_file(f).unwrap_or(0) });
-        vals[Opt::Attention as usize] = attention::Mode::from_opt(vals[Opt::Attention as usize]) as u32;
+        let vals = OPTS.map(|(_, f)| read_opt_file(f).unwrap_or(0));
         vals.map(Into::into)
     })
 }
@@ -46,38 +45,28 @@ pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
 }
 
-/// Windows-style Start's Recent layout. The original toggle saved 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum StartRecentLayout {
-    Off = 0,
-    Vertical = 1,
-    Horizontal = 2,
-}
+/// Default opacity (percent, 55..=100) for Start Menu and Calendar/Notifications flyouts.
+pub(crate) const DEFAULT_FLYOUT_OPACITY: u8 = 88;
+pub(crate) const MIN_FLYOUT_OPACITY: u8 = 55;
 
-impl StartRecentLayout {
-    fn from_opt(value: u32) -> Self {
-        match value {
-            1 => Self::Vertical,
-            2 => Self::Horizontal,
-            _ => Self::Off,
-        }
+fn decode_flyout_opacity(raw: u32) -> u8 {
+    if raw == 0 {
+        DEFAULT_FLYOUT_OPACITY
+    } else {
+        (raw as u8).clamp(MIN_FLYOUT_OPACITY, 100)
     }
 }
 
-pub(crate) fn start_recent_layout() -> StartRecentLayout {
-    StartRecentLayout::from_opt(opt(Opt::StartRecent))
+pub(crate) fn encode_flyout_opacity(pct: u8) -> u32 {
+    pct.clamp(MIN_FLYOUT_OPACITY, 100) as u32
 }
 
-#[cfg(test)]
-#[test]
-fn start_recent_layout_preserves_the_legacy_flag() {
-    use StartRecentLayout::*;
-    assert_eq!(StartRecentLayout::from_opt(0), Off);
-    assert_eq!(StartRecentLayout::from_opt(1), Vertical);
-    assert_eq!(StartRecentLayout::from_opt(2), Horizontal);
-    assert_eq!(StartRecentLayout::from_opt(3), Off);
-    assert_eq!([Off as u32, Vertical as u32, Horizontal as u32], [0, 1, 2]);
+pub(crate) fn start_opacity() -> u8 {
+    decode_flyout_opacity(opt(Opt::StartOpacity))
+}
+
+pub(crate) fn cal_opacity() -> u8 {
+    decode_flyout_opacity(opt(Opt::CalOpacity))
 }
 
 /// The air on each side of an app icon, in logical px, by the Spacing option: normal, tight, tighter, wide, very wide.
@@ -121,21 +110,10 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
-#[cfg(test)]
-pub(crate) fn set_opt(o: Opt, v: u32) { set_opt_memory(o, v); }
-
 pub(crate) fn set_opt_memory(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
-    if matches!(o, Opt::Attention) {
-        let bar = BAR.load(Relaxed) as HWND;
-        if !bar.is_null() { unsafe { PostMessageW(bar, ATTENTION_CHANGED, 0, 0); } }
-    }
-    if matches!(o, Opt::DimIdle | Opt::DimStrength | Opt::DimDelay) {
-        let bar = BAR.load(Relaxed) as HWND;
-        if !bar.is_null() { unsafe { PostMessageW(bar, DIM_CHANGED, 0, 0); } }
-    }
-    if matches!(o, Opt::StartRecent) && StartRecentLayout::from_opt(v) == StartRecentLayout::Off {
-        crate::fly::clear_windows_recent();
+    if matches!(o, Opt::StartOpacity | Opt::CalOpacity) {
+        unsafe { crate::fly::refresh_open_opacity(); }
     }
 }
 
@@ -149,47 +127,9 @@ pub(super) fn bump(path: &str) {
     bump_name(&std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy());
 }
 
-/// Counts one launch of the app called `name` (Start search ranks by it).
+/// Counts one launch of the app called `name` (used to prioritize pinned app shortcuts).
 pub(super) fn bump_name(name: &str) {
-    let name = name.to_lowercase();
-    winrust_common::usage::bump(&name);
-    stamp(&name);
-    RECENT_GEN.fetch_add(1, Relaxed);
-}
-
-static RECENT: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
-pub(super) static RECENT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-pub(super) fn last_used(name: &str) -> u64 {
-    RECENT
-        .lock()
-        .unwrap()
-        .get_or_insert_with(|| std::fs::read_to_string(appdata_file("topbar-recent.txt")).unwrap_or_default().lines().filter_map(|l| l.rsplit_once('\t')).filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?))).collect())
-        .get(name)
-        .copied()
-        .unwrap_or(0)
-}
-
-pub(super) fn stamp(name: &str) {
-    let (was, now) = (last_used(name), unix_now());
-    if name.is_empty() || now.saturating_sub(was) < 20 {
-        return;
-    }
-    let mut g = RECENT.lock().unwrap();
-    let m = g.as_mut().unwrap();
-    m.insert(name.to_string(), now);
-    if m.len() > 240 {
-        let mut all: Vec<(String, u64)> = m.drain().collect();
-        all.sort_by(|a, b| b.1.cmp(&a.1));
-        all.truncate(200);
-        m.extend(all);
-    }
-    let _ = std::fs::write(appdata_file("topbar-recent.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
-    RECENT_GEN.fetch_add(1, Relaxed);
+    winrust_common::usage::bump(&name.to_lowercase());
 }
 
 pub(super) fn lnk_uses(lnk: &std::path::Path) -> u32 {

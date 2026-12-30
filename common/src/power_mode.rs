@@ -76,12 +76,6 @@ pub fn chosen() -> Option<Mode> {
     read(b"PowerGetActualOverlayScheme\0").and_then(|g| Mode::of(&g))
 }
 
-/// The mode Windows really runs in, which something else than the user's choice may decide.
-/// None where Windows has no such setting, Some(None) for an unknown overlay.
-pub fn in_force() -> Option<Option<Mode>> {
-    read(b"PowerGetEffectiveOverlayScheme\0").or_else(|| read(b"PowerGetActualOverlayScheme\0")).map(|g| Mode::of(&g))
-}
-
 fn set_with(f: SetOverlayFn, m: Mode) -> bool {
     let g = GUID::from_u128(m.id());
     unsafe { f(&g) == 0 }
@@ -151,7 +145,6 @@ mod tests {
         assert_eq!(powrprof(b"PowerSetActiveOverlayScheme\0"), set_active);
         // Read-only queries must not crash or change the live system power mode.
         let _ = chosen();
-        let _ = in_force();
         let _ = battery_saver();
     }
 }

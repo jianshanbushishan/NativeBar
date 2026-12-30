@@ -53,22 +53,48 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             repaint_bar();
         }
         Act::TodoScope => cal_todo_input::toggle_show_all(),
-        Act::TodoInput => cal_todo_input::set_focused(true),
-        Act::TodoDraftRem => cal_todo_input::toggle_draft_rem(),
+        Act::TodoAddToggle => {
+            start_bento::set_note_focused(false);
+            cal_todo_input::toggle_add_open();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+        }
+        Act::TodoInput => {
+            start_bento::set_note_focused(false);
+            cal_todo_input::set_focused(true);
+        }
+        Act::TodoDraftRem => {
+            cal_todo_input::toggle_draft_rem();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+        }
         Act::TodoAdd => {
             cal_todo_input::submit();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+            repaint_bar();
         }
-        Act::TodoToggle(id) => crate::todo::toggle_done(id),
+        Act::TodoToggle(id) => {
+            crate::todo::toggle_done(id);
+            repaint_bar();
+        }
         Act::TodoRemind(id) => {
-            if let Some(item) = crate::todo::list_for(pick_day(), true).into_iter().find(|it| it.id == id) {
+            if let Some(item) = crate::todo::list_for(local_ymd(), true).into_iter().find(|it| it.id == id) {
                 cal_todo_input::toggle_edit_rem(&item);
+                if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
             }
         }
         Act::TodoLinkPomo(id) => crate::pomodoro::toggle_link_todo(id),
-        Act::TodoDelete(id) => crate::todo::delete(id),
+        Act::TodoDelete(id) => {
+            crate::todo::delete(id);
+            repaint_bar();
+        }
         Act::RemStep(delta) => cal_todo_input::step_active_rem(delta),
-        Act::RemClear => cal_todo_input::clear_active_rem(),
-        Act::RemApply => cal_todo_input::apply_active_rem(),
+        Act::RemClear => {
+            cal_todo_input::clear_active_rem();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+        }
+        Act::RemApply => {
+            cal_todo_input::apply_active_rem();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+        }
         Act::PomoToggle => {
             crate::pomodoro::toggle_run();
             repaint_bar();
@@ -85,6 +111,64 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             });
             repaint_bar();
         }
+        Act::CdToggleAdd => cal_cd_input::toggle_open(),
+        Act::CdInput => cal_cd_input::set_focused(true),
+        Act::CdDateStep(d) => cal_cd_input::step_date(d),
+        Act::CdAdd => { cal_cd_input::submit(); }
+        Act::CdDelete(id) => { crate::countdown::delete(id); }
+        Act::StartPinPage(delta) => { start_bento::step_pin_page(delta); }
+        Act::StartPinDot(p) => {
+            let b = start_bento::bento_compute();
+            start_bento::set_pin_page(p, b.pin_pages);
+        }
+        Act::StartWeatherCity => { crate::weather::cycle_city(); }
+        Act::StartPoemNext => { crate::poetry::next(); }
+        Act::StartPoemCopy => {
+            if crate::shared::set_clip_text(FH.get(), &crate::poetry::copy_text()) {
+                start_bento::mark_poem_copied();
+            }
+        }
+        Act::StartPoemNote => {
+            crate::poetry::toggle_note();
+            if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
+        }
+        Act::StartNoteInput => {
+            cal_todo_input::set_focused(false);
+            start_bento::set_note_focused(true);
+        }
+        Act::StartNoteCopy => {
+            if crate::shared::set_clip_text(FH.get(), &crate::scratchpad::text()) {
+                start_bento::mark_note_copied();
+            }
+        }
+        Act::StartThemeToggle => start_bento::toggle_theme_open(),
+        Act::StartThemeBackdrop => start_bento::set_theme_open(false),
+        Act::StartThemePick(idx) => {
+            if let Some(&preset) = winrust_common::style::COLOR_PRESETS.get(idx) {
+                preset.apply();
+                start_bento::set_theme_open(false);
+                let hw = FH.get();
+                if !hw.is_null() {
+                    let (w, h) = size(Kind::Start);
+                    apply_flyout_corners(hw, Kind::Start, sc(w), sc(h), 0);
+                }
+                repaint_bar();
+            }
+        }
+        Act::StartLightDark => {
+            winrust_common::style::quick_toggle_preset().apply();
+            let hw = FH.get();
+            if !hw.is_null() {
+                let (w, h) = size(Kind::Start);
+                apply_flyout_corners(hw, Kind::Start, sc(w), sc(h), 0);
+            }
+            repaint_bar();
+        }
+        Act::StartOpenSettings => {
+            close();
+            crate::bar_settings();
+        }
+        Act::StartPinGroupClose => close_pin_group(FH.get(), true),
         Act::CalToday => {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -96,8 +180,9 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             let day = super::cal_wheel::glide::day_date(calendar::days_from_civil(y, m as u32, 1) + d - 1);
             CAL.set((day.0, day.1));
             SELDAY.set(day);
+            cal_cd_input::sync_picked_date(day);
         }
-        Act::StartScroll => {} // start_bar takes its presses
+        Act::StartThemePopover => {} // absorbs empty clicks inside the popover without dismissing
         Act::Net(i) => match NETS.with_borrow(|n| n.get(i).map(|n| (n.connected, n.ways.len()))) {
             None | Some((true, _)) => {} // the card is information; its Disconnect button is the action
             Some((_, 2..)) => open_ctx(i, x, rect.bottom), // several adapters see it: the menu asks which one joins (#1572)
@@ -138,25 +223,6 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 }
                 _ => {}
             }
-        }
-        Act::App(i) => {
-            _ = launch(i);
-        }
-        Act::StartLetter(i) => {
-            let layout = start_layout(size(Kind::Start).0);
-            let max_y = max_scroll_y(layout.content_h);
-            if let Some(target) = rail_jump_target(&layout.rail, i, max_y) {
-                SCROLL_Y.set(target);
-                clear_tile_glide();
-                BUSY.set(true); // next animation frame paints the new offset and refreshes the active letter
-                InvalidateRect(FH.get(), null(), 0);
-            }
-        }
-        Act::LetterHeader(_) => {
-            toggle_start_letters();
-        }
-        Act::JumpLetter(i) => {
-            jump_to_letter(size(Kind::Start).0, i);
         }
         Act::PinGroupBackdrop | Act::PinGroupCard => {
             close_pin_group(FH.get(), true);

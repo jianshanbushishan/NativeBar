@@ -1,7 +1,6 @@
-//! Cached readers/writers backed by %ProgramData%\WinRust files; a change is seen within a second (`stale`).
-use super::{data_dir, data_file, storage::{read_file_in, write_file_in}};
+//! Cached readers backed by %ProgramData%\WinRust files; a change is seen within a second (`stale`).
+use super::{data_dir, storage::read_file_in};
 use std::{
-    io,
     path::Path,
     sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
@@ -72,32 +71,12 @@ impl Flag {
         self.at.store(now_ms().max(1), Relaxed);
         on
     }
-    #[cfg(test)]
-    pub(super) fn get_in(&self, dir: Option<&Path>, default: impl FnOnce() -> bool) -> bool {
-        self.get_with(|| dir, default)
-    }
     pub(super) fn get(&self, default: impl FnOnce() -> bool) -> bool {
         self.get_with(data_dir, default)
-    }
-    pub(super) fn set_in(&self, dir: Option<&Path>, on: bool) -> io::Result<()> {
-        write_file_in(dir, self.file, if on { "1" } else { "0" })?;
-        self.val.store(on as u8, Relaxed);
-        self.at.store(now_ms().max(1), Relaxed);
-        Ok(())
-    }
-    pub(super) fn set(&self, on: bool) -> io::Result<()> {
-        self.set_in(data_dir().as_deref(), on)
     }
     pub(super) fn invalidate(&self) {
         self.val.store(u8::MAX, Relaxed);
         self.at.store(0, Relaxed);
-    }
-    /// Back to the default: the file goes, the next `get` asks the default again.
-    pub(super) fn clear(&self) {
-        self.invalidate();
-        if let Some(f) = data_file(self.file) {
-            let _ = std::fs::remove_file(f);
-        }
     }
 }
 
@@ -122,21 +101,8 @@ impl CachedU8 {
         }
         self.val.load(Relaxed)
     }
-    #[cfg(test)]
-    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
-        self.get_with(|| dir, parse)
-    }
     pub(super) fn get(&self, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
         self.get_with(data_dir, parse)
-    }
-    pub(super) fn set_in(&self, dir: Option<&Path>, val: u8, text: &str) -> io::Result<()> {
-        write_file_in(dir, self.file, text)?;
-        self.val.store(val, Relaxed);
-        self.at.store(now_ms().max(1), Relaxed);
-        Ok(())
-    }
-    pub(super) fn set(&self, val: u8, text: &str) -> io::Result<()> {
-        self.set_in(data_dir().as_deref(), val, text)
     }
     pub(super) fn store_memory(&self, val: u8) {
         self.val.store(val, Relaxed);
@@ -166,10 +132,6 @@ impl<T: Clone> Cached<T> {
             self.at.store(now_ms().max(1), Relaxed);
         }
         slot.clone()
-    }
-    #[cfg(test)]
-    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<&str>) -> T) -> T {
-        self.get_with(|| dir, parse)
     }
     pub(super) fn get(&self, parse: impl FnOnce(Option<&str>) -> T) -> T {
         self.get_with(data_dir, parse)

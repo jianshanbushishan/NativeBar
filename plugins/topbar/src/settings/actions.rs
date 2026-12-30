@@ -1,11 +1,10 @@
-//! WinRust Studio action dispatch, GPO `NoSetTaskbar` guard, and AutoDark-aware opacity updates.
+//! WinRust Studio action dispatch, GPO `NoSetTaskbar` guard, live opacity previews, and unified Location sync.
 
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use winrust_common::{
-    autodark::{self, AutoDarkMode},
+    autodark::{self, AutoDarkMode, ScheduleKind},
     ipc,
-    profile::ProfileSnapshot,
     shortcuts,
     style as st,
 };
@@ -13,25 +12,19 @@ use winrust_common::{
 pub(super) unsafe fn apply_window_frame(h: HWND) {
     let dark = i32::from(!st::bar_style().light());
     let _ = DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
-    let title = if crate::opt(Opt::PrivacyMode) != 0 {
-        t!("WinRust Studio · Приватность", "WinRust Studio · Privacy On", zh: "WinRust Studio · 演示隐私中")
-    } else {
-        "WinRust Studio"
-    };
-    SetWindowTextW(h, wide(title).as_ptr());
+    SetWindowTextW(h, wide("WinRust Studio").as_ptr());
 }
 
-/// Returns `false` for navigation, read-only export, language switch, and safety restore actions
+/// Returns `false` for navigation, disclosure, language switch, and safety restore actions
 /// that remain available even when Windows Group Policy sets `NoSetTaskbar`.
 pub(super) fn is_mutating(act: &StudioAction) -> bool {
     !matches!(
         act,
         StudioAction::SelectPillar(_)
-            | StudioAction::SelectSubTab(_)
             | StudioAction::JumpAnchor(_)
-            | StudioAction::TogglePreviewCollapse
-            | StudioAction::ToggleShareDrawer
             | StudioAction::ToggleModifiedOnly
+            | StudioAction::ToggleExpand(_)
+            | StudioAction::ToggleCustomStartGrid
             | StudioAction::SetTrayFilter(_)
             | StudioAction::SetShortcutGroup(_)
             | StudioAction::FocusSearch
@@ -40,21 +33,15 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::ClearTraySearch
             | StudioAction::FocusShortcutSearch
             | StudioAction::ClearShortcutSearch
-            | StudioAction::CancelImportProfile
             | StudioAction::DismissStatus
-            | StudioAction::ExportProfile
-            | StudioAction::CopyShareCode
             | StudioAction::StartWatchdog
             | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
             | StudioAction::SetLang(_)
-            | StudioAction::TogglePomodoro
-            | StudioAction::ResetPomodoro
-            | StudioAction::OpenCalendarFlyout
     )
 }
 
-/// Applies an in-memory opacity preview during slider drag (no disk write or broadcast).
+/// Applies an in-memory taskbar opacity preview during slider drag (no disk write or broadcast).
 pub(super) unsafe fn preview_opacity_pct(pct: u8) {
     let clamped = pct.min(100);
     autodark::preview_active_opacity(clamped);
@@ -62,7 +49,12 @@ pub(super) unsafe fn preview_opacity_pct(pct: u8) {
     repaint_bar_opacity();
 }
 
-/// Persist opacity and the active AutoDark slot in the same transaction.
+/// Applies an in-memory Start Menu or Calendar opacity preview during slider drag.
+pub(super) fn preview_flyout_opacity(o: Opt, pct: u8) {
+    crate::options::set_opt_memory(o, crate::encode_flyout_opacity(pct));
+}
+
+/// Persist taskbar opacity and the active AutoDark slot in the same transaction.
 pub(super) fn opacity_patch(pct: u8) -> ConfigPatch {
     let clamped = pct.min(100);
     let mut cfg = autodark::config();
@@ -81,24 +73,21 @@ pub(super) fn opacity_patch(pct: u8) -> ConfigPatch {
 }
 
 pub(super) fn opt_needs_relayout(o: Opt) -> bool {
-    if matches!(o, Opt::FitContent | Opt::SideTitles | Opt::FloatDock | Opt::DockSpace | Opt::HideDelay) {
+    if matches!(o, Opt::FitContent | Opt::SideTitles) {
         return true;
     }
-    crate::fit_mode() && matches!(
-        o,
-        Opt::Spacing | Opt::NoTaskView | Opt::RecycleBin | Opt::NoClock | Opt::PomoPill | Opt::TodoPill
-            | Opt::CpuWidget | Opt::MemWidget | Opt::GpuWidget | Opt::NetWidget | Opt::CompactStats
-            | Opt::AppIconPx | Opt::NeverCombine
-    )
+    crate::fit_mode() && matches!(o, Opt::Spacing | Opt::NoTaskView | Opt::NoClock | Opt::NeverCombine)
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {
-    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetPillar(_) | StudioAction::ResetAll) {
+    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll) {
         studio.borrow_mut().armed_confirm = None;
     }
-    if studio.borrow().pending_save.is_some() && (is_mutating(&act) || matches!(act,
-        StudioAction::PauseAndRestore | StudioAction::SetLang(_) | StudioAction::ExportProfile | StudioAction::CopyShareCode
-    )) { return; }
+    if studio.borrow().pending_save.is_some()
+        && (is_mutating(&act) || matches!(act, StudioAction::PauseAndRestore | StudioAction::SetLang(_)))
+    {
+        return;
+    }
     if is_mutating(&act) && bar_settings_locked() {
         studio.borrow_mut().set_status(
             t!(
@@ -123,18 +112,9 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             s.scroll.offset = 0;
             s.recording_action = None;
         }
-        StudioAction::SelectSubTab(sub) => {
-            let mut s = studio.borrow_mut();
-            let p = s.active_pillar.min(TAB_COUNT - 1);
-            s.sub_tabs[p] = sub;
-            s.scroll.offset = 0;
-            s.anchor_highlight = None;
-        }
         StudioAction::JumpAnchor(anchor) => {
             let mut s = studio.borrow_mut();
-            let p = anchor.pillar_index().min(TAB_COUNT - 1);
-            s.active_pillar = p;
-            s.sub_tabs[p] = anchor.sub_tab_index();
+            s.active_pillar = anchor.pillar_index().min(TAB_COUNT - 1);
             s.show_modified_only = false;
             s.anchor_highlight = Some(anchor);
             s.pending_scroll_anchor = Some(anchor);
@@ -142,24 +122,21 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             s.active_input = ActiveInput::None;
             s.recording_action = None;
         }
-        StudioAction::TogglePreviewCollapse => {
-            let mut s = studio.borrow_mut();
-            s.preview_collapsed = !s.preview_collapsed;
-        }
-        StudioAction::ToggleShareDrawer => {
-            let mut s = studio.borrow_mut();
-            s.share_drawer_open = !s.share_drawer_open;
-            if !s.share_drawer_open {
-                s.share_error = None;
-                s.pending_import = None;
-            }
-        }
         StudioAction::ToggleModifiedOnly => {
             let mut s = studio.borrow_mut();
             s.show_modified_only = !s.show_modified_only;
             s.search_query.clear();
             s.active_input = ActiveInput::None;
             s.scroll.offset = 0;
+        }
+        StudioAction::ToggleExpand(which) => {
+            let mut s = studio.borrow_mut();
+            match which {
+                0 => s.expand_appearance = !s.expand_appearance,
+                1 => s.expand_layout = !s.expand_layout,
+                2 => s.expand_start = !s.expand_start,
+                _ => s.expand_system = !s.expand_system,
+            }
         }
         StudioAction::RevertModified(key) => submit(modified::revert_key(key)),
         StudioAction::UndoLast => {
@@ -185,101 +162,38 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             s.scroll.offset = 0;
         }
         StudioAction::DismissStatus => studio.borrow_mut().status_msg = None,
-        StudioAction::ApplyPreset(preset) => {
-            save::start(studio, save::Request::Profile(ConfigPatch::preset(preset)));
+        StudioAction::SetGlassPreset(bar, start, cal) => {
+            let p = opacity_patch(bar)
+                .opt(Opt::StartOpacity, crate::encode_flyout_opacity(start))
+                .opt(Opt::CalOpacity, crate::encode_flyout_opacity(cal));
+            submit(p);
         }
-        StudioAction::SaveCustomPreset => {
-            let n = studio.borrow().view().presets.len() + 1;
-            let name = tf!("Мой пресет #{n}", "My Preset #{n}", zh: "我的方案 #{n}");
-            let sub = format!("{} · {}%", side_name(st::side()), st::bar_opacity());
-            let snap = ProfileSnapshot::capture(capture_bar_opts());
-            save::start(studio, save::Request::SavePreset(name, sub, Box::new(snap)));
+        StudioAction::StepOpacity(delta) if delta != 0 => {
+            let next = (st::bar_opacity() as i32 + delta as i32).clamp(0, 100) as u8;
+            submit(opacity_patch(next));
         }
-        StudioAction::ApplyCustomPreset(pid) => {
-            let list = studio.borrow().view().presets.clone();
-            if let Some(cp) = list.iter().find(|p| p.id == pid) {
-                save::start(studio, save::Request::Profile(ConfigPatch::profile(&cp.snapshot)));
-            }
+        StudioAction::StepOpacity(_) => {}
+        StudioAction::StepFlyoutOpacity(o, delta) if delta != 0 => {
+            let cur = if o == Opt::StartOpacity { crate::start_opacity() } else { crate::cal_opacity() };
+            let next = (cur as i32 + delta as i32).clamp(crate::MIN_FLYOUT_OPACITY as i32, 100) as u8;
+            submit(patch.opt(o, crate::encode_flyout_opacity(next)));
         }
-        StudioAction::DeleteCustomPreset(pid) => save::start(studio, save::Request::DeletePreset(pid)),
-        StudioAction::ExportProfile => {
-            if let Some(path) = pick_file(h, true, "WinRust Profile (*.wrprofile)\0*.wrprofile\0All (*.*)\0*.*\0", "wrprofile", "WinRust.wrprofile") {
-                let snap = ProfileSnapshot::capture(capture_bar_opts());
-                match snap.write_to_path(std::path::Path::new(&path)) {
-                    Ok(()) => studio.borrow_mut().set_status(t!("Профиль экспортирован", "Profile exported (.wrprofile)", zh: "配置快照已导出 (.wrprofile)"), true),
-                    Err(_) => studio.borrow_mut().set_status(t!("Ошибка записи файла", "Failed to write profile file", zh: "导出失败：无法写入文件"), false),
-                }
-            }
-        }
-        StudioAction::ImportProfile => {
-            if let Some(path) = pick_file(h, false, "WinRust Profile (*.wrprofile;*.wrbar)\0*.wrprofile;*.wrbar\0All (*.*)\0*.*\0", "wrprofile", "") {
-                match ProfileSnapshot::read_from_path(std::path::Path::new(&path)) {
-                    Ok(snap) => {
-                        let mut s = studio.borrow_mut();
-                        s.share_drawer_open = true;
-                        s.share_error = None;
-                        s.pending_import = Some((t!("Файл", "File", zh: "文件").into(), snap));
-                    }
-                    Err(_) => {
-                        let mut s = studio.borrow_mut();
-                        s.share_drawer_open = true;
-                        s.pending_import = None;
-                        s.share_error = Some(t!("Неверный файл или SHA-256", "Invalid file or SHA-256 mismatch", zh: "校验失败：文件格式无效或 SHA-256 不匹配").into());
-                    }
-                }
-            }
-        }
-        StudioAction::CopyShareCode => {
-            let code = ProfileSnapshot::capture(capture_bar_opts()).to_share_code();
-            let ok = crate::shared::set_clip_text(h, &code);
-            let mut s = studio.borrow_mut();
-            if ok {
-                s.set_status(t!("Код профиля скопирован в буфер обмена", "Share code copied to clipboard", zh: "WINRUST-PROFILE-1 分享码已复制"), true);
-            } else {
-                s.set_status(t!("Не удалось открыть буфер обмена", "Could not access clipboard", zh: "无法访问系统剪贴板"), false);
-            }
-        }
-        StudioAction::PasteShareCode => {
-            let text = crate::shared::get_clip_text_capped(h, 64 * 1024).unwrap_or_default();
-            match ProfileSnapshot::from_share_code(&text) {
-                Ok(snap) => {
-                    let mut s = studio.borrow_mut();
-                    s.share_drawer_open = true;
-                    s.share_error = None;
-                    s.pending_import = Some((t!("Буфер", "Clipboard", zh: "剪贴板").into(), snap));
-                }
-                Err(_) => {
-                    let mut s = studio.borrow_mut();
-                    s.share_drawer_open = true;
-                    s.pending_import = None;
-                    s.share_error = Some(t!("Неверный код WINRUST-PROFILE-1", "No valid WINRUST-PROFILE-1 code in clipboard", zh: "校验失败：剪贴板中未找到有效的 WINRUST-PROFILE-1 分享码").into());
-                }
-            }
-        }
-        StudioAction::ConfirmImportProfile => {
-            let pending = studio.borrow().pending_import.clone();
-            if let Some((_, snap)) = pending {
-                save::start(studio, save::Request::Profile(ConfigPatch::profile(&snap)));
-            }
-        }
-        StudioAction::CancelImportProfile => {
-            let mut s = studio.borrow_mut();
-            s.pending_import = None;
-            s.share_error = None;
-        }
+        StudioAction::StepFlyoutOpacity(_, _) => {}
         StudioAction::SetAutoDarkMode(mode) => {
             let mut cfg = autodark::config();
             cfg.mode = mode;
+            if mode == AutoDarkMode::Schedule {
+                cfg.schedule_kind = ScheduleKind::SunriseSunset;
+                cfg.sun_lat_x10 = crate::weather::city_lat_x10(crate::weather::current_city_index());
+            }
             submit(patch.autodark(cfg));
         }
         StudioAction::SetScheduleKind(kind) => {
             let mut cfg = autodark::config();
             cfg.schedule_kind = kind;
-            submit(patch.autodark(cfg));
-        }
-        StudioAction::SetSunLat(lat_x10) => {
-            let mut cfg = autodark::config();
-            cfg.sun_lat_x10 = lat_x10.clamp(-600, 600);
+            if kind == ScheduleKind::SunriseSunset {
+                cfg.sun_lat_x10 = crate::weather::city_lat_x10(crate::weather::current_city_index());
+            }
             submit(patch.autodark(cfg));
         }
         StudioAction::CycleDayStyle => {
@@ -330,19 +244,35 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
             submit(p);
         }
-        StudioAction::StepOpacity(delta) if delta != 0 => {
-            let next = (st::bar_opacity() as i32 + delta as i32).clamp(0, 100) as u8;
-            submit(opacity_patch(next));
+        StudioAction::ApplyColorPreset(idx) => {
+            if let Some(&preset) = st::COLOR_PRESETS.get(idx) {
+                st::remember_preset(preset);
+                let mut cfg = autodark::config();
+                let mut p = patch.color_preset(preset);
+                if cfg.mode != AutoDarkMode::Fixed {
+                    cfg.mode = AutoDarkMode::Fixed;
+                    p = p.autodark(cfg);
+                }
+                submit(p);
+            }
         }
-        StudioAction::StepOpacity(_) => {}
+        StudioAction::ToggleQuickLightDark => {
+            let next = *st::quick_toggle_preset();
+            st::remember_preset(next);
+            let mut cfg = autodark::config();
+            let mut p = patch.color_preset(next);
+            if cfg.mode != AutoDarkMode::Fixed {
+                cfg.mode = AutoDarkMode::Fixed;
+                p = p.autodark(cfg);
+            }
+            submit(p);
+        }
         StudioAction::SetCorners(c) => submit(patch.corners(c)),
-        StudioAction::ToggleOpt(o) => submit(patch.opt(o, u32::from(option_value(o) == 0))),
-        StudioAction::SetOpt(o, v) => submit(patch.opt(o, v)),
-        StudioAction::SetDimStrength(v) => submit(patch.opt(Opt::DimStrength, if v == crate::dim::DEFAULT_STRENGTH { 0 } else { v })),
-        StudioAction::SetDimDelay(v) => submit(patch.opt(Opt::DimDelay, v)),
         StudioAction::PickColor(idx) => {
             let p = st::pal();
-            if let Some(c) = ask_color(h, if idx == 0 { p.bg } else { p.accent }) { submit(patch.color(idx, c)); }
+            if let Some(c) = ask_color(h, if idx == 0 { p.bg } else { p.accent }) {
+                submit(patch.color(idx, c));
+            }
         }
         StudioAction::ResetColors => submit(patch.colors([u32::MAX; 8])),
         StudioAction::FixColorContrast => {
@@ -352,62 +282,50 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::SetSide(side) => submit(patch.side(side)),
         StudioAction::ToggleFloating => submit(patch.floating(!st::floating())),
         StudioAction::SetAutoHide(mode) => submit(patch.autohide(mode)),
-        StudioAction::SetHideDelay(ms) => submit(patch.opt(Opt::HideDelay, if ms == 2000 { 0 } else { ms })),
-        StudioAction::SetHideSlide(v) => submit(patch.opt(Opt::HideSlide, v)),
         StudioAction::SetBarSize(n) => submit(patch.bar_size(n)),
         StudioAction::SetMonitor(dev) => submit(patch.user_file("topbar-bar-monitor.txt", (!dev.is_empty()).then(|| dev.into_bytes()))),
         StudioAction::ToggleSecondBars => submit(patch.user_file("topbar-primary-only.txt", second::enabled().then(|| vec![b'1']))),
-        StudioAction::ToggleAltTabMon => submit(patch.alttab_per_monitor(!st::alttab_per_monitor())),
         StudioAction::SetAlignLeft(left) => submit(patch.align_left(left)),
         StudioAction::ToggleStartLeft => submit(patch.start_left(!st::start_left())),
-        StudioAction::ToggleTrayAll => submit(patch.tray_all(!st::tray_all())),
-        StudioAction::SetTrayFilter(f) => studio.borrow_mut().tray_filter = f,
-        StudioAction::CollapseAllTrayToOverflow => submit(pillar_modules::collapse_patch()),
-        StudioAction::ToggleTraySensitive(key) => submit(patch.toggle_sensitive(&key)),
-        StudioAction::TogglePomodoro => {
-            crate::pomodoro::toggle_run();
-            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        StudioAction::SetStartGrid(cols, rows) => {
+            studio.borrow_mut().custom_start_grid = false;
+            submit(patch.start_pin_cols(cols).start_pin_rows(rows));
         }
-        StudioAction::ResetPomodoro => {
-            crate::pomodoro::reset();
-            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        StudioAction::SetStartPinCols(cols) => submit(patch.start_pin_cols(cols)),
+        StudioAction::SetStartPinRows(rows) => submit(patch.start_pin_rows(rows)),
+        StudioAction::ToggleCustomStartGrid => {
+            studio.borrow_mut().custom_start_grid = true;
         }
-        StudioAction::OpenCalendarFlyout => {
-            let bar = BAR.load(Relaxed) as HWND;
-            if !bar.is_null() {
-                fly::toggle(fly::Kind::Cal);
-            }
+        StudioAction::ToggleStartWidget(idx) => {
+            let sp = crate::start_prefs::current();
+            let p = match idx {
+                0 => patch.start_weather(!sp.show_weather),
+                1 => patch.start_poetry(!sp.show_poetry),
+                2 => patch.start_pomo(!sp.show_pomo),
+                3 => patch.start_todo(!sp.show_todo),
+                4 => patch.start_media(!sp.show_media),
+                5 => patch.start_note(!sp.show_note),
+                _ => patch,
+            };
+            submit(p);
         }
         StudioAction::ToggleStartPowerBit(pid) => {
             let next = crate::toggle_power_bit(crate::opt(Opt::HideStartPower), pid);
             submit(patch.opt(Opt::HideStartPower, next));
         }
-        StudioAction::SetTrayRule(key, rule) => submit(patch.tray_rule(&key, Some(rule))),
         StudioAction::SetClockHour(hour) => {
             let f = clock_format::current();
             submit(clock_format::Format { hour, ..f }.patch());
-        }
-        StudioAction::SetClockDate(date) => {
-            let f = clock_format::current();
-            submit(clock_format::Format { date, ..f }.patch());
         }
         StudioAction::ToggleClockSeconds => submit(clock_format::current().with_seconds(!clock_format::seconds()).patch()),
         StudioAction::ToggleClockWeekday => {
             let f = clock_format::current();
             submit(clock_format::Format { weekday: !f.weekday, ..f }.patch());
         }
-        StudioAction::ToggleClockDateFirst => {
-            let f = clock_format::current();
-            submit(clock_format::Format { date_first: !f.date_first, ..f }.patch());
-        }
-        StudioAction::ToggleClockInline => {
-            let f = clock_format::current();
-            submit(clock_format::Format { inline: !f.inline, ..f }.patch());
-        }
-        StudioAction::TogglePref(name, default) => {
-            let cur = preferences::get(name, u32::from(default)) != 0;
-            submit(preferences::patch(name, u32::from(!cur)));
-        }
+        StudioAction::ToggleTrayAll => submit(patch.tray_all(!st::tray_all())),
+        StudioAction::SetTrayFilter(f) => studio.borrow_mut().tray_filter = f,
+        StudioAction::CollapseAllTrayToOverflow => submit(pillar_modules::collapse_patch()),
+        StudioAction::SetTrayRule(key, rule) => submit(patch.tray_rule(&key, Some(rule))),
         StudioAction::SetShortcutGroup(g) => studio.borrow_mut().shortcut_group = g,
         StudioAction::RecordShortcut(act) => {
             let mut s = studio.borrow_mut();
@@ -417,22 +335,28 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             save::start(studio, save::Request::Resolve(act, act.default()));
         }
         StudioAction::ResetAllShortcuts => {
-            save::start(studio, save::Request::Reset(7));
+            save::start(studio, save::Request::Reset(4));
         }
         StudioAction::ResolveShortcutConflict(target, other, swap) => {
             let previous = studio.borrow().last_overwritten_shortcut;
             let key = if swap {
                 previous.filter(|(a, _)| *a == target).map(|(_, sc)| sc).unwrap_or_else(|| target.default())
-            } else { shortcuts::NONE };
+            } else {
+                shortcuts::NONE
+            };
             save::start(studio, save::Request::Resolve(other, key));
         }
-        StudioAction::ToggleBarMenuItem(item) => submit(patch.toggle_menu(item)),
-        StudioAction::ShiftBarMenuItem(item, up) => submit(patch.shift_menu(item, up)),
-        StudioAction::ResetBarMenu => submit(crate::barmenu::patch(&crate::barmenu::default_order())),
+        StudioAction::ToggleOpt(o) => submit(patch.opt(o, u32::from(crate::opt(o) == 0))),
+        StudioAction::SetOpt(o, v) => submit(patch.opt(o, v)),
+        StudioAction::SetLocation(idx) => {
+            let idx = idx % crate::weather::CITIES.len();
+            let mut cfg = autodark::config();
+            cfg.sun_lat_x10 = crate::weather::city_lat_x10(idx);
+            submit(patch.start_weather_city(idx as u8).autodark(cfg));
+        }
         StudioAction::SetCustomFont(face) => submit(patch.font(&face)),
         StudioAction::SetLang(l) => save::start(studio, save::Request::Language(l)),
         StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
-        StudioAction::SetResetTarget(t) => studio.borrow_mut().reset_target = t.min(7),
         StudioAction::StartWatchdog => {
             let candidate = std::env::current_exe()
                 .ok()
@@ -484,19 +408,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 }
             }
         }
-        StudioAction::ResetPillar(p) => {
-            let armed = {
-                let mut s = studio.borrow_mut();
-                if s.armed_confirm == Some(id) {
-                    s.armed_confirm = None;
-                    true
-                } else {
-                    s.armed_confirm = Some(id);
-                    false
-                }
-            };
-            if armed { save::start(studio, save::Request::Reset(p)); }
-        }
         StudioAction::ResetAll => {
             let armed = {
                 let mut s = studio.borrow_mut();
@@ -509,7 +420,7 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 }
             };
             if armed {
-                save::start(studio, save::Request::Reset(8));
+                save::start(studio, save::Request::Reset(6));
             }
         }
     }

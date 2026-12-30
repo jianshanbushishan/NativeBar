@@ -1,6 +1,5 @@
 //! Square or round corners in every style, over the style's own (#1741).
 use super::{CachedU8, Style};
-use std::io;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Corners {
@@ -31,11 +30,6 @@ fn parse(text: Option<&str>) -> u8 {
 /// The user's choice (corners.txt: round, square, or nothing for the style's own). Re-read once a second.
 pub fn corners() -> Corners {
     CORNERS[CORNER.get(|s| parse(s.as_deref())) as usize % CORNERS.len()]
-}
-
-/// The caller announces it with `broadcast()`.
-pub fn try_set_corners(c: Corners) -> io::Result<()> {
-    CORNER.set(c as u8, c.name())
 }
 
 pub(super) fn invalidate_corners() {

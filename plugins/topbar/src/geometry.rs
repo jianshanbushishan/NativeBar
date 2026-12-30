@@ -19,17 +19,17 @@ pub(super) fn vert() -> bool {
 }
 
 /// Whether the bottom-edge bar uses the floating layout.
-pub(super) fn floats(s: Style, side: i18n::style::Side, _autohide: bool, enabled: bool, float_dock: bool) -> bool {
-    side == i18n::style::Side::Bottom && (s == Style::Dock || float_dock || enabled)
+pub(super) fn floats(s: Style, side: i18n::style::Side, _autohide: bool, enabled: bool) -> bool {
+    side == i18n::style::Side::Bottom && (s == Style::Dock || enabled)
 }
 
 pub(super) fn floating_bar() -> bool {
-    style() != Style::Dock && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating(), opt(Opt::FloatDock) != 0)
+    style() != Style::Dock && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
 }
 
 /// The floating dock (a pill in the middle of the bottom edge).
 pub(super) fn dock() -> bool {
-    floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating(), opt(Opt::FloatDock) != 0)
+    floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
 }
 
 /// Screen x of a side bar's current left edge, slid away by the show/hide animation.
@@ -96,10 +96,7 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     let left = sc(GEAR_X.0)
         + if start_left { compact_w + gap } else { 0 }
         + if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
-    let pomo_w = if (opt(Opt::PomoPill) != 0 || crate::pomodoro::snapshot().active()) && !vert() { sc(72) } else { 0 };
-    let todo_w = if opt(Opt::TodoPill) != 0 && !vert() { sc(60) } else { 0 };
-    let right = sc(6) + clock_w() + pomo_w + todo_w + sc(4) + sc(32) * power_keys().len() as i32
-        + sc(4) + sys_w() + widgets::width() + sc(24) * tray_count() as i32 + sc(16);
+    let right = sc(6) + clock_w() + sc(4) + sys_w() + sc(24) * tray_count() as i32 + sc(16);
     Some(fit::content_width(compact_n, labeled_n, gap, compact_w, label_max, left, right))
 }
 
@@ -147,18 +144,15 @@ pub(super) fn bar_h() -> i32 {
 }
 
 pub(super) fn lang_slot() -> i32 {
-    if opt(Opt::NoLang) != 0 {
-        return 0;
-    }
     if !vert() && !has_icon() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
 }
 
 pub(super) fn net_slot() -> i32 {
-    if opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
+    SYS_WIFI
 }
 
 pub(super) fn vol_slot() -> i32 {
-    if opt(Opt::NoSound) != 0 { 0 } else { SYS_VOL }
+    SYS_VOL
 }
 
 /// The width of the right group: language + wifi + volume + battery.

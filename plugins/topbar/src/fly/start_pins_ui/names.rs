@@ -182,18 +182,12 @@ pub(in crate::fly) fn app_name_for_path(apps: &[AppEntry], path: &str) -> String
     resolve_pin_name_with(apps, path, |aumid| lookup_apps_folder_name(aumid, false))
 }
 
-/// Resolves a `shell:AppsFolder\...` pin's display name without an `apps` slice (used by macOS Start favorites/pins).
-pub(in crate::fly) fn resolve_uwp_pin_name(path: &str) -> Option<String> {
-    let aumid = strip_apps_folder_prefix(path)?;
-    Some(lookup_apps_folder_name(aumid, true).unwrap_or_else(|| aumid_fallback_name(aumid)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn app_entry(name: &str, path: &str) -> AppEntry {
-        AppEntry::new(name.to_string(), wide(path), false)
+        AppEntry::new(name.to_string(), wide(path))
     }
 
     #[test]

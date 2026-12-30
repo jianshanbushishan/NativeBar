@@ -10,18 +10,8 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     let showdesk_x = w - sc(6);
     let end = showdesk_x - inset;
     let clock = (end - clock_w(), end);
-    let pomo_w = if (opt(Opt::PomoPill) != 0 || crate::pomodoro::snapshot().active()) && !vert() { sc(68) } else { 0 };
-    let pomo = if pomo_w > 0 { (clock.0 - sc(4) - pomo_w, clock.0 - sc(4)) } else { (clock.0, clock.0) };
-    let todo_w = if opt(Opt::TodoPill) != 0 && !vert() { sc(56) } else { 0 };
-    let todo = if todo_w > 0 { (pomo.0 - sc(4) - todo_w, pomo.0 - sc(4)) } else { (pomo.0, pomo.0) };
-    let power = if power_keys().is_empty() {
-        (todo.0, todo.0)
-    } else {
-        (todo.0 - sc(4) - sc(32) * power_keys().len() as i32, todo.0 - sc(4))
-    };
-    let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
-    let wid = (sys.0 - widgets::width(), sys.0);
-    let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
+    let sys = (clock.0 - sc(4) - sys_w(), clock.0 - sc(4));
+    let apps = (sys.0 - sc(24) * tray_count() as i32, sys.0);
     let sl = i18n::style::start_left();
     let btns_len = primary_n() as i32;
     let lead = lead_keys().len() as i32;
@@ -48,7 +38,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
         let centered = (w - row_w) / 2;
         let x0 = if i18n::style::align_left() { left_min } else { centered }.min(right_limit).max(left_min);
         let edge = x0 == left_min;
-        let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
+        let start_x = if sl { start_left_x } else { x0 + lead * (bw + gap) };
         let mut btn_x = Vec::with_capacity(labeled.len());
         let mut btn_w = Vec::with_capacity(labeled.len());
         if !labeled.is_empty() {
@@ -62,7 +52,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
             btn_w.push(w_i);
             cur += w_i + gap;
         }
-        return Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, todo, clock, showdesk_x, btn_x, btn_w, edge };
+        return Layout { lead, gear_x, start_x, x0, bw, gap, apps, sys, clock, showdesk_x, btn_x, btn_w, edge };
     }
     // A Win 11 taskbar button has one fixed width: the icon plus the same air on both sides. Deriving it from "whatever is
     // left" made the whole row breathe with the tray, the clock and the widgets, so one digit more in "CPU 100%" shrank
@@ -83,8 +73,8 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     let start_left_x = if sl { sc(GEAR_X.0) } else { 0 };
     let gear_x = if sl { sc(GEAR_X.0) + bw + gap } else { sc(GEAR_X.0) };
     let x0 = if i18n::style::align_left() { left_min } else { ((w - group_w) / 2).clamp(left_min, right_limit) };
-    let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
-    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, pomo, todo, clock, showdesk_x, btn_x: Vec::new(), btn_w: Vec::new(), edge: x0 == left_min }
+    let start_x = if sl { start_left_x } else { x0 + lead * (bw + gap) };
+    Layout { lead, gear_x, start_x, x0, bw, gap, apps, sys, clock, showdesk_x, btn_x: Vec::new(), btn_w: Vec::new(), edge: x0 == left_min }
 }
 
 pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -110,30 +100,18 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         let (bx, by) = bar_pos();
         if vert() { by <= 0 } else { bx <= 0 }
     };
-    let first = || slot_key(0, lead_keys(), opt(Opt::StartFirst) != 0, sl);
+    let first = || slot_key(0, lead_keys(), false, sl);
     if x >= l.clock.1 {
         return if x < l.showdesk_x { NONE } else { SHOWDESK };
     }
     if x >= l.clock.0 && l.clock.1 > l.clock.0 {
         return CLOCK;
     }
-    if x >= l.pomo.0 && l.pomo.1 > l.pomo.0 {
-        return POMO;
-    }
-    if x >= l.todo.0 && l.todo.1 > l.todo.0 {
-        return TODO_PILL;
-    }
-    if x >= l.power.0 {
-        return power_keys().get(((x - l.power.0) / sc(32).max(1)) as usize).copied().unwrap_or(NONE);
-    }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
         let (lw, ww, vw) = (sc(lang_slot()), sc(net_slot()), sc(vol_slot()));
         let vol_end = lw + ww + vw;
         return if d < lw { LANG } else if ww > 0 && d < lw + ww { WIFI_I } else if vw > 0 && d < vol_end { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
-    }
-    if x >= l.wid.0 {
-        return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };
     }
     if x >= l.apps.0 {
         // no chevron when nothing is hidden: the first kept icon then sits in its slot
@@ -148,7 +126,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         let step = (l.bw + l.gap).max(1);
         let slot = d / step;
         if slot < lead_n {
-            return if d % step >= l.bw { NONE } else { slot_key(slot, lead_keys(), opt(Opt::StartFirst) != 0, sl) };
+            return if d % step >= l.bw { NONE } else { slot_key(slot, lead_keys(), false, sl) };
         }
         for i in 1..l.btn_x.len() {
             let bx = l.btn_x[i];
@@ -161,5 +139,5 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     let n = primary_n() as i32 + l.lead - i32::from(sl);
     let step = (l.bw + l.gap).max(1);
     let (d, i) = (x - l.x0, (x - l.x0) / step);
-    if d < 0 && corner && n > 0 { first() } else if d < 0 || d % step >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), opt(Opt::StartFirst) != 0, sl) }
+    if d < 0 && corner && n > 0 { first() } else if d < 0 || d % step >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), false, sl) }
 }

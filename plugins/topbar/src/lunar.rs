@@ -93,13 +93,27 @@ impl LunarDate {
 }
 
 /// Days since 1970-01-01 for a Gregorian civil date (Howard Hinnant's algorithm).
-fn days_from_civil(y: i32, m: u32, d: u32) -> i32 {
+pub(crate) fn days_from_civil(y: i32, m: u32, d: u32) -> i32 {
     let y = y - i32::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400) as u32;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe as i32 - 719_468
+}
+
+/// Inverse of `days_from_civil`: returns `(year, month, day)`.
+pub(crate) fn civil_from_days(z: i32) -> (i32, i32, i32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i32 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i32::from(m <= 2), m as i32, d as i32)
 }
 
 fn unpack_year(ly: i32) -> Option<(u32, u32, u32, i32)> {

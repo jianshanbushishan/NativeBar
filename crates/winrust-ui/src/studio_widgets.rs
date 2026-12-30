@@ -1,11 +1,9 @@
-//! Specialized commercial Studio widgets: color swatch cards, 24h AutoDark timeline bar,
-//! monitor topology cards, rich tray rows with privacy chips, and progress bars.
-
-use winrust_common::style::mix;
+//! Specialized Studio widgets: color swatch cards, 24h AutoDark timeline bar,
+//! monitor topology cards, tray rows, and progress bars.
 
 use crate::canvas::TextAlign;
 use crate::focus::UiRole;
-use crate::layout::{FlexRow, RectI, grid_cells};
+use crate::layout::{RectI, grid_cells};
 use crate::tokens::ensure_contrast;
 use crate::widgets::UiCtx;
 
@@ -43,6 +41,52 @@ pub fn draw_color_swatch_card(
     ctx.cv.round_box(sw_r, m.px(5) as f32, Some(swatch_bg), Some((swatch_accent, 1.8 * m.scale)));
     let fg = if selected || enabled { ctx.tok.ink_primary } else { ctx.tok.ink_secondary };
     ctx.cv.text(label, lbl_r, m.font_caption, if selected { 650 } else { 550 }, fg, TextAlign::Left, false);
+
+    if focused {
+        ctx.cv.focus_ring(r, m.radius_ctrl, ctx.tok.focus_ring, m.focus_ring_w);
+    }
+}
+
+/// Compact MyMusic-style theme swatch button with 3 overlapping colour dots (`accent`, `light`, `surface`).
+pub fn draw_mymusic_swatch_card(
+    ctx: &mut UiCtx<'_>,
+    id: u32,
+    r: RectI,
+    label: &str,
+    dots: [u32; 3],
+    selected: bool,
+    enabled: bool,
+) {
+    let focused = ctx.register(id, UiRole::CardOption, label, r, enabled, Some(selected));
+    let m = ctx.tok.metrics;
+    let fill = if selected {
+        ctx.tok.bg_card_active
+    } else if enabled && ctx.is_hovered(id) {
+        ctx.tok.bg_card_hover
+    } else {
+        ctx.tok.bg_input
+    };
+    let border = if selected {
+        (ctx.tok.accent, 1.5 * m.scale)
+    } else {
+        (ctx.tok.border_subtle, 1.0 * m.scale)
+    };
+    ctx.cv.round_box(r, m.radius_ctrl, Some(fill), Some(border));
+
+    let inner = r.inset(m.px(8), m.px(4));
+    let dot_d = m.px(12).max(10);
+    let step = (dot_d * 2 / 3).max(6);
+    let dots_w = dot_d + step * 2;
+    let (dots_r, lbl_r) = inner.split_left(dots_w, m.px(7));
+    let cy = r.top + (r.h() - dot_d) / 2;
+    let ring_col = if selected { ctx.tok.bg_card } else { ctx.tok.border_subtle };
+    for (idx, col) in dots.iter().rev().enumerate() {
+        let pos = 2 - idx;
+        let dr = RectI::from_xywh(dots_r.left + pos as i32 * step, cy, dot_d, dot_d);
+        ctx.cv.round_box(dr, m.radius_pill, Some(*col), Some((ring_col, 1.0 * m.scale)));
+    }
+    let fg = if selected || enabled { ctx.tok.ink_primary } else { ctx.tok.ink_secondary };
+    ctx.cv.text(label, lbl_r, m.font_caption, if selected { 650 } else { 520 }, fg, TextAlign::Left, false);
 
     if focused {
         ctx.cv.focus_ring(r, m.radius_ctrl, ctx.tok.focus_ring, m.focus_ring_w);
@@ -130,7 +174,7 @@ pub fn draw_monitor_card(
 }
 
 /// Deterministic saturated monogram color (`0x00BBGGRR`) from an application key.
-pub fn monogram_color(key: &str) -> u32 {
+fn monogram_color(key: &str) -> u32 {
     const PAL: [u32; 8] = [
         0x005E_C522, // #22c55e green
         0x00F6_823B, // #3b82f6 blue
@@ -145,59 +189,38 @@ pub fn monogram_color(key: &str) -> u32 {
     PAL[hash % PAL.len()]
 }
 
-/// Rich system tray rule row: colored initial monogram avatar, app title + exe key, clickable
-/// non-overlapping privacy toggle chip, and 3-state segmented control (`Bar` / `Drawer` / `Hidden`).
-pub fn draw_tray_row_ex(
+/// Clean system tray rule row: application icon, app title + exe key, and
+/// 3-state segmented control (`Bar` / `Drawer` / `Hidden`).
+pub fn draw_tray_row(
     ctx: &mut UiCtx<'_>,
     base_id: u32,
-    privacy_id: u32,
     r: RectI,
     app_title: &str,
     exe_key: &str,
-    monogram_bg: u32,
-    sensitive: bool,
-    privacy_label: &str,
+    icon: Option<&[u32]>,
     selected_slot: usize,
     slot_labels: [&str; 3],
     enabled: bool,
 ) {
     let m = ctx.tok.metrics;
     let inner = r.inset(m.px(10), m.px(4));
-    let seg_w = (inner.w() * 34 / 100).clamp(m.px(140), m.px(186));
+    let seg_w = (inner.w() * 38 / 100).clamp(m.px(150), m.px(200));
     let (left_area, seg_area) = inner.split_right(seg_w, m.px(10));
 
     let av_s = m.px(26).min((inner.h() - m.px(2)).max(18));
-    let (av_slot, text_and_priv) = left_area.split_left(av_s, m.px(8));
+    let (av_slot, label_r) = left_area.split_left(av_s, m.px(8));
     let av_r = RectI::from_xywh(av_slot.left, r.top + (r.h() - av_s) / 2, av_s, av_s);
-    ctx.cv.round_box(av_r, m.px(7) as f32, Some(monogram_bg), None);
-    let initial: String = app_title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let mono_fg = ensure_contrast(0x00FF_FFFF, monogram_bg, 3.0);
-    ctx.cv.text(&initial, av_r, m.font_caption, 700, mono_fg, TextAlign::Center, false);
+    if !icon.is_some_and(|pixels| ctx.cv.icon(av_r, pixels)) {
+        let bg = monogram_color(exe_key);
+        ctx.cv.round_box(av_r, m.px(7) as f32, Some(bg), None);
+        let initial: String = app_title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+        let fg = ensure_contrast(0x00FF_FFFF, bg, 3.0);
+        ctx.cv.text(&initial, av_r, m.font_caption, 700, fg, TextAlign::Center, false);
+    }
 
-    let (pw_txt, _) = ctx.cv.measure(privacy_label, m.font_caption, 600, 0, false);
-    let priv_w = (pw_txt + m.px(14)).max(m.px(40));
-    let (label_r, priv_raw) = text_and_priv.split_right(priv_w, m.px(6));
     let mid = label_r.top + (label_r.h() * 54) / 100;
     ctx.cv.text(app_title, RectI::new(label_r.left, label_r.top, label_r.right, mid), m.font_body, 550, ctx.tok.ink_primary, TextAlign::Left, false);
     ctx.cv.text(exe_key, RectI::new(label_r.left, mid, label_r.right, label_r.bottom), m.font_caption, 400, ctx.tok.ink_secondary, TextAlign::Left, false);
-
-    let priv_h = m.px(22).min(r.h() - m.px(6));
-    let priv_r = RectI::from_xywh(priv_raw.left, r.top + (r.h() - priv_h) / 2, priv_w, priv_h);
-    let pf = ctx.register(privacy_id, UiRole::Segment, format!("{app_title}: {privacy_label}"), priv_r, enabled, Some(sensitive));
-    let p_bg = if sensitive {
-        mix(ctx.tok.bg_card, ctx.tok.warn, if ctx.tok.is_light { 0.16 } else { 0.22 })
-    } else if enabled && ctx.is_hovered(privacy_id) {
-        ctx.tok.bg_card_hover
-    } else {
-        ctx.tok.bg_input
-    };
-    let p_border = if sensitive { (ctx.tok.warn, 1.0) } else { (ctx.tok.border_subtle, 1.0) };
-    let p_fg = if sensitive { ensure_contrast(ctx.tok.warn, p_bg, 4.6) } else { ctx.tok.ink_secondary };
-    ctx.cv.round_box(priv_r, m.radius_pill, Some(p_bg), Some(p_border));
-    ctx.cv.text(privacy_label, priv_r, m.font_caption, 600, p_fg, TextAlign::Center, false);
-    if pf {
-        ctx.cv.focus_ring(priv_r, m.radius_pill, ctx.tok.focus_ring, m.focus_ring_w);
-    }
 
     let ch = m.ctrl_h.min(r.h() - m.px(6));
     let group_r = RectI::from_xywh(seg_area.left, r.top + (r.h() - ch) / 2, seg_area.w(), ch);
@@ -232,21 +255,4 @@ pub fn draw_progress_bar(ctx: &mut UiCtx<'_>, r: RectI, frac: f32, fill_col: u32
     if fw > 0 {
         ctx.cv.round_box(RectI::from_xywh(track.left, track.top, fw.min(track.w()), bh), m.radius_pill, Some(fill_col), None);
     }
-}
-
-/// Compact key-value diff row used inside the Share Code Pre-Import Diff preview box.
-pub fn draw_diff_row(ctx: &mut UiCtx<'_>, r: RectI, key: &str, old_val: &str, new_val: &str) {
-    let m = ctx.tok.metrics;
-    let mut row = FlexRow::new(r.inset(m.px(10), 0), m.px(6));
-    let key_r = row.take_left(m.px(96));
-    let changed = old_val != new_val;
-    let val_area = row.remaining();
-    let half = (val_area.w() - m.px(18)).max(1) / 2;
-    let (old_r, rest) = val_area.split_left(half, m.px(4));
-    let (arrow_r, new_r) = rest.split_left(m.px(14), m.px(4));
-    ctx.cv.text(key, key_r, m.font_caption, 600, ctx.tok.ink_primary, TextAlign::Left, false);
-    ctx.cv.text(old_val, old_r, m.font_caption, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
-    ctx.cv.text("→", arrow_r, m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Center, false);
-    let new_fg = if changed { ensure_contrast(ctx.tok.accent, ctx.tok.bg_card, 4.6) } else { ctx.tok.ink_secondary };
-    ctx.cv.text(new_val, new_r, m.font_caption, if changed { 700 } else { 450 }, new_fg, TextAlign::Left, false);
 }

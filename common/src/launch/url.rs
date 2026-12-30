@@ -7,7 +7,7 @@ pub(crate) const MAX_URL_LEN: usize = 2048;
 
 /// Validates an `http://` or `https://` URL: non-empty host, length cap, and no control characters,
 /// whitespace, or shell/HTML delimiters (`"`, `<`, `>`, `\`).
-pub fn is_safe_http_url(target: &str) -> bool {
+fn is_safe_http_url(target: &str) -> bool {
     let t = target.trim();
     if t.is_empty() || t.len() > MAX_URL_LEN {
         return false;

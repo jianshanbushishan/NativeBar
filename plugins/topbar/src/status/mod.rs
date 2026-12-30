@@ -71,7 +71,7 @@ pub(crate) const TF_KEY: i32 = -42;
 
 #[test]
 fn the_chevrons_turn_has_a_fade_of_its_own() {
-    let ids = [POMO, TODO_PILL, SYS_GRP, GEAR, SHOWDESK, TASKVIEW, KEYB, CPU_METER, TRASH, CLOCK, LANG, WIFI_I, VOL_I, BAT_I];
+    let ids = [SYS_GRP, GEAR, SHOWDESK, TASKVIEW, CLOCK, LANG, WIFI_I, VOL_I, BAT_I];
     assert!(!ids.contains(&TF_KEY));
 }
 
@@ -98,7 +98,6 @@ pub(crate) unsafe fn chevron(dc: HDC, cx: i32, cy: i32, s: i32, deg: f32, c: u32
 
 /// The network icon of the bar and the panels, for the current state.
 pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT) {
-    if themes::network(dc, cx, cy, s * 5 / 4, icon_ink()) { return; }
     let (on, off) = (icon_ink(), mix(pal().dim, pal().bg, 0.45));
     match net() {
         Link::Wifi(q) => wifi_glyph(dc, cx, cy, s, arcs_lit(q), on, off, 0),
@@ -111,7 +110,6 @@ pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT)
     }
 }
 
-pub(crate) mod themes;
 mod volume;
 mod wifi;
 

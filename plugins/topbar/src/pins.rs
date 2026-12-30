@@ -57,20 +57,15 @@ pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str,
     !exe.is_empty() && unversioned(target).eq(unversioned(exe))
 }
 
-/// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app,
-/// else, when the user asked for it (`Opt::JoinCopies`), one of another copy of the same program.
+/// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app.
 pub(super) fn pin_for_other_exe(p: &[Pin], exe: &str, id: &str) -> Option<usize> {
-    let find = |of: &dyn Fn(&Pin) -> bool| (0..p.len()).find(|&i| of(&p[i]));
-    find(&|p| pin_of_other_exe(&p.target, &p.args, &p.aumid, exe, id)).or_else(|| {
-        // two different app ids are two apps, whatever their files say
-        let copy = |p: &Pin| (id.is_empty() || p.aumid.is_empty()) && pin_of_a_copy(&p.target, exe, |f| unsafe { exe_names(f).into_iter().next().unwrap_or_default() });
-        if opt(Opt::JoinCopies) != 0 { find(&copy) } else { None }
-    })
+    (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, exe, id))
 }
 
 /// A window of `exe` belongs to a pin of another copy of the same program (a portable one is pinned, the installed one runs):
 /// same file name, and both files call themselves the same. `name` gives a file's own name, or its bare file name when it
 /// has none; that says nothing, and neither does a host's or a bare Electron's. Paths are lower-case.
+#[cfg(test)]
 pub(super) fn pin_of_a_copy(target: &str, exe: &str, name: impl Fn(&str) -> String) -> bool {
     fn file(p: &str) -> &str { p.rsplit('\\').next().unwrap_or("") }
     let stem = file(exe);

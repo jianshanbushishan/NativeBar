@@ -58,12 +58,6 @@ pub fn is_bt_audio_topo(dev_id: &str) -> bool {
     up.contains("BTHENUM") || up.contains("BTHHFENUM") || up.contains("BTHLE")
 }
 
-/// Backward-compatible check matching either `mac` in `dev_id` or exact `endpoint_name(label)` against `name`.
-pub fn matches_bt_endpoint(dev_id: &str, label: &str, mac: &str, name: &str) -> bool {
-    let mac_ok = parse_mac(mac).map(format_mac).is_some_and(|m| dev_id.to_ascii_uppercase().contains(&m));
-    mac_ok || (!name.is_empty() && endpoint_name(label).eq_ignore_ascii_case(name))
-}
-
 /// Extracts the device name from an endpoint label across Windows locales, e.g.
 /// `"Speakers (2- Buds FE Stereo)"` or `"头戴式耳机（2- Buds FE 免提 AG 音频）"` -> `"Buds FE"`.
 pub fn endpoint_name(label: &str) -> &str {
@@ -278,16 +272,5 @@ mod tests {
         assert_eq!(connect_outcome(2, 0, false), ConnectOutcome::Failed);
         assert_eq!(connect_outcome(2, 1, false), ConnectOutcome::Initiated);
         assert_eq!(connect_outcome(0, 0, true), ConnectOutcome::Initiated);
-    }
-
-    #[test]
-    fn backward_compat_matches_bt_endpoint() {
-        let mac = format_mac(0x0011_2233_AABB);
-        let topo = r"{2}.\\?\BTHENUM#{0000111e-0000-1000-8000-00805f9b34fb}_LOCALMFG&0002#7&1234&0&00112233aabb_C00000000#";
-        assert!(matches_bt_endpoint(topo, "Renamed Headset", &mac, "Buds FE"));
-        assert!(matches_bt_endpoint("other", "Speakers (Buds FE)", "FFEEDDCCBBAA", "Buds FE"));
-        assert!(!matches_bt_endpoint("other", "Realtek Audio", &mac, "Buds FE"));
-        assert!(!matches_bt_endpoint("other", "Speakers (Buds FE)", "FFEEDDCCBBAA", "Buds"));
-        assert!(!matches_bt_endpoint(topo, "Renamed", "0011", "Other"));
     }
 }

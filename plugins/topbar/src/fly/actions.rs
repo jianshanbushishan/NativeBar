@@ -21,27 +21,6 @@ pub(super) unsafe fn slide(a: Act, x: i32, rect: RECT) -> bool {
     false
 }
 
-/// Resolve the row against the last painted frame, then count and launch that application.
-pub(super) unsafe fn launch(i: usize) -> bool {
-    let Some(layout) = action_layout() else { return false };
-    let Some(app) = layout.app(i) else { return false };
-    if let Some(g) = app.path_str.strip_prefix(GROUP) {
-        let mut open = lock_open_group();
-        *open = if *open == g { String::new() } else { g.to_string() };
-        drop(open);
-        OPEN_GROUP_GEN.set(OPEN_GROUP_GEN.get().wrapping_add(1));
-        clamp_start_scroll(size(Kind::Start).0);
-        InvalidateRect(FH.get(), null(), 0);
-        return false; // the panel stays
-    }
-    note_windows_recent_launch(app);
-    if app.is_store {
-        bump_name(&app.name); // open() counts only .lnk files
-    }
-    launch_from_start(&app.path);
-    true
-}
-
 pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
 
     match a {
@@ -234,7 +213,6 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&wide(u));
             close();
         }
-        Act::Keyboard => touch_keyboard(), // the panel stays open: the keys go to its search field
         other => actions_panel::run_panel_act(other, rect, x),
     }
 }

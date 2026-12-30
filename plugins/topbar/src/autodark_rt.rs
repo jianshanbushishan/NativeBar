@@ -110,7 +110,7 @@ pub(crate) unsafe fn on_system_theme_change(hwnd: HWND) -> bool {
         i18n::style::broadcast();
         fly::invalidate();
         settings::invalidate();
-        for popup in [SWWND.get(), thumbs::PVWND.get(), TIPWND.get(), TRAYFLY.get()] {
+        for popup in [thumbs::PVWND.get(), TIPWND.get(), TRAYFLY.get()] {
             if !popup.is_null() && IsWindowVisible(popup) != 0 {
                 InvalidateRect(popup, null(), 0);
             }

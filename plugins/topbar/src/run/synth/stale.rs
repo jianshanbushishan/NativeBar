@@ -127,7 +127,7 @@ pub(in crate::run) unsafe fn track_alt_key(vk: u32, down: bool, injected: bool) 
         ALT_DOWN.store(next, Relaxed);
         return false;
     }
-    if matches!(vk as u16, VK_LMENU | VK_RMENU | VK_MENU) || !down || injected || SWITCHING.load(Relaxed) {
+    if matches!(vk as u16, VK_LMENU | VK_RMENU | VK_MENU) || !down || injected {
         return false;
     }
     let sys = (GetAsyncKeyState(VK_LMENU as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RMENU as i32) < 0) as u8) << 1;
@@ -165,7 +165,7 @@ pub(in crate::run) unsafe fn recover_stuck_modifiers() {
         }
     }
     let sys_alt = (GetAsyncKeyState(VK_LMENU as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RMENU as i32) < 0) as u8) << 1;
-    let stuck_a = alt_recovery_mask(ALT_DOWN.load(Relaxed), sys_alt, GetAsyncKeyState(VK_CONTROL as i32) < 0, false, SWITCHING.load(Relaxed));
+    let stuck_a = alt_recovery_mask(ALT_DOWN.load(Relaxed), sys_alt, GetAsyncKeyState(VK_CONTROL as i32) < 0, false, false);
     for (bit, vk, ext) in [(1, VK_LMENU, false), (2, VK_RMENU, true)] {
         if stuck_a & bit != 0 {
             queue_recover_release(vk, ext);

@@ -11,10 +11,6 @@ pub(super) fn tile_inset(rc: RECT) -> RECT {
     RECT { left: rc.left + sc(4), top: rc.top + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(3) }
 }
 
-pub(super) fn subtle_hover() -> u32 {
-    if style().light() { mix(pal().bg, pal().dim, 0.09) } else { mix(pal().bg, pal().text, 0.06) }
-}
-
 pub(super) fn accent_argb(alpha: u32) -> u32 {
     let ac = pal().accent;
     let rgb = (ac & 255) << 16 | (ac & 0xFF00) | (ac >> 16 & 255);
@@ -30,26 +26,7 @@ pub(super) unsafe fn draw_tile_label(dc: HDC, label: &str, rc: RECT) {
     winrust_common::dwrite::draw_text(dc, label, rc, pal().text, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
-/// Draws an All-apps or search row label, reserving right-hand space for `kind` only when `kind` is non-empty.
-pub(super) unsafe fn draw_list_row_text(dc: HDC, rc: RECT, text_left: i32, name: &str, kind: &str, f_txt: HFONT, f_small: HFONT) {
-    let right_pad = sc(12);
-    let badge_w = if kind.is_empty() {
-        0
-    } else {
-        SelectObject(dc, f_small);
-        winrust_common::dwrite::measure_text(dc, kind, 0, DT_SINGLELINE | DT_NOPREFIX).0
-    };
-    let (name_right, badge_left) = row_text_bounds(rc.right, text_left, badge_w, right_pad, sc(8), sc(60));
-    SelectObject(dc, f_txt);
-    text(dc, name, RECT { left: text_left, top: rc.top, right: name_right, bottom: rc.bottom }, pal().text, DT_LEFT);
-    if let Some(bl) = badge_left {
-        SelectObject(dc, f_small);
-        text(dc, kind, RECT { left: bl, top: rc.top, right: rc.right - right_pad, bottom: rc.bottom }, pal().dim, DT_RIGHT);
-        SelectObject(dc, f_txt);
-    }
-}
-
-pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], _card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     match item {
         crate::start_pins::StartItem::App(path) => {
             let wpath = wide(path);
@@ -64,14 +41,16 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
             SelectObject(dc, f_txt);
         }
         crate::start_pins::StartItem::Group { name, apps: members } => {
-            let box_sz = (px + sc(8)).clamp(sc(36), sc(46));
+            let gt = glass_tokens();
+            let box_sz = (px + sc(8)).clamp(sc(38), sc(46));
             let bx = (rc.left + rc.right - box_sz) / 2;
             let by = rc.top + sc(6);
             let box_rc = RECT { left: bx, top: by, right: bx + box_sz, bottom: by + box_sz };
-            surface(dc, box_rc, mix(card, pal().text, 0.04), sc(10));
+            // Clean frosted mini-tile with crisp hairline border (zero heavy drop smudge underneath!)
+            draw_bordered_pill(dc, box_rc, gt.pill_bg, gt.card_border, sc(20));
             let pad = sc(4);
             let gap = sc(2).max(1);
-            let mini = ((box_sz - pad * 2 - gap) / 2).max(sc(10));
+            let mini = bento_folder_mini_px(px);
             for (m, mpath) in members.iter().take(4).enumerate() {
                 let wpath = wide(mpath);
                 let held = cached_icon(&wpath, mini);
@@ -91,7 +70,7 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::StartItem], apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+pub(super) unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::StartItem], apps: &[AppEntry], _card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     let dragged_item = match d.src {
         PinDragSrc::Top(idx) => pin_items.get(idx).cloned(),
         PinDragSrc::Member { group, member } => pin_items.get(group).and_then(|it| match it {
@@ -105,76 +84,11 @@ pub(super) unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::st
     if GetCursorPos(&mut cur) == 0 || ScreenToClient(FH.get(), &mut cur) == 0 {
         cur = POINT { x: d.cur.0, y: d.cur.1 };
     }
+    let gt = glass_tokens();
     let (gw, gh) = (sc(86), sc(PIN_H));
     let ghost = RECT { left: cur.x - gw / 2, top: cur.y - gh / 2, right: cur.x + gw / 2, bottom: cur.y + gh / 2 };
     winrust_common::dwrite::flush_text_frame();
-    fill_alpha(dc, RECT { left: ghost.left - sc(2), top: ghost.top + sc(4), right: ghost.right + sc(2), bottom: ghost.bottom + sc(8) }, 0x5500_0000, sc(12));
-    surface(dc, ghost, mix(card, pal().accent, 0.14), sc(10));
-    draw_pin_tile(dc, ghost, &item, apps, card, f_small, f_txt, px);
-}
-
-pub(super) unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
-    let n = power_order().len() as i32;
-    for (rc, a) in power_rects(w, h) {
-        let key = rc.top * 4096 + rc.left + 1_000_000;
-        match a {
-            Act::Power(p) => {
-                glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
-                SelectObject(dc, f_glyph);
-                text(dc, power_face(p).0, rc, icon_ink(), DT_CENTER);
-            }
-            // the question after a power button: the red button does it (red even at rest), the other leaves it
-            Act::PowerGo(p) => {
-                let rest = mix(pal().bg, BAD, 0.45);
-                fill(dc, rc, rest, sc(8));
-                glow(dc, key, over == Some(a), rc, rest, BAD, sc(8));
-                SelectObject(dc, f_small);
-                text(dc, crate::power_verb(p), rc, pal().text, DT_CENTER);
-            }
-            Act::PowerNo => {
-                let rest = mix(pal().bg, pal().hover, 0.6);
-                fill(dc, rc, rest, sc(8));
-                glow(dc, key, over == Some(a), rc, rest, pal().hover, sc(8));
-                SelectObject(dc, f_small);
-                text(dc, crate::power_cancel(), rc, pal().text, DT_CENTER);
-            }
-            _ => {}
-        }
-    }
-    SelectObject(dc, f_small);
-    let note = NOTE.with_borrow(|n| n.clone());
-    let hint = power_hint(over, CONFIRM.get(), &note, || std::env::var("USERNAME").unwrap_or_default());
-    let (room, ink) = if asks_power() { (274, pal().text) } else { (16 + 44 * n + 8, pal().dim) }; // what the buttons take
-    let label = r(24, h - 52, w - room, h - 12);
-    text(dc, &hint, label, ink, DT_LEFT);
-}
-
-fn power_hint(over: Option<Act>, confirm: i32, note: &str, user: impl FnOnce() -> String) -> String {
-    if let Some(Act::Power(p)) = over {
-        return power_face(p).1.to_string();
-    }
-    match confirm {
-        p @ 0..=6 => crate::power_question(p as u8).to_string(),
-        _ if !note.is_empty() => note.to_string(),
-        _ => user(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn start_power_hint_labels_all_buttons_including_switch_user() {
-        let labels: Vec<String> = (0..=6u8).map(|p| power_hint(Some(Act::Power(p)), -1, "", || panic!("user lookup"))).collect();
-        for (i, a) in labels.iter().enumerate() {
-            assert_eq!(a, power_face(i as u8).1);
-            assert!(labels.iter().skip(i + 1).all(|b| a != b), "duplicate hover hint: {labels:?}");
-        }
-        for p in 0..=6i32 {
-            assert_eq!(power_hint(None, p, "note", || panic!("user lookup")), crate::power_question(p as u8));
-        }
-        assert_eq!(power_hint(None, -1, "note", || panic!("user lookup")), "note");
-        assert_eq!(power_hint(None, -1, "", || "u".into()), "u");
-    }
+    draw_soft_shadow(dc, ghost, sc(22), gt.dark, true);
+    draw_bordered_pill(dc, ghost, mix(gt.card_bg, gt.accent, 0.14), gt.pill_accent_border, sc(22));
+    draw_pin_tile(dc, ghost, &item, apps, gt.card_bg, f_small, f_txt, px);
 }

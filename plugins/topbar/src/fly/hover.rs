@@ -13,7 +13,7 @@ thread_local! {
 /// Whether going from `old` to `new` under the pointer changes nothing but the highlight of rows of the list or pinned
 /// tiles (a power button also changes the hint beside it).
 fn rows_only(old: Option<Act>, new: Option<Act>) -> bool {
-    [old, new].iter().all(|a| matches!(a, None | Some(Act::App(_) | Act::PinItem(_) | Act::LetterHeader(_) | Act::JumpLetter(_))))
+    [old, new].iter().all(|a| matches!(a, None | Some(Act::PinItem(_))))
 }
 
 /// The pointer went from `old` to `new`: repaints what that changes.
@@ -22,8 +22,7 @@ pub(super) unsafe fn hover_changed(hw: HWND, k: Kind, old: Option<Act>, new: Opt
         InvalidateRect(hw, null(), 0);
         return;
     }
-    let (w, h) = size(k);
-    for &(rc, a) in start_hits(w, h).iter() {
+    for (rc, a) in start_bento::bento_hits() {
         if Some(a) == old || Some(a) == new {
             InvalidateRect(hw, &rc, 0);
         }
@@ -68,13 +67,10 @@ mod tests {
 
     #[test]
     fn only_rows_and_tiles_repaint_alone() {
-        assert!(rows_only(Some(Act::App(1)), Some(Act::App(2))));
         assert!(rows_only(None, Some(Act::PinItem(0))));
-        assert!(rows_only(Some(Act::PinItem(3)), Some(Act::App(0))));
-        assert!(rows_only(Some(Act::LetterHeader(2)), Some(Act::App(1))));
-        assert!(rows_only(Some(Act::JumpLetter(0)), Some(Act::JumpLetter(5))));
-        assert!(!rows_only(Some(Act::App(1)), Some(Act::Power(3)))); // the hint beside the buttons changes too
-        assert!(!rows_only(Some(Act::App(1)), Some(Act::PinGroupBackdrop)));
+        assert!(rows_only(Some(Act::PinItem(3)), Some(Act::PinItem(0))));
+        assert!(!rows_only(Some(Act::PinItem(1)), Some(Act::Power(3)))); // the hint beside the buttons changes too
+        assert!(!rows_only(Some(Act::PinItem(1)), Some(Act::PinGroupBackdrop)));
     }
 
     #[test]

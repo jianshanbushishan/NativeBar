@@ -82,7 +82,7 @@ pub fn can_hibernate() -> bool {
 
 /// Fast Startup (hybrid shut down) is on in Windows: `HiberbootEnabled` is 1 and hibernation is available.
 /// Windows' own Shut down keeps the kernel session then, and so does ours (#1038).
-pub fn fast_startup() -> bool {
+fn fast_startup() -> bool {
     hiber_file().is_some() && crate::reg::get_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1)
 }
 

@@ -85,33 +85,11 @@ fn configured<'a>(
 }
 
 fn placement(icon: &TIcon, shown: &[String], all: bool) -> (TrayRule, usize) {
-    if icon.hidden || (opt(Opt::PrivacyMode) != 0 && winrust_common::profile::is_tray_key_sensitive(&icon.key)) {
+    if icon.hidden {
         return (TrayRule::Hidden, usize::MAX);
     }
     let (_, rule, rank) = configured(icon, shown, all, winrust_common::profile::tray_rule_for);
     (rule, rank)
-}
-
-/// Count actual icons in the preview. Dormant rules have no on-screen slot,
-/// and icons already hidden by their owner or a rule are not hidden by privacy.
-pub(crate) fn live_tray_counts(privacy: bool) -> (usize, usize, usize) {
-    with_tray(|icons, shown, all| counts(icons, shown, all, winrust_common::profile::tray_rule_for,
-        |key| privacy && winrust_common::profile::is_tray_key_sensitive(key)))
-}
-
-fn counts(
-    icons: &[TIcon], shown: &[String], all: bool,
-    lookup: impl Fn(&str) -> Option<TrayRule>, private: impl Fn(&str) -> bool,
-) -> (usize, usize, usize) {
-    let (mut bar, mut drawer, mut masked) = (0, 0, 0);
-    for icon in icons.iter().filter(|i| !i.hidden) {
-        let (_, rule, _) = configured(icon, shown, all, &lookup);
-        if rule == TrayRule::Hidden { continue; }
-        if private(&icon.key) { masked += 1; }
-        else if rule == TrayRule::Bar { bar += 1; }
-        else { drawer += 1; }
-    }
-    (bar, drawer, masked)
 }
 
 pub(crate) struct TrayEntry {
@@ -120,6 +98,7 @@ pub(crate) struct TrayEntry {
     pub title: String,
     pub rule: TrayRule,
     pub online: bool,
+    pub icon: Option<Box<[u32]>>,
 }
 
 impl TrayEntry {
@@ -128,30 +107,30 @@ impl TrayEntry {
 
 fn entries(
     icons: &[TIcon], shown: &[String], all: bool, saved: &std::collections::HashMap<String, TrayRule>,
-    private: impl Fn(&str) -> bool,
 ) -> Vec<TrayEntry> {
     use winrust_common::profile::normalize_tray_key;
     let mut rows = std::collections::BTreeMap::new();
+    let mut scratch = crate::surface::Surface::default();
     for icon in icons {
         let (key, base, _) = configured(icon, shown, all, |k| saved.get(&normalize_tray_key(k)).copied());
         let key = normalize_tray_key(key);
         if key.is_empty() { continue; }
         let app = normalize_tray_key(&icon.key);
-        let masked = private(&app);
-        let rule = if masked || icon.hidden { TrayRule::Hidden } else { base };
+        let rule = if icon.hidden { TrayRule::Hidden } else { base };
         // Several instances can share an executable. A hidden instance must not
         // obscure another instance which actually occupies a slot.
         if rows.get(&key).is_some_and(|row: &TrayEntry| row.rule != TrayRule::Hidden || rule == TrayRule::Hidden) { continue; }
-        let title = if masked || icon.tip.trim().is_empty() {
+        let title = if icon.tip.trim().is_empty() {
             app.trim_end_matches(".exe").to_owned()
         } else {
             icon.tip.lines().next().unwrap_or(&app).trim().to_owned()
         };
-        rows.insert(key.clone(), TrayEntry { key, app, title, rule, online: true });
+        let image = unsafe { icon_contrast::tray_pixels(icon.icon, &mut scratch) };
+        rows.insert(key.clone(), TrayEntry { key, app, title, rule, online: true, icon: image });
     }
     for (key, &rule) in saved {
         rows.entry(key.clone()).or_insert_with(|| TrayEntry {
-            key: key.clone(), app: key.clone(), title: key.trim_end_matches(".exe").to_string(), rule, online: false,
+            key: key.clone(), app: key.clone(), title: key.trim_end_matches(".exe").to_string(), rule, online: false, icon: None,
         });
     }
     rows.into_values().collect()
@@ -160,10 +139,7 @@ fn entries(
 /// Studio lists inactive rules for editing, but only active Bar entries may be collapsed.
 pub(crate) fn snapshot_icons() -> Vec<TrayEntry> {
     let saved = winrust_common::profile::tray_rules();
-    let privacy = opt(Opt::PrivacyMode) != 0;
-    with_tray(|icons, shown, all| entries(icons, shown, all, &saved, |key| {
-        privacy && winrust_common::profile::is_tray_key_sensitive(key)
-    }))
+    with_tray(|icons, shown, all| entries(icons, shown, all, &saved))
 }
 
 /// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there unless explicitly set to Overflow).
@@ -380,30 +356,36 @@ mod studio_tests {
     }
 
     #[test]
-    fn collapse_only_targets_live_bar_icons_and_respects_privacy_and_saved_rules() {
+    fn studio_keeps_its_own_icon_pixels() {
+        let handle = unsafe { CopyIcon(LoadIconW(null_mut(), IDI_INFORMATION)) };
+        assert!(!handle.is_null());
+        let icons = [TIcon { icon: handle, ..icon("example.exe", false) }];
+        let saved = HashMap::from([("offline.exe".into(), Overflow)]);
+        let rows = entries(&icons, &[], false, &saved);
+        unsafe { DestroyIcon(handle); }
+        let pixels = rows[0].icon.as_deref().unwrap();
+        assert!(pixels.iter().any(|p| p >> 24 == 255));
+        assert!(pixels.contains(&0));
+        assert!(rows[1].icon.is_none());
+    }
+
+    #[test]
+    fn collapse_only_targets_live_bar_icons_and_respects_saved_rules() {
         let saved = HashMap::from([
             ("hidden.exe".into(), Hidden), ("drawer.exe".into(), Overflow),
-            ("offline.exe".into(), Bar), ("private.exe".into(), Bar),
+            ("offline.exe".into(), Bar),
         ]);
         let icons = [
             icon("promoted.exe", true), icon("promoted.exe", false), icon("default.exe", false),
-            icon("hidden.exe", false), icon("drawer.exe", false), icon("private.exe", false), icon("owner.exe", true),
+            icon("hidden.exe", false), icon("drawer.exe", false), icon("owner.exe", true),
         ];
         let shown = ["promoted.exe".into(), "drawer.exe".into()];
-        let masked = |key: &str| matches!(key, "private.exe" | "hidden.exe" | "owner.exe");
         for all in [true, false] {
-            let rows = entries(&icons, &shown, all, &saved, masked);
+            let rows = entries(&icons, &shown, all, &saved);
             let targets: Vec<_> = rows.iter().filter(|e| e.can_collapse()).map(|e| e.key.as_str()).collect();
             let expected = if all { vec!["default.exe", "promoted.exe"] } else { vec!["promoted.exe"] };
             assert_eq!(targets, expected);
-            let private = rows.iter().find(|e| e.key == "private.exe").unwrap();
-            assert_eq!(private.rule, Hidden);
-            assert_eq!(private.title, "private");
-            assert_eq!(counts(&icons, &shown, all, |k| saved.get(k).copied(), masked),
-                if all { (2, 1, 1) } else { (1, 2, 1) });
         }
-        assert!(entries(&icons, &shown, false, &saved, |_| false).iter()
-            .any(|e| e.key == "private.exe" && e.can_collapse()));
     }
 
     #[test]
@@ -413,13 +395,10 @@ mod studio_tests {
         };
         let icons = [guid_icon(1), guid_icon(2)];
         let mut saved = HashMap::from([(icons[0].overflow_key.clone(), Hidden)]);
-        let rows = entries(&icons, &[], true, &saved, |_| false);
+        let rows = entries(&icons, &[], true, &saved);
         for row in rows.into_iter().filter(TrayEntry::can_collapse) { saved.insert(row.key, Overflow); }
         assert_eq!(saved.len(), 2);
         assert_eq!(saved[&icons[0].overflow_key], Hidden);
         assert_eq!(saved[&icons[1].overflow_key], Overflow);
-        assert_eq!(counts(&icons, &[], true, |k| saved.get(k).copied(), |_| false), (0, 1, 0));
-        saved.insert("shared.exe".into(), Bar);
-        assert_eq!(counts(&icons, &[], true, |k| saved.get(k).copied(), |_| false), (2, 0, 0));
     }
 }

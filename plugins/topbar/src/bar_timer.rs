@@ -94,15 +94,8 @@ pub(crate) fn should_defer_for_slide(sliding: bool, overdue: bool) -> bool {
     sliding && !overdue
 }
 
-/// Smart Scene gate: pauses telemetry polling in fullscreen games/videos (when enabled)
-/// and throttles polling to every 5s on DC battery when Battery Saver is active.
-fn should_poll_widgets(game_silent: bool, fullscreen_or_busy: impl FnOnce() -> bool) -> bool {
-    !game_silent || !fullscreen_or_busy()
-}
-
 pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
     match wp {
-        _ if wp == DIM_TIMER => dim::tick(hwnd),
         _ if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = HOT.get();
@@ -201,15 +194,10 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
     }
 }
 
-unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work, hwnd: HWND) {
+unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work) {
     let today_cal = (now_cal.wYear as i32, now_cal.wMonth as i32, now_cal.wDay as i32);
     if work.minute {
         let due_todos = todo::poll_due(today_cal, now_cal.wHour as u8, now_cal.wMinute as u8);
-        if !vert() && opt(Opt::TodoPill) != 0 {
-            thread_local! { static LAST: Cell<Option<((i32, i32, i32), u64)>> = const { Cell::new(None) }; }
-            let key = Some((today_cal, todo::generation()));
-            if LAST.replace(key) != key { paint::pills::invalidate(hwnd, TODO_PILL); }
-        }
         for item in due_todos {
             let (h, m) = item.reminder.unwrap_or((now_cal.wHour as u8, now_cal.wMinute as u8));
             let (y, month, day) = item.date;
@@ -220,7 +208,6 @@ unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work, hwnd: HWND) {
         }
     }
     if work.pomo {
-        let running = pomodoro::next_tick_ms().is_some();
         if let Some(done) = pomodoro::tick(today_cal) {
             if done.was_focus {
                 if let Some(tid) = done.linked_todo {
@@ -238,18 +225,6 @@ unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work, hwnd: HWND) {
                 msg,
             );
         }
-        if !vert() {
-            // A transient pill changes the available window strip when it appears or disappears.
-            thread_local! { static VISIBLE: Cell<bool> = const { Cell::new(false) }; }
-            let snap = pomodoro::snapshot();
-            let visible = opt(Opt::PomoPill) != 0 || snap.active();
-            if VISIBLE.replace(visible) != visible {
-                if fit_mode() { relook(false); }
-                InvalidateRect(hwnd, null(), 0);
-            } else if visible && (running || work.minute) {
-                paint::pills::invalidate(hwnd, POMO);
-            }
-        }
     }
 }
 
@@ -258,13 +233,10 @@ pub(crate) fn clock_visible() -> bool {
 }
 
 fn demand() -> Demand {
-    let (pct, ac) = BAT.get();
-    let saving = opt(Opt::BatterySaver) != 0 && pct >= 0 && !ac;
     let interactive = TICK.get() < 60 || fly::any_open() || !EXPLORER_UP.load(Relaxed)
         || TAPPS.with_borrow(|icons| icons.is_empty()) || bar_sliding();
     Demand {
         status_ms: if interactive { 1000 } else { 3000 },
-        sample_ms: widgets::visible().then_some(if saving { 5000 } else { 1000 }),
         seconds: clock_visible() && settings::clock_format::seconds(),
         trial: winrust_common::ipc::sandbox_remaining_secs().is_some(),
     }
@@ -281,12 +253,11 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
     let d = demand();
     let work = SCHEDULE.with_borrow_mut(|s| s.due(now_ms(), stamp, wall.wSecond, d, changed));
     if work.minute { autodark_rt::tick(hwnd); }
-    calendar(wall, &work, hwnd);
+    calendar(wall, &work);
     if work.minute { settings::refresh_live(); }
     if work.status {
         poll_style_change(hwnd);
         if fly::is_open(fly::Kind::Start) { fly::poll_start_preferences(); }
-        outside_click::sweep();
         fly::sweep_ghost();
     }
     if !bar_sliding() || bar_slide_overdue() {
@@ -301,16 +272,6 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
             refresh_status();
             fs_update(hwnd);
             keep_in_place(hwnd);
-        }
-        if work.sample && should_poll_widgets(
-            opt(Opt::NoGameSilent) == 0,
-            || FULLSCREEN.load(Relaxed) || winrust_common::install::is_fullscreen_or_busy(),
-        ) && widgets::poll() {
-            if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
-                show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
-            }
-            invalidate_widgets(hwnd);
-            second::invalidate_widgets();
         }
     }
     // Reconciliation deadlines must survive slides even when the animation defers painting.
@@ -339,12 +300,5 @@ mod tests {
         assert!(!should_defer_for_slide(false, true));
         assert!(should_defer_for_slide(true, false));
         assert!(!should_defer_for_slide(true, true));
-    }
-
-    #[test]
-    fn smart_scenes_gate_widget_polling() {
-        assert!(!should_poll_widgets(true, || true));
-        assert!(should_poll_widgets(false, || unreachable!()));
-        assert!(should_poll_widgets(true, || false));
     }
 }

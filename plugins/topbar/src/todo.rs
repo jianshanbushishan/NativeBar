@@ -284,20 +284,6 @@ pub(crate) fn list_for(date: Date, show_all: bool) -> Vec<TodoItem> {
     read(|s| s.items.iter().filter(|it| show_all || it.date == date).cloned().collect())
 }
 
-pub(crate) fn has_undone_on(date: Date) -> bool {
-    read(|s| s.items.iter().any(|it| !it.done && it.date == date))
-}
-
-/// The taskbar needs only counts. Avoid cloning task text on every full frame.
-pub(crate) fn progress_on(date: Date) -> (usize, usize) {
-    read(|s| s.items.iter().filter(|it| it.date == date)
-        .fold((0, 0), |(done, total), it| (done + usize::from(it.done), total + 1)))
-}
-
-pub(crate) fn count_on(date: Date) -> usize {
-    read(|s| s.items.iter().filter(|it| it.date == date).count())
-}
-
 pub(crate) fn get_text(id: u64) -> Option<String> {
     read(|s| s.items.iter().find(|it| it.id == id).map(|it| it.text.clone()))
 }

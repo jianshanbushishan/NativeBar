@@ -4,7 +4,7 @@ use super::*;
 
 /// Whether the Settings gear shows at the bar's left end.
 pub(crate) fn gear_on_bar() -> bool {
-    opt(Opt::NoGear) == 0
+    true
 }
 
 /// Bar button width limits in bar pixels for the current bar size: (smallest compact, largest compact, largest labeled).

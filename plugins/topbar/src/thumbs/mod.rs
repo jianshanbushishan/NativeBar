@@ -1,4 +1,4 @@
-//! topbar: window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92).
+//! topbar: hover window cards with live DWM previews above an app button (#92).
 //! (split out of main.rs; shares its items through `super::*`)
 use super::*;
 use windows_sys::Win32::{
@@ -123,7 +123,6 @@ fn tb_hit(r: &RECT, n: usize, x: i32, y: i32) -> Option<u8> {
 pub(crate) fn card_at(rects: &[RECT], x: i32, y: i32) -> Option<usize> {
     rects.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
-mod cards;
 mod dirty;
 mod icons;
 mod preview_draw;
@@ -132,13 +131,11 @@ mod preview_click;
 mod preview_wnd;
 pub(crate) mod thumbbar;
 
-pub(crate) use cards::paint;
 pub(crate) use dirty::{card_paint_pad, clamp_paint_rect, inflate_rect, invalidate_cards, rects_intersect};
 #[cfg(test)]
 pub(crate) use dirty::dirty_cards_rect;
-pub(crate) use icons::{Thumbnail, next_card, unregister};
 pub(crate) use preview_state::{PVWND, mouse_down};
-pub(crate) use preview_wnd::{hide_preview, preview_of, preview_open_on_bar, preview_open_on_primary, pv_proc, show_preview, show_preview_on, show_preview_pinned};
+pub(crate) use preview_wnd::{hide_preview, preview_open_on_bar, preview_open_on_primary, pv_proc, show_preview, show_preview_on, show_preview_pinned};
 
 #[cfg(test)]
 #[path = "thumbs_tests.rs"]

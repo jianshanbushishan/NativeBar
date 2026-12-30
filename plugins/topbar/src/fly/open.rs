@@ -49,20 +49,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
-        ime::reset();
-        QUERY.set(String::new());
-        QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-        SELALL.set(false);
-        SCROLL.set(0);
-        SCROLL_Y.set(0);
-        reset_rail_scroll();
         reset_start_wheel();
-        SEL.set(0);
-        CHOSEN.set(false);
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
-        close_start_letters();
         OVER.set(None);
         if k == Kind::Cal {
             let t = display_now();
@@ -96,14 +86,16 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 crate::quick::take_radio_denied();
                 crate::quick::refresh();
             }
-            Kind::Volume => read_volume(),
             Kind::Cal => {
                 reset_notes();
-                cal_todo_input::reset_on_open();
-                crate::todo::load_once();
+                cal_cd_input::reset_on_open();
             }
             Kind::Start => {
                 pinned_load();
+                start_bento::reset_on_open();
+                cal_todo_input::reset_on_open();
+                crate::todo::load_once();
+                crate::weather::trigger_refresh_if_stale();
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
                 crate::start_prefs::poll_disk();
@@ -164,7 +156,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             };
             let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, if animate { fy + sc(14) } else { fy }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             if hw.is_null() { return null_mut(); }
-            SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // starts invisible, anim_step fades it in
+            // The calendar uses UpdateLayeredWindow, which cannot follow SetLayeredWindowAttributes.
+            if k != Kind::Cal {
+                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { flyout_target_alpha(Some(k)) }, LWA_ALPHA);
+            }
             if k == Kind::Start {
                 // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
                 DragAcceptFiles(hw, 1);
@@ -180,8 +175,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             FIN_TOP.set(at_top());
             T0.set(now_ms());
             ICON_WAIT.set(false);
-            let d = menus::desktop::current(k).map_or_else(|| rr(16), |look| look.diameter(16));
-            SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), 1);
+            apply_flyout_corners(hw, k, w, h, 1);
             FH.set(hw);
             FLY.set(Some(k));
             FLY_HW.store(hw as isize, Release);
@@ -203,8 +197,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             enqueue_missing_icons();
             T0.set(now_ms()); // start the fade with the complete list
         }
-        if k == Kind::Start {
-            // The fade changes only opacity and position. Draw Start before it begins.
+        if matches!(k, Kind::Start | Kind::Cal) {
+            // The fade changes only opacity and position. Draw the panel before it begins.
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
             if FH.get() != hw || IsWindow(hw) == 0 { return; }
         }
@@ -216,7 +210,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         if activate && GetForegroundWindow() != hw {
             unfocused_watch();
         }
-        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
+        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal | Kind::Start) {
             SetTimer(hw, 1, 1000, None);
         }
         if animate {

@@ -249,11 +249,6 @@ pub(crate) unsafe fn invalidate_opacity() {
     }
 }
 
-/// A widget's text changed: repaint secondary bars that show widgets.
-pub(crate) unsafe fn invalidate_widgets() {
-    if crate::opt(crate::Opt::SecondNoWidgets) == 0 { invalidate(); }
-}
-
 /// Removes the bars and gives their strips back.
 pub(crate) unsafe fn release() {
     for (w, _) in BARS.take() {

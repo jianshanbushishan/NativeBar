@@ -2,7 +2,7 @@
 
 use super::*;
 use super::icons::battery_level;
-use super::surface::{bg_layer, frame_buffer, layer_matches};
+use super::surface::{bg_layer, frame_buffer};
 use super::vertical::paint_vert;
 
 pub(crate) unsafe fn paint(hwnd: HWND) {
@@ -15,14 +15,12 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     if cr.right <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
     let alpha = bar_alpha();
     let per_pixel = alpha < 255;
-    let dib = per_pixel || crate::dim::enabled();
+    let dib = per_pixel;
     let previous = FRAME.get().bmp;
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() { EndPaint(hwnd, &ps); return; }
     // Keep the other pixels and the animation timers from the last full frame.
     if previous == FRAME.get().bmp && repaint_tray(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, false) { EndPaint(hwnd, &ps); return; }
-    if previous == FRAME.get().bmp && !vert() && layer_matches(hwnd, per_pixel) && (super::strip::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha)
-        || super::pills::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha)) { EndPaint(hwnd, &ps); return; }
     if app_damage && previous == FRAME.get().bmp && super::apps_damage::repaint(hwnd, wdc, dc, bits, cr, ps.rcPaint, alpha, false) { EndPaint(hwnd, &ps); return; }
     reset_tray(hwnd);
     super::apps_damage::begin(hwnd, cr, alpha);
@@ -119,10 +117,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         }
     });
 
-    draw_widgets(dc, &l, top, bot);
     tray::note_notify_span(l.apps.0, l.clock.1, cr.right, false);
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
-    paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
     if lang_slot() > 0 {
         glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
@@ -130,7 +126,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let x = tb.left + sc(lang_slot());
     let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0;
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Wifi))), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if has_grp && (tg > 0.01 || pg > 0.0) { fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8)); }
     SelectObject(dc, f_bold);
     if lang_slot() > 0 { paint_language(dc, cell(tb.left, sc(lang_slot())), pal().text); }
@@ -138,7 +134,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     if net_slot() > 0 { net_icon(dc, x + sc(SYS_WIFI) / 2, mid, status_sc(17), f_stat); }
     SelectObject(dc, f_stat);
     let xv = x + sc(net_slot());
-    if vol_slot() > 0 && !crate::status::themes::speaker(dc, xv + sc(SYS_VOL)/2, mid, status_sc(19).min(sc(SYS_VOL)), icon_ink()) {
+    if vol_slot() > 0 {
         let (vol, muted) = VOL.get();
         let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
         text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { icon_ink() }, DT_CENTER);
@@ -149,17 +145,13 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let col = battery_color(pct, ac, SAVER.load(Relaxed), icon_ink());
         let (bw, bh) = (status_sc(SYS_BAT_W).min(sc(SYS_BAT_W)), status_sc(11).min(sc(11)));
         let by = mid - bh / 2;
-        if !crate::status::themes::battery(dc, x + (bw + sc(3))/2, mid, bw + sc(1), col) {
-            fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline
-            fill(dc, RECT { left: x + sc(1), top: by + sc(1), right: x + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, tg), sc(3));
-            battery_level(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, pct, ac, col);
-            fill(dc, RECT { left: x + bw + sc(1), top: by + sc(3), right: x + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1)); // terminal nub
-        }
+        fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline
+        fill(dc, RECT { left: x + sc(1), top: by + sc(1), right: x + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, tg), sc(3));
+        battery_level(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, pct, ac, col);
+        fill(dc, RECT { left: x + bw + sc(1), top: by + sc(3), right: x + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1)); // terminal nub
         SelectObject(dc, f_txt);
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
-
-    super::pills::draw_full(dc, &l, cr, alpha, hot, f_bold);
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     if l.clock.1 > l.clock.0 {
@@ -175,10 +167,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     }
 
     let presented = if per_pixel {
-        let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd)); BG_SNAP.set(bg);
+        let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel); BG_SNAP.set(bg);
         result
     } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd))
+        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel)
     };
     paint::apps_damage::finish(hwnd, presented && !BUSY.get() && !BUTTON_DRAG.with_borrow(|d| d.is_some()));
     SelectObject(dc, of);

@@ -1,39 +1,44 @@
 //! topbar flyouts: drawing the flyouts.
 //! (split out of fly.rs; shares its items through `super::*`).
+mod glass;
 mod pages;
+use glass::{
+    GlassTokens, argb, draw_bordered_pill, draw_glass_card, draw_soft_shadow, draw_top_catchlight,
+    fill_gradient_round, glass_tokens,
+};
 use pages::*;
-pub(in crate::fly) use pages::{volume_key_delta, volume_rects, volume_size};
 use super::*;
 
-/// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
+/// The subtle border colour passed to Windows 11 `DWMWA_BORDER_COLOR` for flyout shells.
+pub(in crate::fly) fn shell_dwm_border() -> u32 {
+    glass_tokens().shell_dwm_border
+}
+
+/// A raised rounded surface: soft feathered drop shadow, luminous fill, crisp hairline rim,
+/// and subtle top glass catchlight (matches V2 `.glass-card`).
 pub(super) unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
-    let light = style().light();
-    if light {
-        fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
-    }
-    fill(dc, rc, if light { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }, rad);
-    fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, base, (rad - 2).max(0));
+    let gt = glass_tokens();
+    let diam = rad.max(sc(24));
+    draw_glass_card(dc, rc, base, base, 90.0, gt.card_border, diam, &gt);
 }
 
-/// The hairline edge of a card: the light style draws a line, the dark one lifts the base a little.
-pub(super) fn edge(base: u32) -> u32 {
-    if style().light() { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }
+/// The hairline edge of a card or subtle button.
+pub(super) fn edge(_base: u32) -> u32 {
+    glass_tokens().card_border
 }
 
-/// A raised rounded surface with an explicit edge: the tiles of the quick panel turn their edge accent-coloured
-/// when the switch is on.
-pub(super) unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge: u32, rad: i32) {
-    if style().light() {
-        fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
-    }
-    fill(dc, rc, edge, rad);
-    fill(dc, inset(rc, 1), base, (rad - 2).max(2));
+/// A raised rounded surface with an explicit edge (e.g. Quick Settings active tiles).
+pub(super) unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge_col: u32, rad: i32) {
+    let gt = glass_tokens();
+    draw_glass_card(dc, rc, base, base, 90.0, edge_col, rad, &gt);
 }
 
-/// The ground and the edge of what is switched on or chosen: `base` with a hint of the accent, the edge with more of it.
+/// The ground and the edge of what is switched on or chosen: `base` with a soft accent tint,
+/// and a crisp accent-tinted hairline border (matches V2 `.qs-tile.on`).
 pub(super) fn lit(base: u32) -> (u32, u32) {
-    let ground = mix(base, pal().accent, 0.2);
-    (ground, mix(ground, pal().accent, 0.6))
+    let gt = glass_tokens();
+    let ground = mix(base, gt.accent, if gt.dark { 0.18 } else { 0.15 });
+    (ground, mix(base, gt.accent, if gt.dark { 0.44 } else { 0.40 }))
 }
 
 /// Small grey text on a `lit` ground: `dim` moved towards `text`, as the accent in the ground takes contrast from `dim`.
@@ -95,9 +100,10 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
 // The open panel's picture and fonts, kept between its frames; released when it closes.
 thread_local! { static CANVAS: RefCell<crate::surface::Surface> = RefCell::default(); }
 
+pub(super) fn take_canvas() -> crate::surface::Surface { CANVAS.take() }
+
 pub(super) fn release_canvas() { CANVAS.take(); forget_moving(); }
 
-#[cfg(test)]
 pub(super) fn cached_canvas_dc() -> HDC { CANVAS.with_borrow(|s| s.dc) }
 
 // A nested window message can close or replace the panel while its canvas is checked out.
@@ -117,9 +123,15 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let mut cr: RECT = zeroed();
     GetClientRect(hw, &mut cr);
     if cr.right <= 0 || cr.bottom <= 0 { EndPaint(hw, &ps); return; }
+    let current = cr;
+    if k == Kind::Cal {
+        // Render at the new size while the previous frame is still in its original position.
+        cr.right = sc(CAL_W);
+        cr.bottom = sc(active_cal_metrics().total_h);
+    }
     BUSY.set(false);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
-    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick | Kind::Volume | Kind::Cal);
+    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick | Kind::Cal);
     let mut canvas = CANVAS.take();
     if !canvas.resize(wdc, cr.right, cr.bottom, needs_dib) { EndPaint(hw, &ps); return; }
     let dc = canvas.dc;
@@ -136,36 +148,57 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     }
     if FH.get() == hw {
         panel_keys::ring(dc, k);
-        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+        if k != Kind::Cal || !present_calendar(hw, dc, current, cr) {
+            BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+        }
     }
     RestoreDC(dc, clean);
     EndPaint(hw, &ps);
     finish_frame(hw, canvas);
 }
 
-unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::Surface, cr: RECT) {
+pub(in crate::fly) unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::Surface, cr: RECT) {
     let dc = canvas.dc;
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
+    let gt = glass_tokens();
+    let cal_rgn = k == Kind::Cal;
+    let shell_rad = if cal_rgn { sc(28) } else { sc(16) };
+    // Full-bleed vertical frosted shell gradient (`t.top` -> `t.bottom`) so Win11 DWM rounded
+    // corners clip cleanly without dark fringes; Calendar clips via rounded region (`sc(28)`).
+    if cal_rgn {
+        fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, shell_rad);
+        let rim = RECT { left: cr.left, top: cr.top, right: cr.right - 1, bottom: cr.bottom - 1 };
+        fill_outline_alpha(dc, rim, 0, argb(gt.shell_dwm_border, 255), 1.0, shell_rad);
+        let inner = inset(rim, 1);
+        fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
+    } else {
+        fill_gradient_round(dc, cr, gt.shell_top, gt.shell_bot, 90.0, 0);
+        // Delicate luminous inner glass rim (`rgba(255,255,255,0.72)` light / `0.11` dark)
+        let inner = RECT { left: cr.left + 1, top: cr.top + 1, right: cr.right - 2, bottom: cr.bottom - 2 };
+        fill_outline_alpha(dc, inner, 0, gt.shell_rim_argb, 1.0, (shell_rad - 2).max(0));
+    }
+    // Restrained 1px top frosted-glass catchlight fading gently at left & right edges
+    draw_top_catchlight(dc, cr.left + sc(20), cr.right - sc(20), cr.top + 1, gt.shell_spec_argb);
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (ui_face(), winrust_common::style::icon_face());
     let mut font = |f, px, wt| canvas.font(f, sc(px), wt);
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 30, 600));
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 28, 600));
     let (f_semi, _f_head, f_gs, f_label, f_tiny) = (font(face, 13, 600), font(face, 18, 700), font(gface, 11, 400), font(face, 12, 600), font(face, 11, 400));
+    let f_hero = font(face, 40, 300); // airy light display weight for Weather hero temp
+    let f_glyph_sm = font(gface, 13, 400); // refined compact action glyphs matching V2 13px icons
+    let f_serif = canvas.font("SimSun", sc(15), 400);
+    let f_seal = canvas.font("KaiTi", sc(11), 600);
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
     // one pass for all the labels: each on its own cost most of a millisecond
     winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
     match k {
         Kind::Quick => paint_quick(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_gs, f_tiny),
-        Kind::Volume => paint_volume(dc, w, h, f_txt, f_small, f_glyph, f_semi, f_gs),
         Kind::Cal => paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_gs, f_label, f_tiny),
         Kind::Wifi => paint_wifi(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
-        Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
+        Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_glyph_sm, f_semi, f_title, f_label, f_hero, f_big, f_tiny, f_serif, f_seal),
     }
-    if k == Kind::Start { start_bar::paint(dc); }
     winrust_common::dwrite::finish_text_frame();
     SelectObject(dc, of);
 }
@@ -261,12 +294,17 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
 }
 
 unsafe fn track(dc: HDC, rc: RECT, frac: f32) {
-    let (g, m, th) = (crate::slider::track_draw(slider_span(rc), frac), (rc.top + rc.bottom) / 2, sc(3));
-    fill(dc, RECT { left: g.left, top: m - th, right: g.right, bottom: m + th }, mix(card(), pal().text, 0.12), 2 * th);
-    fill(dc, RECT { left: g.left, top: m - th, right: g.thumb_x.max(g.left + 2 * th), bottom: m + th }, pal().accent, 2 * th);
-    let kr = sc(10);
-    fill(dc, RECT { left: g.thumb_x - kr - 1, top: m - kr, right: g.thumb_x + kr + 1, bottom: m + kr + sc(2) }, mix(card(), 0, 0.22), 2 * kr + 2);
-    fill(dc, RECT { left: g.thumb_x - kr, top: m - kr, right: g.thumb_x + kr, bottom: m + kr }, if style().light() { rgb(255, 255, 255) } else { mix(pal().text, card(), 0.04) }, 2 * kr);
+    let gt = glass_tokens();
+    let (g, m, th) = (crate::slider::track_draw(slider_span(rc), frac), (rc.top + rc.bottom) / 2, sc(3).max(2));
+    let rail_col = if gt.dark { mix(gt.card_bg, gt.rail, 0.72) } else { mix(gt.card_bg, gt.rail, 0.90) };
+    fill(dc, RECT { left: g.left, top: m - th, right: g.right, bottom: m + th }, rail_col, 2 * th);
+    fill(dc, RECT { left: g.left, top: m - th, right: g.thumb_x.max(g.left + 2 * th), bottom: m + th }, gt.accent, 2 * th);
+    let kr = sc(8);
+    let knob_rc = RECT { left: g.thumb_x - kr, top: m - kr, right: g.thumb_x + kr, bottom: m + kr };
+    draw_soft_shadow(dc, knob_rc, 2 * kr, gt.dark, false);
+    // Clean V2 thumb: accent core with crisp on_accent ring
+    fill(dc, knob_rc, gt.on_accent, 2 * kr);
+    fill(dc, inset(knob_rc, sc(2).max(2)), gt.accent, (2 * kr - sc(4)).max(2));
 }
 
 #[test]

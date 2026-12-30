@@ -70,8 +70,8 @@ pub(crate) fn win10_side(slot: i32, nav_px: Option<i32>, scale: f32, hover: f32,
 }
 
 /// Use the same scaled size on each bar without changing hit targets.
-pub(crate) fn navigation_px(r: RECT) -> Option<i32> {
-    app_icon::navigation_px(opt(Opt::NavigationIconPx), display_scale(), (r.right - r.left).min(r.bottom - r.top))
+pub(crate) fn navigation_px(_r: RECT) -> Option<i32> {
+    None
 }
 
 pub(crate) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {

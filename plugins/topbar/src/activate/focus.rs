@@ -43,10 +43,7 @@ pub(super) fn choose_toggle(last: Option<LastToggle>, window: usize, active_now:
 pub(crate) unsafe fn toggle_window(w: HWND, fg: HWND, active_now: bool) {
     let iconic_now = IsIconic(w) != 0;
     let now = GetMessageTime() as u32;
-    let action = match choose_toggle(LAST_TOGGLE.take(), w as usize, active_now, iconic_now, fg as usize, now) {
-        ToggleAction::Minimize if here::away(w) => ToggleAction::Restore, // it comes to this bar's monitor first
-        a => a,
-    };
+    let action = choose_toggle(LAST_TOGGLE.take(), w as usize, active_now, iconic_now, fg as usize, now);
     LAST_TOGGLE.set(Some(LastToggle { window: w as usize, action, prev_fg: fg as usize, at: now }));
     match action {
         ToggleAction::Minimize => {
@@ -60,14 +57,9 @@ pub(crate) unsafe fn toggle_window(w: HWND, fg: HWND, active_now: bool) {
             };
             minimize(target);
         }
-        ToggleAction::Restore => here::bring_here(w),
+        ToggleAction::Restore => bring(w),
     }
 }
-
-/// A switch that has something to do first: its number, for `is_newest` when it is ready.
-pub(super) fn new_switch() -> u64 { SWITCH_GEN.fetch_add(1, Relaxed) + 1 }
-
-pub(super) fn is_newest(epoch: u64) -> bool { SWITCH_GEN.load(Relaxed) == epoch }
 
 pub(crate) fn clear_toggle() { LAST_TOGGLE.take(); }
 
@@ -129,10 +121,6 @@ pub(super) fn take_maximized(w: HWND) -> bool {
     let Some(i) = v.iter().position(|&x| x == w as usize) else { return false };
     v.swap_remove(i);
     true
-}
-
-pub(crate) unsafe fn restore_card(w: HWND) {
-    ShowWindowAsync(w, if take_maximized(w) { SW_SHOWMAXIMIZED } else { SW_RESTORE });
 }
 
 unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
@@ -197,23 +185,6 @@ unsafe fn nudge_repaint(w: HWND) {
     InvalidateRect(w, std::ptr::null(), 0);
 }
 
-/// Restores and raises every window in a snap group together, bringing `focus` (if live) to the front last.
-pub(crate) unsafe fn bring_group(members: &[HWND], focus: Option<HWND>) {
-    let live: Vec<HWND> = members.iter().copied().filter(|&w| IsWindow(w) != 0).collect();
-    if live.is_empty() {
-        return;
-    }
-    let last = focus.filter(|w| live.contains(w)).or_else(|| live.last().copied());
-    for &w in &live {
-        if Some(w) != last {
-            bring(w);
-        }
-    }
-    if let Some(w) = last {
-        bring(w);
-    }
-}
-
 /// Most recently active window in `wins`, using a Z-order snapshot with normal windows tiered before topmost overlays.
 pub(super) unsafe fn last_active_in(wins: &[HWND], fg: Option<HWND>) -> Option<HWND> {
     let mut v: Vec<HWND> = Vec::new();
@@ -223,7 +194,10 @@ pub(super) unsafe fn last_active_in(wins: &[HWND], fg: Option<HWND>) -> Option<H
         .filter(|w| wins.contains(w))
         .map(|w| (w, GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0))
         .collect();
-    alt_order::switcher_order(&with_topmost, fg).into_iter().next()
+    if let Some(f) = fg && with_topmost.iter().any(|&(w, _)| w == f) {
+        return Some(f);
+    }
+    with_topmost.iter().find(|&&(_, top)| !top).or_else(|| with_topmost.first()).map(|&(w, _)| w)
 }
 
 /// Handles left-click on a grouped taskbar button when `Opt::GroupClick` is enabled.
@@ -242,12 +216,12 @@ pub(crate) unsafe fn click_group(wins: &[HWND]) -> bool {
     ordered.sort_unstable_by_key(|&w| w as usize);
     match grouping::group_click_action(mode, &ordered, active_fg, last) {
         None => false,
-        Some(grouping::GroupClickAction::Minimize(w)) if !here::away(w) => {
+        Some(grouping::GroupClickAction::Minimize(w)) => {
             minimize(w);
             true
         }
-        Some(grouping::GroupClickAction::Minimize(w) | grouping::GroupClickAction::Focus(w)) => {
-            here::bring_here(w);
+        Some(grouping::GroupClickAction::Focus(w)) => {
+            bring(w);
             true
         }
     }

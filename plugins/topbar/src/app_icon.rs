@@ -34,6 +34,7 @@ pub fn logical(bar_size: u8, icons_pct: u8, setting: u32) -> i32 {
 
 /// The fixed taskbar button size includes Start, shortcuts and power. Keep a logical pixel
 /// free on either side when the bar compresses its buttons.
+#[cfg(test)]
 pub fn navigation_px(setting: u32, scale: f32, slot: i32) -> Option<i32> {
     if !APP_ICON_SIZES.contains(&setting) { return None; }
     let margin = (scale as i32).max(1);

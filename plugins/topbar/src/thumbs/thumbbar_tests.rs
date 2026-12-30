@@ -3,7 +3,7 @@
 use super::*;
 use super::super::{CARD_H, CARD_W, MEDIA_H, preview_area_with, tb_hit, tb_rects};
 use super::super::preview_draw::draw_dimmed_icon;
-use super::super::preview_state::{PreviewCard, strip_flags};
+use super::super::preview_state::strip_flags;
 use windows::core::Interface;
 
 fn marshaled_full(buttons: &[(u32, u32, u32, u32, &str, u32)]) -> Vec<u8> {
@@ -435,14 +435,11 @@ fn button_strip_sits_in_the_strip_area_below_the_preview() {
 }
 
 #[test]
-fn a_card_with_buttons_gets_the_bottom_strip_and_a_group_never_does() {
-    let cards = vec![
-        PreviewCard::Window(1usize as HWND),
-        PreviewCard::Group { members: Vec::new(), work: RECT::default(), focus: null_mut() },
-    ];
+fn a_card_with_buttons_gets_the_bottom_strip() {
+    let wins = [1usize as HWND, 2usize as HWND];
     let icon = unsafe { owned_argb(0xFF00_88FF) };
     let tb = vec![vec![TbButton { id: 1, icon, flags: 0 }], vec![]];
-    assert_eq!(strip_flags(&cards, &tb), vec![true, false]);
+    assert_eq!(strip_flags(&wins, &tb), vec![true, false]);
     let plain = vec![vec![], vec![]];
-    assert_eq!(strip_flags(&cards, &plain), vec![false, false]);
+    assert_eq!(strip_flags(&wins, &plain), vec![false, false]);
 }

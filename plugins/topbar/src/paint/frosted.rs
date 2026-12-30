@@ -14,12 +14,25 @@ pub(super) fn glow_row(y: i32, ramp: i32, lit: u32, bg: u32, flat: bool) -> u32 
 /// Paints the general bar background over `cr`; `flat` leaves out the glow, the hairline and the light catch.
 pub(super) unsafe fn frosted_layer(dc: HDC, cr: RECT, flat: bool) {
     let h = cr.bottom;
-    let lit = mix(pal().bg, pal().text, 0.045);
+    let preset = winrust_common::style::active_preset();
+    let (top_col, bot_col, rim_col) = match preset {
+        Some(pr) if !pr.dark => (
+            mix(pr.paper, pr.top, 0.34),
+            mix(pr.paper, pr.bottom, 0.24),
+            mix(pr.paper, pr.rail, 0.68),
+        ),
+        Some(pr) => (
+            mix(pr.top, pr.paper, 0.42),
+            mix(pr.bottom, pr.paper, 0.60),
+            mix(pr.top, pr.ink, 0.12),
+        ),
+        None => (mix(pal().bg, pal().text, 0.045), pal().bg, pal().line),
+    };
     if vert() {
-        fill(dc, cr, pal().bg, 0);
+        fill(dc, cr, bot_col, 0);
     } else {
         for y in 0..h {
-            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, glow_row(y, sc(18), lit, pal().bg, flat), 0);
+            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, glow_row(y, h.max(sc(18)), top_col, bot_col, flat), 0);
         }
     }
     if flat {
@@ -28,14 +41,15 @@ pub(super) unsafe fn frosted_layer(dc: HDC, cr: RECT, flat: bool) {
     if vert() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
-        fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, pal().line, 0);
+        fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, rim_col, 0);
     }
     let edge = if at_top() { h - 1 } else { 0 }; // the hairline faces the windows
     if !vert() {
-        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, rim_col, 0);
     }
     if !at_top() && !vert() {
-        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(pal().bg, pal().text, 0.08), 0);
+        let catch = if style().light() { mix(top_col, rgb(255, 255, 255), 0.78) } else { mix(top_col, pal().text, 0.14) };
+        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, catch, 0);
     }
 }
 

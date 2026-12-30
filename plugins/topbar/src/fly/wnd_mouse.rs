@@ -23,9 +23,6 @@ unsafe fn power_menu_at(hw: HWND, mut at: POINT, open: impl FnOnce(i32)) {
 pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind, x: i32, y: i32) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
-            if start_bar::drag(hw, y) {
-                return 0;
-            }
             handle_group_rename_move(hw, wp, x);
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
@@ -69,9 +66,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 let o = act_at(k, x, y).map(|a| a.1);
                 let old = OVER.replace(o);
                 if old != o {
-                    if o == Some(Act::StartScroll) {
-                        start_bar::entered(hw);
-                    }
                     hover_changed(hw, k, old, o);
                 }
             }
@@ -81,12 +75,19 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         }
         WM_LBUTTONDOWN => {
             let hit = act_at(k, x, y);
-            if k == Kind::Start { cancel_start_press(); }
-            if k == Kind::Cal && !matches!(hit, Some((_, Act::TodoInput))) {
-                cal_todo_input::set_focused(false);
+            if k == Kind::Start {
+                if GetActiveWindow() == hw && GetFocus().is_null() {
+                    SetFocus(hw);
+                }
+                if !matches!(hit, Some((_, Act::TodoInput))) {
+                    cal_todo_input::set_focused(false);
+                }
+                if !matches!(hit, Some((_, Act::StartNoteInput))) {
+                    start_bento::set_note_focused(false);
+                }
             }
-            if k == Kind::Start && start_letters_active() && !matches!(hit, Some((_, Act::JumpLetter(_)))) {
-                close_start_letters(); // a click beside the letter grid closes it
+            if k == Kind::Cal && !matches!(hit, Some((_, Act::CdInput))) {
+                cal_cd_input::set_focused(false);
             }
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
@@ -95,49 +96,25 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 if let Act::Tile(i) = a {
                     TILE_GRAB.set(Some((i, (x, y), (x, y))));
                     SetCapture(hw);
-                } else if a == Act::StartScroll {
-                    start_bar::press(hw, y);
-                } else if let Act::App(_) = a {
-                    if begin_start_press(a, false) { SetCapture(hw); }
                 } else if let Act::PinItem(idx) = a {
-                    if !begin_start_press(a, false) { return 0; }
                     PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
                 } else if let Act::PinGroupMember(member) = a {
                     commit_group_rename(hw);
-                    if !begin_start_press(a, false) { return 0; }
                     if let Some(og) = OPEN_PIN_GROUP.get() {
                         PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Member { group: og.idx, member }, down: (x, y), cur: (x, y), active: false, dirty: false }));
                     }
                 } else {
                     run_act(a, rc, x);
                 }
-            } else if k == Kind::Start && GetActiveWindow() == hw && GetFocus().is_null() {
-                // Search is painted by Start itself. No edit control takes focus when the user clicks the field.
-                SetFocus(hw);
             }
             if FLY.get().is_some() {
                 if k == Kind::Cal && refresh_calendar() { hover_calendar(hw); }
                 InvalidateRect(hw, null(), 0);
             }
         }
-        WM_RBUTTONDOWN if k == Kind::Start => {
-            cancel_start_press();
-            if let Some((_, a @ (Act::App(_) | Act::PinItem(_) | Act::PinGroupMember(_)))) = act_at(k, x, y) {
-                begin_start_press(a, true);
-            }
-        }
         WM_RBUTTONUP => {
             let hit = act_at(k, x, y);
-            if k == Kind::Start {
-                let action = hit.map(|(_, a)| a);
-                let valid = finish_start_press(action, true);
-                if !valid && matches!(action, Some(Act::App(_) | Act::PinItem(_) | Act::PinGroupMember(_))) {
-                    InvalidateRect(hw, null(), 0);
-                    return 0;
-                }
-            }
             match (k, hit) {
-                (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
                     let path = lock_pins().items.get(idx).and_then(|it| match it {
                         crate::start_pins::StartItem::App(p) => Some(p.clone()),
@@ -174,7 +151,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     open_ctx(i, x, y);
                 }
-                (Kind::Start, _) if start_letters_active() => { close_start_letters(); }
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
@@ -188,21 +164,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
         }
         WM_LBUTTONUP => {
-            if start_bar::release(hw) {
-                return 0;
-            }
             end_group_rename_drag();
             if let Some(d) = PIN_DRAG.take() {
-                if d.active || finish_start_press(act_at(k, x, y).map(|(_, a)| a), false) {
-                    finish_pin_drag(hw, d, x, y);
-                } else {
-                    InvalidateRect(hw, null(), 0);
-                }
-            } else if k == Kind::Start {
-                let hit = act_at(k, x, y);
-                let valid = finish_start_press(hit.map(|(_, a)| a), false);
-                if GetCapture() == hw { ReleaseCapture(); }
-                if valid && let Some((rc, a @ Act::App(_))) = hit { run_act(a, rc, x); }
+                finish_pin_drag(hw, d, x, y);
             }
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();
@@ -241,9 +205,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             let delta = (wp >> 16) as i16;
             if k == Kind::Cal {
                 if !cal_wheel::month_wheel(hw, POINT { x, y }, wp) { wheel_notes(hw, POINT { x, y }, delta); }
-            } else if k == Kind::Volume {
-                let steps = crate::bar_input::wheel_notches(i32::MIN, wp);
-                if steps != 0 { add_volume(2 * steps); InvalidateRect(hw, null(), 0); repaint_bar(); }
             } else if k == Kind::Start {
                 wheel_start(hw, delta);
             }
@@ -263,16 +224,6 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     if changed { InvalidateRect(hw, null(), 0); }
                     return 0;
                 }
-            } else if start_letters_active() {
-                return 0;
-            } else if let Some(dy) = winrust_common::touch::vertical_pan_logical(hw, lp, crate::sc(96).max(96) as u32) {
-                if dy != 0 {
-                    let max_y = max_scroll_y(start_layout(size(Kind::Start).0).content_h);
-                    SCROLL_Y.set(SCROLL_Y.get().saturating_add(dy).clamp(0, max_y));
-                    clear_tile_glide();
-                    InvalidateRect(hw, null(), 0);
-                }
-                return 0;
             }
             return DefWindowProcW(hw, msg, wp, lp);
         }

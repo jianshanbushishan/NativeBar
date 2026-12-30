@@ -107,7 +107,7 @@ pub(crate) unsafe fn handle_volume_read(hwnd: HWND) {
         return;
     }
     repaint_if_changed(hwnd, false);
-    if matches!(fly::open_kind(), Some(fly::Kind::Volume | fly::Kind::Quick)) {
+    if matches!(fly::open_kind(), Some(fly::Kind::Quick)) {
         fly::invalidate();
     }
     if popups::tip_is_osd() {

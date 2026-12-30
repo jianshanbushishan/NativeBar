@@ -16,7 +16,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     let alpha = bar_alpha();
     let per_pixel = alpha < 255;
-    let dib = per_pixel || crate::dim::enabled();
+    let dib = per_pixel;
     let ((dc, bits), reused) = FRAMES.with_borrow_mut(|frames| {
         let slot = frames.entry(hwnd).or_insert_with(|| Cell::new(FrameBuf::EMPTY));
         let previous = slot.get().bitmap();
@@ -47,11 +47,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 
     winrust_common::dwrite::finish_text_frame();
     let presented = if per_pixel {
-        let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd));
+        let result = present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel);
         BG_SNAP.set(bg);
         result
     } else {
-        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd))
+        present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel)
     };
     paint::apps_damage::finish(hwnd, presented);
     SelectObject(dc, of);
@@ -108,25 +108,19 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         SelectObject(dc, f_small);
         text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
-
-    if side.widgets_w > 0 {
-        crate::widgets::paint(dc, side.widgets_x(cr.right), top, bot);
-    }
 }
 
 
 pub(crate) unsafe fn background(dc: HDC, cr: RECT) {
     let p = pal();
     fill(dc, cr, p.bg, 0);
-    if crate::opt(crate::Opt::FlatBar) == 0 {
-        let line = match current_edge() {
-            workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
-            workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
-            workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
-            workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
-        };
-        fill(dc, line, p.line, 0);
-    }
+    let line = match current_edge() {
+        workarea::Edge::Top => RECT { left: 0, top: cr.bottom - 1, right: cr.right, bottom: cr.bottom },
+        workarea::Edge::Bottom => RECT { left: 0, top: 0, right: cr.right, bottom: 1 },
+        workarea::Edge::Left => RECT { left: cr.right - 1, top: 0, right: cr.right, bottom: cr.bottom },
+        workarea::Edge::Right => RECT { left: 0, top: 0, right: 1, bottom: cr.bottom },
+    };
+    fill(dc, line, p.line, 0);
 }
 
 pub(crate) unsafe fn button(dc: HDC, i: usize, b: &Btn, r: RECT, labeled: bool, hot: i32) {

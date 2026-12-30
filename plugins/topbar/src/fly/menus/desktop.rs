@@ -1,6 +1,6 @@
 //! Match Explorer's desktop menu without changing the style of other flyouts.
-use super::*;
-use winrust_common::{barmenu::Item, style::{ALL, OwnStyle, PALS, Pal}};
+use super::{BarMenuItem, *};
+use winrust_common::style::{ALL, OwnStyle, PALS, Pal};
 
 thread_local! { pub(super) static LOOK: Cell<Option<Look>> = const { Cell::new(None) }; }
 
@@ -8,32 +8,29 @@ thread_local! { pub(super) static LOOK: Cell<Option<Look>> = const { Cell::new(N
 pub(in crate::fly) struct Look {
     style: Style,
     colors: Pal,
-    glyphs: [&'static str; crate::barmenu::CATALOG.len() + 1],
+    glyphs: [&'static str; BarMenuItem::ALL.len()],
 }
 
 pub(in crate::fly) fn current(k: Kind) -> Option<Look> {
     if k == Kind::Menu { LOOK.get() } else { None }
 }
 
-fn glyph(item: Option<Item>) -> &'static str {
-    use Item::*;
+fn glyph(item: BarMenuItem) -> &'static str {
+    use BarMenuItem::*;
     match item {
-        None => "\u{E7A7}",
-        Some(ShowDesktop) => "\u{E7F4}",
-        Some(TaskMgr) => "\u{E9D9}",
-        Some(Lock) => "\u{E72E}",
-        Some(BarSettings) => "\u{E91B}",
-        Some(QuickSettings) => "\u{E9E9}",
-        Some(WinSettings) => "\u{E713}",
-        Some(Personalization) => "\u{E771}",
-        Some(Hardware) => "\u{E88E}",
-        Some(Opacity) => "\u{E790}",
-        Some(CloseBar) => "\u{E711}",
+        ShowDesktop => "\u{E7F4}",
+        TaskMgr => "\u{E9D9}",
+        Lock => "\u{E72E}",
+        BarSettings => "\u{E91B}",
+        WinSettings => "\u{E713}",
+        Personalization => "\u{E771}",
+        Hardware => "\u{E88E}",
+        CloseBar => "\u{E711}",
     }
 }
 
 impl Look {
-    pub(super) fn load(ids: &[Option<Item>]) -> Self {
+    pub(super) fn load(ids: &[BarMenuItem]) -> Self {
         let file = crate::appdata_file(r"WinRust\folder-style.txt");
         // An elevated bar reads this user preference only as a short style name.
         use std::io::Read;
@@ -52,7 +49,7 @@ impl Look {
                 (selected, PALS[i])
             }
         };
-        let mut glyphs = [""; crate::barmenu::CATALOG.len() + 1];
+        let mut glyphs = [""; BarMenuItem::ALL.len()];
         for (slot, id) in glyphs.iter_mut().zip(ids) { *slot = glyph(*id); }
         Self { style, colors, glyphs }
     }
@@ -107,9 +104,9 @@ impl Look {
 
 #[test]
 fn desktop_look_is_scoped_to_the_bar_menu() {
-    let ids = [None, Some(Item::WinSettings), Some(Item::TaskMgr)];
+    let ids = [BarMenuItem::WinSettings, BarMenuItem::TaskMgr];
     let look = Look::load(&ids);
-    assert_eq!(&look.glyphs[..3], &ids.map(glyph));
+    assert_eq!(&look.glyphs[..2], &ids.map(glyph));
     LOOK.set(Some(look));
     assert!(current(Kind::Menu).is_some());
     assert!(current(Kind::Start).is_none());

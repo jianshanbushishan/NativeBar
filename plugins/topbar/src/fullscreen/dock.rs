@@ -112,7 +112,6 @@ pub(crate) unsafe fn toggle_bar_reveal(hwnd: HWND) {
     }
     fs_update(hwnd);
     if show {
-        dim::wake(hwnd);
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if BAR_P.get() > 0.0 { SWP_SHOWWINDOW } else { 0 };
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         second::raise();
@@ -144,7 +143,7 @@ fn a_pointer_rounded_to_the_far_edge_is_still_on_the_screen() {
 
 /// How long auto-hide leaves a bar on screen once nothing keeps it there, ms (#321).
 pub(crate) fn hide_delay() -> u64 {
-    match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }
+    2000
 }
 
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
@@ -168,9 +167,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
         i18n::style::AutoHide::Off => dock_covered(),
     };
     // out of a full-screen app's way at once; auto-hide waits for the pointer and popups to be gone
-    // (1 ms is the settings' "immediately": 0 still means unset, the 2 s default; see edge_watch)
-    let imm = opt(Opt::HideDelay) == 1;
-    let delay = if imm { 1 } else { hide_delay() };
+    let delay = hide_delay();
     let watch = should_watch_edge(fs, hides);
     if watch && !EDGE.get().0 {
         EDGE_MS.set(EDGE_NEAR_MS);

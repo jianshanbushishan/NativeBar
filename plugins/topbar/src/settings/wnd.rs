@@ -1,5 +1,5 @@
 //! WinRust Studio Win32 window host, double-buffered Direct2D painting, inline hotkey capture,
-//! and spring timer gating (0 idle wakeups). Action dispatch lives in `actions.rs`.
+//! 3-slider live opacity dragging, and spring timer gating (0 idle wakeups).
 
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -42,7 +42,6 @@ pub(crate) fn can_reclaim() -> bool {
 pub(crate) unsafe fn invalidate() {
     let (h, scale) = STUDIO.with_borrow(|s| (s.hwnd, s.dpi_scale));
     if h.is_null() || IsWindow(h) == 0 { return; }
-    preferences::invalidate();
     let model = view::StudioViewModel::capture(scale);
     let locked = bar_settings_locked();
     STUDIO.with_borrow_mut(|s| {
@@ -73,9 +72,8 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let existing = STUDIO.with_borrow(|s| s.hwnd);
     if !existing.is_null() && IsWindow(existing) != 0 {
         STUDIO.with_borrow_mut(|s| {
-            let p = anchor.pillar_index().min(TAB_COUNT - 1);
-            s.active_pillar = p;
-            s.sub_tabs[p] = anchor.sub_tab_index();
+            s.active_pillar = anchor.pillar_index().min(TAB_COUNT - 1);
+            s.show_modified_only = false;
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.pending_scroll_anchor = (anchor != StudioAnchor::Overview).then_some(anchor);
             s.search_query.clear();
@@ -114,8 +112,8 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     }
     let dpi_scale = (dx.max(72) as f32 / 96.0).clamp(0.75, 4.0);
     let a = mi.rcWork;
-    let ww = ((960.0 * dpi_scale).round() as i32).min(a.right - a.left);
-    let wh = ((720.0 * dpi_scale).round() as i32).min(a.bottom - a.top);
+    let ww = ((780.0 * dpi_scale).round() as i32).min(a.right - a.left);
+    let wh = ((520.0 * dpi_scale).round() as i32).min(a.bottom - a.top);
 
     let h = CreateWindowExW(
         0,
@@ -138,9 +136,6 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     let model = view::StudioViewModel::capture(dpi_scale);
     STUDIO.with_borrow_mut(|s| {
         let p = anchor.pillar_index().min(TAB_COUNT - 1);
-        let mut sub_tabs = [0; TAB_COUNT];
-        sub_tabs[p] = anchor.sub_tab_index();
-        // Closing Studio during a UAC prompt must not launch a second change on reopen.
         let login_task = if s.login_task.busy() { std::mem::take(&mut s.login_task) } else { Default::default() };
         *s = StudioState {
             hwnd: h,
@@ -148,7 +143,6 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             pending_save: s.pending_save.take(),
             dpi_scale,
             active_pillar: p,
-            sub_tabs,
             anchor_highlight: (anchor != StudioAnchor::Overview).then_some(anchor),
             pending_scroll_anchor: (anchor != StudioAnchor::Overview).then_some(anchor),
             locked: bar_settings_locked(),
@@ -179,9 +173,9 @@ unsafe fn repaint(h: HWND) {
     let poll = STUDIO.with_borrow_mut(|s| {
         if s.hwnd != h { return false; }
         s.mark_dirty();
-        let safety = s.active_pillar == 8 && s.sub_tabs[8] == 1
+        let show_admin = s.active_pillar == 5 && s.expand_system
             && !s.show_modified_only && s.search_query.trim().is_empty();
-        if safety && !s.login_task.busy() { s.login_task.update(true); }
+        if show_admin && !s.login_task.busy() { s.login_task.update(true); }
         s.login_task.busy()
     });
     if poll { SetTimer(h, LOGIN_TASK_TIMER, 100, None); }
@@ -206,12 +200,27 @@ unsafe fn update_live(h: HWND) {
 }
 
 unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
-    let live = matches!(action, StudioAction::TogglePomodoro | StudioAction::ResetPomodoro);
     let watchdog = matches!(action, StudioAction::StartWatchdog);
     STUDIO.with(|studio| actions::dispatch_action(studio, h, id, action));
-    if live { update_live(h); }
-    // The watchdog creates its heartbeat after process startup.
     if watchdog { SetTimer(h, WATCHDOG_TIMER, 1000, None); }
+}
+
+fn slider_pct(id: u32, x: i32, track: RectI) -> u8 {
+    let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
+    if matches!(id, SLIDER_START | SLIDER_CAL) {
+        let min = crate::MIN_FLYOUT_OPACITY as f32;
+        (min + frac * (100.0 - min)).round() as u8
+    } else {
+        (frac * 100.0).round() as u8
+    }
+}
+
+unsafe fn preview_slider(id: u32, pct: u8) {
+    match id {
+        SLIDER_START => actions::preview_flyout_opacity(Opt::StartOpacity, pct),
+        SLIDER_CAL => actions::preview_flyout_opacity(Opt::CalOpacity, pct),
+        _ => actions::preview_opacity_pct(pct),
+    }
 }
 
 unsafe fn paint_studio(h: HWND) {
@@ -240,7 +249,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_TIMER if wp == save::TIMER => finish_save(h),
         WM_CLOSE if STUDIO.with_borrow_mut(save::defer_close) => return 0,
         WM_SETFOCUS => {
-            // Opening already captured the settings before the very first paint.
             if STUDIO.with_borrow(|s| s.frame.is_some()) { invalidate(); }
         }
         WM_TIMECHANGE => {
@@ -256,16 +264,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let mm = &mut *(lp as *mut MINMAXINFO);
             let s = STUDIO.with_borrow(|st| st.dpi_scale);
             mm.ptMinTrackSize = POINT {
-                x: (760.0 * s).round() as i32,
-                y: (520.0 * s).round() as i32,
+                x: (680.0 * s).round() as i32,
+                y: (460.0 * s).round() as i32,
             };
         }
         WM_DPICHANGED => {
             let dpi = (wp & 0xFFFF) as u32;
             let new_scale = if dpi > 0 { dpi } else { GetDpiForWindow(h) } as f32 / 96.0;
             let scale = new_scale.clamp(0.75, 4.0);
-            // A captured drag uses the old window's pixel coordinates. Finish
-            // it before relayout. WM_CAPTURECHANGED re-enters this procedure.
             let end_drag = STUDIO.with_borrow(|s| {
                 s.dpi_scale != scale && (s.dragging_scroll.is_some() || s.dragging_slider.is_some())
             });
@@ -300,7 +306,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 });
                 repaint(h);
             } else if wp == LOGIN_TASK_TIMER {
-                // No redraws while waiting for UAC. Stop polling as soon as the worker replies.
                 let busy = STUDIO.with_borrow_mut(|s| {
                     s.login_task.update(false);
                     s.login_task.busy()
@@ -321,19 +326,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             TrackMouseEvent(&mut te);
             let mut preview = None;
             let handled_drag = STUDIO.with_borrow_mut(|s| {
-                if let Some((_id, track)) = s.dragging_slider {
+                if let Some((id, track)) = s.dragging_slider {
                     if !s.locked && s.pending_save.is_none() {
-                        let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
-                        let pct = (frac * 100.0).round() as u8;
-                        if s.drag_opacity_pct != Some(pct) {
-                            s.drag_opacity_pct = Some(pct);
-                            preview = Some(pct);
+                        let pct = slider_pct(id, x, track);
+                        if s.drag_slider != Some((id, pct)) {
+                            s.drag_slider = Some((id, pct));
+                            preview = Some((id, pct));
                             return true;
                         }
                         return false;
                     }
                     s.dragging_slider = None;
-                    s.drag_opacity_pct = None;
+                    s.drag_slider = None;
                     return false;
                 }
                 if let Some((start_y, start_off)) = s.dragging_scroll {
@@ -344,8 +348,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
                 false
             });
-            // Changing layered window styles may dispatch synchronous messages.
-            if let Some(pct) = preview { actions::preview_opacity_pct(pct); }
+            if let Some((id, pct)) = preview { preview_slider(id, pct); }
             if handled_drag {
                 repaint(h);
                 return 0;
@@ -377,8 +380,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     let id = node.id;
                     if node.role == winrust_ui::UiRole::Slider && !s.locked && s.pending_save.is_none() {
                         let track = node.rect;
-                        let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
-                        return Press::Slider(id, track, (frac * 100.0).round() as u8);
+                        return Press::Slider(id, track, slider_pct(id, x, track));
                     }
                     s.pressed_id = Some(id);
                     if !matches!(id, 1 | 3206 | 4096) {
@@ -395,10 +397,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 Press::Slider(id, track, pct) => {
                     STUDIO.with_borrow_mut(|s| {
                         s.dragging_slider = Some((id, track));
-                        s.drag_opacity_pct = Some(pct);
+                        s.drag_slider = Some((id, pct));
                     });
                     SetCapture(h);
-                    actions::preview_opacity_pct(pct);
+                    preview_slider(id, pct);
                 }
                 Press::Scroll(sy, off) => {
                     STUDIO.with_borrow_mut(|s| s.dragging_scroll = Some((sy, off)));
@@ -415,16 +417,27 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             repaint(h);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            let commit_opacity = STUDIO.with_borrow_mut(|s| {
+            let commit_slider = STUDIO.with_borrow_mut(|s| {
                 s.pressed_id = None;
                 s.dragging_slider = None;
                 s.dragging_scroll = None;
-                s.drag_opacity_pct.take()
+                s.drag_slider.take()
             });
-            if let Some(pct) = commit_opacity {
-                STUDIO.with(|s| save::edit(s, actions::opacity_patch(pct)));
+            if let Some((id, pct)) = commit_slider {
+                let patch = match id {
+                    SLIDER_START => ConfigPatch::default().opt(Opt::StartOpacity, crate::encode_flyout_opacity(pct)),
+                    SLIDER_CAL => ConfigPatch::default().opt(Opt::CalOpacity, crate::encode_flyout_opacity(pct)),
+                    _ => actions::opacity_patch(pct),
+                };
+                STUDIO.with(|s| save::edit(s, patch));
                 STUDIO.with_borrow_mut(|s| {
-                    if s.pending_save.is_some() && let Some(model) = &mut s.model { model.opacity = pct; }
+                    if s.pending_save.is_some() && let Some(model) = &mut s.model {
+                        match id {
+                            SLIDER_START => model.start_opacity = pct,
+                            SLIDER_CAL => model.cal_opacity = pct,
+                            _ => model.opacity = pct,
+                        }
+                    }
                 });
             }
             if msg == WM_LBUTTONUP {
@@ -579,8 +592,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     ..StudioState::closed()
                 };
             });
-            // The frame and text layouts are gone. Let the existing bar tick
-            // reclaim their heap pages only after repeated opens have stopped.
             crate::residency::after_burst();
         }
         _ => return DefWindowProcW(h, msg, wp, lp),

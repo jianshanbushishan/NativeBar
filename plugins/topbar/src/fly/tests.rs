@@ -18,22 +18,6 @@ mod tile_glide_tests {
 #[cfg(test)]
 mod group_tests {
     #[test]
-    fn folders_keep_their_apps_until_opened() {
-        let p = |s: &str| format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\{s}");
-        assert_eq!(super::group_of(&p(r"Git\Git Bash.lnk")), Some("Git"));
-        assert_eq!(super::group_of(&p("Paint.lnk")), None);
-        let paths = ["group:Git".to_string(), p(r"Git\Git Bash.lnk"), p(r"Git\Git GUI.lnk"), p("Paint.lnk"), p(r"Solo\Solo.lnk")];
-        let keys: Vec<(Option<&str>, Option<&str>)> = paths.iter().map(|p| (super::group_of(p), p.strip_prefix(super::GROUP))).collect();
-        assert_eq!(super::grouped(&keys, vec![], ""), [0, 3, 4]); // a folder with one app has no row: the app is listed
-        assert_eq!(super::grouped(&keys, vec![], "Git"), [0, 1, 2, 3, 4]);
-        assert_eq!(super::grouped(&keys, vec![3], ""), [3, 0, 4]);
-        // an entry listed under another folder than its own (a Windows tool): it opens with that folder's row
-        let keys = [(None, Some("Windows Tools")), (Some("Windows Tools"), None), (Some("Windows Tools"), None), (None, None)];
-        assert_eq!(super::grouped(&keys, vec![], ""), [0, 3]);
-        assert_eq!(super::grouped(&keys, vec![], "Windows Tools"), [0, 1, 2, 3]);
-    }
-
-    #[test]
     fn the_list_leaves_out_what_windows_start_leaves_out() {
         use super::Shown::*;
         let w = r"c:\windows";
@@ -97,7 +81,7 @@ mod fly_tests {
         assert!(super::has_exe_suffix("tool.exe"));
     }
 
-    use super::{flip_layout, score, init, is_open, toggle, toggle_click, close_now, should_suppress_toggle_click, start_hwnd, proc, wnd, Kind, FLY, FH, DEACT, now_ms, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+    use super::{flip_layout, init, is_open, toggle, toggle_click, close_now, should_suppress_toggle_click, start_hwnd, proc, wnd, Kind, FLY, FH, DEACT, now_ms, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]
     fn outputs_mark_the_default_and_distinguish_identical_names() {
@@ -106,16 +90,6 @@ mod fly_tests {
         let devices: Vec<_> = devices.into_iter().enumerate().map(|(i, name)| Dev { name, id: i.to_string(), default: i == 2 }).collect();
         let items = super::output_items(&devices);
         assert_eq!(items.iter().map(|it| (it.label.as_str(), it.on)).collect::<Vec<_>>(), [("1. LG", false), ("USB", false), ("2. LG", true)]);
-    }
-
-    #[test]
-    fn start_keeps_its_rows_on_a_short_screen() {
-        use super::{rows_in, ROWS};
-        assert_eq!(rows_in(640, 128), ROWS); // the usual panel: ten rows under the store banner
-        assert_eq!(rows_in(640, 66), ROWS, "no banner: still ten, the panel keeps its size");
-        assert_eq!(rows_in(480, 128), 6); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
-        assert_eq!(rows_in(128 + 112 + 3 * 40, 128), 3);
-        assert_eq!(rows_in(100, 128), 0, "nonsense in, nothing out");
     }
 
     /// A window's row in an app's menu has a × of its own, inside the row and on top of it; other rows have none (#401).
@@ -203,21 +177,29 @@ mod fly_tests {
             assert!(!hwnd.is_null());
             FH.set(hwnd);
             reset_start_wheel();
+            let prev_pins = lock_pins().items.clone();
+            lock_pins().items = (0..12).map(|i| crate::start_pins::StartItem::App(format!(r"C:\App{i}.exe"))).collect();
+            PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+            start_bento::reset_on_open();
+
             FLY.set(Some(Kind::Quick));
-            SCROLL_Y.set(START_WHEEL_STEP_PX);
             ValidateRect(hwnd, null());
-            proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
-            assert_eq!(SCROLL_Y.get(), START_WHEEL_STEP_PX);
+            proc(hwnd, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0);
+            assert_eq!(start_bento::bento_compute().pin_page, 0);
             assert_eq!(GetUpdateRect(hwnd, null_mut(), 0), 0);
 
             FLY.set(Some(Kind::Start));
-            proc(hwnd, WM_MOUSEWHEEL, 10 << 16, 0);
-            assert_eq!(SCROLL_Y.get(), START_WHEEL_STEP_PX - 5);
+            proc(hwnd, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0);
+            assert_eq!(start_bento::bento_compute().pin_page, 1);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
             ValidateRect(hwnd, null());
-            proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
-            assert_eq!(SCROLL_Y.get(), 0);
+            proc(hwnd, WM_MOUSEWHEEL, (120i16 as u16 as usize) << 16, 0);
+            assert_eq!(start_bento::bento_compute().pin_page, 0);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
+
+            lock_pins().items = prev_pins;
+            PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+            start_bento::reset_on_open();
             reset_start_wheel();
             FH.set(null_mut());
             FLY.set(None);
@@ -416,17 +398,6 @@ mod fly_tests {
             proc(orphan, super::WM_LBUTTONDOWN, 0, 0);
             assert_eq!(IsWindow(orphan), 0, "orphaned visible flyout window must self-destruct on input");
         }
-    }
-
-    #[test]
-    fn ranking() {
-        assert_eq!(score("visual studio code", "vis"), Some(0));
-        assert_eq!(score("visual studio code", "cod"), Some(1));
-        assert_eq!(score("visual studio code", "vsc"), Some(2));
-        assert_eq!(score("calculator", "cul"), Some(3));
-        assert_eq!(score("calculator", "xyz"), None);
-        assert_eq!(score("calculator", ""), None);
-        assert_eq!(score("v", "v"), Some(0)); // one-letter initials do not count, the prefix does
     }
 }
 
@@ -627,7 +598,6 @@ mod flyout_pos_tests {
     fn flyouts_align_with_full_width_dock_and_fitted_bars() {
         // Full-width bar [0, 1920): keeps the 8 px margin from screen edges
         assert_eq!(flyout_x(Kind::Quick, 360, 1920, 0, 1920, false, 0, 8), 1552);
-        assert_eq!(flyout_x(Kind::Volume, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, true, 0, 8), 8);
@@ -636,7 +606,6 @@ mod flyout_pos_tests {
 
         // Floating Dock (60% width: [384, 1536))
         assert_eq!(flyout_x(Kind::Quick, 360, 1920, 384, 1152, false, 0, 8), 1176); // right edge = 1536
-        assert_eq!(flyout_x(Kind::Volume, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 384, 1152, true, 0, 8), 384); // left edge = 384
@@ -728,23 +697,6 @@ mod classic_flyout_tests {
 
     fn overlaps(a: RECT, b: RECT) -> bool {
         a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-    }
-
-    #[test]
-    fn volume_flyout_layout_and_hit_rects_exclude_quick_tiles() {
-        let (w, h) = size(Kind::Volume);
-        assert_eq!(w, 360);
-        assert!((100..=120).contains(&h));
-        let rs = rects(Kind::Volume);
-        assert_eq!(rs.len(), 3);
-        assert!(rs.iter().any(|(_, a)| *a == Act::Outputs));
-        assert!(rs.iter().any(|(_, a)| *a == Act::Mute));
-        assert!(rs.iter().any(|(_, a)| *a == Act::VolSlide));
-        assert!(rs.iter().all(|(_, a)| !matches!(a, Act::Tile(_) | Act::BrightSlide | Act::Media(_))));
-        let out = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
-        assert!(act_at(Kind::Volume, (out.left + out.right) / 2, (out.top + out.bottom) / 2).is_some_and(|(_, a)| a == Act::Outputs));
-        let mute = rs.iter().find(|(_, a)| *a == Act::Mute).unwrap().0;
-        assert!(act_at(Kind::Volume, (mute.left + mute.right) / 2, (mute.top + mute.bottom) / 2).is_some_and(|(_, a)| a == Act::Mute));
     }
 
     #[test]
@@ -907,12 +859,9 @@ mod classic_flyout_tests {
 
         for scale in SCALES {
             let _g = ScaleGuard::set(scale);
-            let (vw, vh) = draw::volume_size();
-            let vol_panel_rc = draw::volume_rects(vw, vh).into_iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
             let cases = [
                 (Kind::Quick, Act::VolSlide, quick_slider_rect(360, 200, Act::VolSlide), 0),
                 (Kind::Quick, Act::BrightSlide, quick_slider_rect(360, 156, Act::BrightSlide), 1),
-                (Kind::Volume, Act::VolSlide, vol_panel_rc, 0),
             ];
             for (k, act, rc, min_v) in cases {
                 for v in min_v..=100 {
@@ -931,9 +880,9 @@ mod classic_flyout_tests {
                 assert_eq!(slide_pick(act, 100, rc.right + 20, rc), (100, None));
             }
 
-            // Live hit-test dispatch via rects() / act_at() for both Quick Settings and the separate Volume flyout.
+            // Live hit-test dispatch via rects() / act_at() for Quick Settings sliders.
             let prev_bright = BRIGHT.replace(50);
-            for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0), (Kind::Volume, Act::VolSlide, 0)] {
+            for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0)] {
                 let rs = rects(k);
                 let rc = rs.iter().find(|(_, a)| *a == act).unwrap().0;
                 for &(other_rc, other_act) in &rs {

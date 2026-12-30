@@ -9,16 +9,16 @@ mod cal_keys;
 mod cal_wheel;
 mod calendar;
 mod cal_clock;
+mod cal_cd_input;
 mod cal_todo_input;
 mod tiles;
 pub(crate) mod menus; // the bar's right-click menu; its labels are shown in the settings' Bar menu page too
 mod admin;
 mod uninstall;
-pub(super) use admin::{Launcher, start_admin_key};
+pub(super) use admin::Launcher;
 pub(crate) use admin::diff_user_label;
 mod draw;
 mod hover;
-mod ime;
 mod reads;
 mod actions;
 mod actions_panel;
@@ -28,7 +28,7 @@ mod open; mod own_click;
 mod panel;
 mod panel_keys;
 mod pos;
-mod start_bar;
+mod start_bento;
 mod state;
 mod sync;
 mod wheel;
@@ -38,7 +38,6 @@ mod wnd_mouse;
 #[cfg(test)]
 mod tests;
 use actions::*;
-use actions::launch; // ours, not the bar's of the same name
 use actions_panel::launch_from_start;
 use hover::*;
 use layout::*;
@@ -51,9 +50,9 @@ use state::*;
 use sync::*;
 use wheel::*;
 use wnd::{proc, unfocused_unwatch, unfocused_watch};
-pub(crate) use wnd::{on_external_foreground, open_window};
+pub(crate) use wnd::on_external_foreground;
 pub use panel::{close, close_now, init, preview_start, toggle, toggle_click};
-pub(crate) use panel::{preview_type, sweep_ghost};
+pub(crate) use panel::{refresh_open_opacity, sweep_ghost};
 pub(crate) use pos::{move_menu, move_to_bar};
 pub use state::{MItem, sleep_now};
 pub(crate) use state::active_hwnd;
@@ -68,7 +67,6 @@ use calendar::*;
 use cal_clock::*;
 use tiles::*;
 pub(crate) use menus::*;
-use menus::app_menu; // ours, not the bar's of the same name
 use draw::paint; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -79,7 +77,6 @@ use std::sync::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Quick,
-    Volume,
     Wifi,
     Bt,
     Cal,
@@ -121,9 +118,11 @@ enum Act {
     NoteCollapse,
     NoteDnd,
     TodoScope,
+    TodoAddToggle,
     TodoInput,
     TodoDraftRem,
     TodoAdd,
+    TodoRow(u64),
     TodoToggle(u64),
     TodoRemind(u64),
     TodoLinkPomo(u64),
@@ -134,11 +133,26 @@ enum Act {
     PomoToggle,
     PomoReset,
     PomoMode(u8),
-    App(usize), // index into the filtered list
-    StartLetter(usize), // fixed first-letter navigation rail of the grouped All list
-    StartScroll, // the strip of Start’s scrollbar
-    LetterHeader(usize), // clickable Start All-apps letter header: opens the letter-jump grid
-    JumpLetter(usize), // enabled cell in the Start letter-jump grid
+    CdToggleAdd,
+    CdInput,
+    CdDateStep(i16),
+    CdAdd,
+    CdDelete(u64),
+    StartPinPage(i8), // -1 prev, +1 next
+    StartPinDot(usize),
+    StartWeatherCity,
+    StartPoemNext,
+    StartPoemCopy,
+    StartPoemNote,
+    StartNoteInput,
+    StartNoteCopy,
+    StartThemeToggle, // opens/closes the 12-theme swatch popover in Start footer
+    StartThemePick(usize),
+    StartThemeBackdrop,
+    StartThemePopover, // absorbs clicks inside the 12-theme popover without dismissing
+    StartLightDark,
+    StartOpenSettings,
+    StartPinGroupClose,
     PinItem(usize), // top-level Pinned Start App or Pinned Group index
     PinGroupBackdrop, // dimmed area behind an open Pinned Group card
     PinGroupCard, // empty area inside an open Pinned Group card
@@ -148,7 +162,6 @@ enum Act {
     PowerGo(u8), // the question that follows a power button: yes
     PowerNo,     // ...and no
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
-    Keyboard,   // the on-screen keyboard button in the Start search field
 }
 struct Net {
     ssid: String, // the label shown: unique per SSID, see ssid_label
@@ -185,18 +198,10 @@ const RADIOS_CHANGED: u32 = WM_APP + 4;
 const BT_CHANGED: u32 = WM_APP + 5;
 static BT_NOTE: Mutex<Option<String>> = Mutex::new(None);
 static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
-#[cfg(test)]
-const ROWS: usize = 10;
 const ICON_TIMER: usize = 7; // icons that finished loading are shown together, not with a repaint each
 const RECLAIM_TIMER: usize = 8; // reclaims focus from stock Start when it briefly steals activation
 const WM_APP_APPS: u32 = WM_APP + 21;
-/// Start's height below its app list: the gap and the power buttons.
-const START_FOOT: i32 = 112;
-const GRID_COLS: usize = 6;
 const GRID_H: i32 = 82;
-
-const GROUP: &str = "group:";
-static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 
 const EN_CHARS: [char; 33] = [
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '`',
@@ -230,7 +235,9 @@ pub(crate) fn open_kind() -> Option<Kind> {
 }
 
 pub fn has_text_input() -> bool {
-    matches!(FLY.get(), Some(Kind::Start)) || FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some())
+    (FLY.get() == Some(Kind::Start) && (cal_todo_input::focused() || start_bento::note_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
+        || (FLY.get() == Some(Kind::Cal) && cal_cd_input::focused())
+        || (FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some()))
 }
 
 pub fn any_open() -> bool { FLY.get().is_some() }
@@ -249,34 +256,34 @@ pub(super) unsafe fn invalidate() {
     if !h.is_null() { InvalidateRect(h, null(), 0); }
 }
 
+fn start_language_changed() -> bool {
+    thread_local! { static LAST_LANG: Cell<Option<winrust_common::Lang>> = const { Cell::new(None) }; }
+    let language = lang!();
+    LAST_LANG.with(|slot| slot.replace(Some(language)).is_some_and(|old| old != language))
+}
+
 /// Direct edits and missed broadcasts share the bar's existing tick.
 pub(crate) unsafe fn poll_start_preferences() {
     if crate::start_prefs::poll_disk() | start_language_changed() {
         clear_tile_glide();
         OVER.set(None);
-        clamp_start_scroll(size(Kind::Start).0);
-        invalidate();
+        if is_open(Kind::Start) {
+            resize_state_panel(FH.get(), Kind::Start);
+            invalidate();
+        }
     }
 }
 
-/// Shared Start prefs changed: reload, clamp the open panel's scroll range, repaint in place.
+/// Shared Start prefs changed: reload, resize if needed, repaint in place.
 pub(super) unsafe fn start_preferences_changed() {
     crate::start_prefs::reload();
-    if is_open(Kind::Start) { clear_tile_glide(); OVER.set(None); clamp_start_scroll(size(Kind::Start).0); invalidate(); }
-}
-
-pub(crate) fn clear_windows_recent() { start::clear_windows_recent(); }
-
-/// Keeps Start's selection and any open pin interaction in sync with the pinned-page setting.
-pub(crate) unsafe fn pinned_page_option_changed() {
-    if !is_open(Kind::Start) {
-        return;
+    start_bento::invalidate_cache();
+    if is_open(Kind::Start) {
+        clear_tile_glide();
+        OVER.set(None);
+        resize_state_panel(FH.get(), Kind::Start);
+        invalidate();
     }
-    close_start_letters();
-    close_pin_group(FH.get(), false);
-    cancel_pin_drag(true);
-    clamp_start_scroll(size(Kind::Start).0);
-    invalidate();
 }
 
 /// Short status line shown at the bottom of the open panel (Start: "Added to Start: ...").

@@ -8,6 +8,7 @@ pub(super) enum Mode {
 }
 
 impl Mode {
+    #[cfg(test)]
     pub(super) fn from_opt(value: u32) -> Self {
         match value {
             1 => Self::Blink,

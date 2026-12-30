@@ -1,19 +1,22 @@
-//! Studio Tab 8 — System & Safety (`sub 0`: Accessibility, Font & 15 Languages;
-//! `sub 1`: Crash recovery, logon task privileges and resets).
+//! Studio Tab 5 — Habits, Location, Language & System:
+//! - Card 1: Window grouping & mouse wheel/middle-click habits.
+//! - Card 2: Language (Chinese & English only), unified Location city picker (shared by AutoDark
+//!   Sunrise/Sunset & Start Menu Weather), font scale, and collapsible Advanced & Reset drawer.
 
 use super::*;
 use crate::startup::privilege;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use winrust_common::{
     Lang,
+    autodark::{self, ScheduleKind},
     ipc::StudioAnchor,
 };
 use winrust_ui::{
     TextAlign,
     layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
     widgets::{
-        ButtonKind, UiCtx, draw_button, draw_chip_button, draw_segmented_row, draw_switch_tile,
-        row_cells,
+        ButtonKind, UiCtx, draw_button, draw_chip_button, draw_expander_row, draw_segmented_row,
+        draw_switch_tile, row_cells,
     },
 };
 
@@ -24,7 +27,7 @@ pub(super) fn admin_label() -> &'static str {
 type TaskResult = Result<Option<bool>, String>;
 
 /// The installed logon task owns this setting. Keep its last confirmed value during UAC,
-/// independent of profile imports, resets, undo and the token of the running bar.
+/// independent of resets, undo and the token of the running bar.
 #[derive(Default)]
 pub(super) struct LoginTask {
     queried: bool,
@@ -40,7 +43,6 @@ impl LoginTask {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.error = None;
-        // A refused thread drops the sender and is handled just like a failed worker.
         crate::shared::spawn(move || { let _ = tx.send(work()); });
     }
 
@@ -76,58 +78,130 @@ impl LoginTask {
         } else if self.busy() || !self.queried {
             t!("Проверка задачи входа…", "Checking the logon task…", zh: "正在读取登录任务…", tw: "正在讀取登入工作…")
         } else if self.enabled.is_none() {
-            t!("Нужна установленная задача входа WinRust", "Requires an installed WinRust logon task", zh: "仅在已安装且可读取 WinRust 登录任务时可用", tw: "僅在已安裝且可讀取 WinRust 登入工作時可用")
+            t!("Нужна установленная задача входа WinRust", "Requires an installed WinRust logon task", zh: "仅在已安装 WinRust 登录任务时可用", tw: "僅在已安裝 WinRust 登入工作時可用")
         } else {
-            t!("Изменения вступят в силу при следующем входе", "Changes take effect at next sign-in", zh: "更改将在下次登录 Windows 时生效", tw: "變更將於下次登入 Windows 時生效", ja: "次回のサインイン時に反映されます")
+            t!("Вступит в силу при следующем входе", "Takes effect at next sign-in", zh: "下次登录 Windows 时生效", tw: "下次登入 Windows 時生效")
         }
     }
 }
 
 const ADMIN_SWITCH: u32 = 5181;
 
-pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol, sub: usize) {
-    if sub == 1 {
-        draw_safety(state, ctx, col);
-    } else {
-        draw_a11y(state, ctx, col);
-    }
+pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    draw_habits_card(state, ctx, col);
+    draw_system_card(state, ctx, col);
 }
 
-fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+fn draw_habits_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     let m = ctx.tok.metrics;
     let row_h = m.row_min_h;
-    let tile_h = m.px(44);
+    let tile_h = m.px(46);
+
+    let card = draw_card_block(
+        ctx,
+        col,
+        state.is_highlighted(StudioAnchor::Interaction),
+        ('\u{E765}', t!("Окна и мышь", "Window & Mouse Habits", zh: "窗口与鼠标习惯", tw: "視窗與滑鼠習慣"), None),
+        &[tile_h, row_h, row_h],
+        |ctx, inner| {
+            let cells = row_cells(inner.next(tile_h), 2, m.gap_row);
+            let nc = state.view().opt(Opt::NeverCombine) != 0;
+            let nc_t = state.switch_val(4000, nc);
+            state.bind(4000, StudioAction::ToggleOpt(Opt::NeverCombine));
+            draw_switch_tile(
+                ctx,
+                4000,
+                cells[0],
+                t!("Не группировать окна", "Never Combine", zh: "从不合并同应用窗口"),
+                "",
+                nc,
+                nc_t,
+                !state.locked,
+            );
+
+            let wh_b = state.view().opt(Opt::WheelBright) != 0;
+            let wb_t = state.switch_val(4040, wh_b);
+            state.bind(4040, StudioAction::ToggleOpt(Opt::WheelBright));
+            draw_switch_tile(
+                ctx,
+                4040,
+                cells[1],
+                t!("Колесо: яркость/звук", "Wheel Bright/Volume", zh: "滚轮调亮度 / 音量"),
+                t!("Слева ярк. · справа звук", "Left bright · right vol", zh: "左侧亮度 · 右侧音量"),
+                wh_b,
+                wb_t,
+                !state.locked,
+            );
+
+            let mid = state.view().opt(Opt::MidNew).min(2) as usize;
+            for i in 0..3u32 {
+                state.bind(4020 + i, StudioAction::SetOpt(Opt::MidNew, i));
+            }
+            draw_segmented_row(
+                ctx,
+                4020,
+                inner.next(row_h),
+                t!("Средний клик", "Middle Click App", zh: "鼠标中键点击应用"),
+                "",
+                &[t!("Закрыть", "Close", zh: "关闭窗口"), t!("Новое", "New", zh: "新开实例"), t!("Нет", "None", zh: "无动作")],
+                mid,
+            );
+
+            let gc = state.view().opt(Opt::GroupClick).min(2) as usize;
+            for i in 0..3u32 {
+                state.bind(4030 + i, StudioAction::SetOpt(Opt::GroupClick, i));
+            }
+            draw_segmented_row(
+                ctx,
+                4030,
+                inner.next(row_h),
+                t!("Клик по группе", "Click Window Group", zh: "点击多窗口分组"),
+                "",
+                &[t!("Превью", "Preview", zh: "弹出预览"), t!("Сверн.", "Min", zh: "最小化"), t!("Цикл", "Cycle", zh: "轮换聚焦")],
+                gc,
+            );
+        },
+    );
+    state.note_anchor(StudioAnchor::Interaction, card.top);
+}
+
+fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    let m = ctx.tok.metrics;
+    let row_h = m.row_min_h;
     let hc = ctx.tok.high_contrast;
     let rm = state.view().reduced_motion;
     let show_notice = hc || rm;
 
-    let fonts = [
-        ("", t!("По умолч.", "System", zh: "系统默认")),
-        ("Segoe UI Variable Text", "Variable"),
-        ("Microsoft YaHei UI", "YaHei"),
-        ("JetBrains Mono", "Mono"),
-    ];
-    let cur_font = state.view().font.as_str();
-    let f_idx = fonts.iter().position(|&(k, _)| k.eq_ignore_ascii_case(cur_font)).unwrap_or(0);
+    let city_count = crate::weather::CITIES.len();
+    let city_grid_h = grid_total_height(4, m.ctrl_h, m.px(6), city_count);
 
-    let langs = [
-        Lang::En, Lang::Ru, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko,
-        Lang::De, Lang::Fr, Lang::Es, Lang::Pt, Lang::Cs, Lang::Tr,
-        Lang::Uk, Lang::Ar, Lang::Pl,
-    ];
-    let lang_grid_h = grid_total_height(3, m.ctrl_h, m.px(6), langs.len());
+    let alive = state.view().live.alive;
+    let mem_mb = state.view().live.mem_mb;
+    let badge_txt = if alive {
+        if mem_mb > 0.1 {
+            tf!("Защита · {mem_mb:.1} MB", "Protected · {mem_mb:.1} MB", zh: "保护中 · {mem_mb:.1} MB")
+        } else {
+            t!("Защита активна", "Protected", zh: "保护运行中").to_string()
+        }
+    } else {
+        t!("Защита на паузе", "Paused", zh: "保护已暂停").to_string()
+    };
+    let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
 
     let mut heights = Vec::new();
     if show_notice {
-        heights.push(m.px(28));
+        heights.push(m.px(22));
     }
-    heights.extend([row_h, row_h, tile_h, lang_grid_h]);
+    heights.extend([row_h, m.px(20), city_grid_h, row_h, m.px(32)]);
+    if state.expand_system {
+        heights.extend([row_h, m.px(48), m.px(40), m.ctrl_h]);
+    }
 
-    draw_card_block(
+    let card = draw_card_block(
         ctx,
         col,
-        false,
-        ('\u{E776}', t!("Доступность и язык", "Accessibility & Language", zh: "无障碍与语言"), None),
+        state.is_highlighted(StudioAnchor::SystemSafety),
+        ('\u{E713}', t!("Язык, город и система", "Language, Location & System", zh: "语言、位置与系统", tw: "語言、位置與系統"), Some((badge_txt.as_str(), badge_col))),
         &heights,
         |ctx, inner| {
             if show_notice {
@@ -136,7 +210,60 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
                     (true, false) => t!("Включён режим высокого контраста", "High Contrast active", zh: "已启用高对比度外观"),
                     _ => t!("Включено уменьшение анимации", "Reduced Motion active", zh: "已减弱动态效果"),
                 };
-                ctx.cv.text(msg, inner.next(m.px(28)).inset(m.px(10), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
+                ctx.cv.text(msg, inner.next(m.px(22)).inset(m.px(8), 0), m.font_caption, 600, ctx.tok.ink_secondary, TextAlign::Left, false);
+            }
+
+            // Language: Chinese & English only
+            let lang_idx = usize::from(state.view().lang != Lang::Zh);
+            state.bind(5100, StudioAction::SetLang(Lang::Zh));
+            state.bind(5101, StudioAction::SetLang(Lang::En));
+            draw_segmented_row(
+                ctx,
+                5100,
+                inner.next(row_h),
+                t!("Язык интерфейса", "Language", zh: "显示语言"),
+                "",
+                &["简体中文", "English"],
+                lang_idx,
+            );
+
+            // Unified Location driving both AutoDark Sunrise/Sunset and Start Menu Weather
+            let cur_city = state.view().weather_city;
+            let sun_cfg = autodark::AutoDarkConfig {
+                schedule_kind: ScheduleKind::SunriseSunset,
+                sun_lat_x10: crate::weather::city_lat_x10(cur_city),
+                ..state.view().auto.clone()
+            };
+            let (rise, set) = sun_cfg.effective_bounds(state.view().live.day);
+            let loc_hdr = inner.next(m.px(20)).inset(m.px(6), 0);
+            let (loc_l, loc_r) = loc_hdr.split_right(m.px(164), m.px(8));
+            ctx.cv.text(
+                t!("Город (рассвет/закат и погода)", "Location (Sunrise/Sunset & Weather)", zh: "所在位置（日出日落与天气共用）"),
+                loc_l,
+                m.font_caption,
+                600,
+                ctx.tok.ink_secondary,
+                TextAlign::Left,
+                false,
+            );
+            let sun_txt = tf!(
+                "☀ {} · 🌙 {}",
+                "☀ {} · 🌙 {}",
+                zh: "日出 {} · 日落 {}",
+                autodark::format_hhmm(rise),
+                autodark::format_hhmm(set)
+            );
+            ctx.cv.text(&sun_txt, loc_r, m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Right, false);
+
+            let cg = inner.next(city_grid_h);
+            let ccells = grid_cells(cg, 4, m.ctrl_h, m.px(6), m.px(6), city_count);
+            for (idx, &cell) in ccells.iter().enumerate() {
+                let id = 5110 + idx as u32;
+                let active = cur_city == idx;
+                let name = crate::weather::city_short_label(idx);
+                let lbl = if active { format!("✓ {name}") } else { name.to_string() };
+                state.bind(id, StudioAction::SetLocation(idx));
+                draw_chip_button(ctx, id, cell, &lbl, active, !state.locked);
             }
 
             let pcts = [85u32, 100, 110, 125];
@@ -147,119 +274,73 @@ fn draw_a11y(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
             }
             draw_segmented_row(ctx, 5010, inner.next(row_h), t!("Масштаб текста", "Font Scale", zh: "界面字体缩放"), "", &["85%", "100%", "110%", "125%"], p_idx);
 
-            for (i, &(name, _)) in fonts.iter().enumerate() {
-                state.bind(5020 + i as u32, StudioAction::SetCustomFont(name.to_string()));
-            }
-            let f_refs: Vec<&str> = fonts.iter().map(|&(_, l)| l).collect();
-            draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体族"), "", &f_refs, f_idx);
-
-            let ic = state.view().opt(Opt::NoIconContrast) == 0;
-            let ic_t = state.switch_val(5000, ic);
-            state.bind(5000, StudioAction::ToggleOpt(Opt::NoIconContrast));
-            draw_switch_tile(ctx, 5000, inner.next(tile_h), t!("Коррекция контраста иконок", "Icon Contrast Boost", zh: "单色图标对比度自动增强"), t!("Автоинверсия под фон", "Adapts to bar surface", zh: "随深浅背景自动反色提亮"), ic, ic_t, !state.locked);
-
-            let gr = inner.next(lang_grid_h);
-            let cells = grid_cells(gr, 3, m.ctrl_h, m.px(6), m.px(6), langs.len());
-            let cur_lang = lang!();
-            for (i, (&l, &cell)) in langs.iter().zip(cells.iter()).enumerate() {
-                let id = 5100 + i as u32;
-                state.bind(id, StudioAction::SetLang(l));
-                draw_button(ctx, id, cell, l.name(), if l == cur_lang { ButtonKind::Primary } else { ButtonKind::Secondary }, true);
-            }
-        },
-    );
-}
-
-fn draw_safety(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
-    let m = ctx.tok.metrics;
-    let alive = state.view().live.alive;
-    let mem_mb = state.view().live.mem_mb;
-    let badge_txt = if alive {
-        if mem_mb > 0.1 {
-            tf!("Работает · {mem_mb:.1} MB", "Active · {mem_mb:.1} MB", zh: "运行中 · {mem_mb:.1} MB")
-        } else {
-            t!("Работает", "Active", zh: "运行中").to_string()
-        }
-    } else {
-        t!("Защита на паузе", "Paused", zh: "保护已暂停").to_string()
-    };
-    let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
-    let chip_grid_h = grid_total_height(4, m.ctrl_h, m.px(6), 8);
-
-    let card = draw_card_block(
-        ctx,
-        col,
-        state.is_highlighted(StudioAnchor::SystemSafety),
-        ('\u{E777}', t!("Защита и сброс", "Safety & Resets", zh: "崩溃自动保护与重置"), Some((badge_txt.as_str(), badge_col))),
-        &[m.px(40), m.px(48), chip_grid_h, m.ctrl_h],
-        |ctx, inner| {
-            let desc_r = inner.next(m.px(40));
-            ctx.cv.round_box(desc_r, m.radius_ctrl, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
-            let mut row = FlexRow::new(desc_r.inset(m.px(10), m.px(6)), m.px(10));
-            if !alive {
-                let en_lbl = t!("Включить защиту", "Enable Recovery", zh: "一键开启保护");
-                let (ew, _) = ctx.cv.measure(en_lbl, m.font_caption, 600, 0, false);
-                let btn_w = (ew + m.px(24)).max(m.px(116)).min(row.remaining().w() / 2);
-                let btn_r = row.take_right(btn_w);
-                state.bind(5180, StudioAction::StartWatchdog);
-                draw_button(ctx, 5180, btn_r, en_lbl, ButtonKind::Primary, true);
-            }
-            let desc = if alive {
-                t!("При сбое процесса панель автоматически перезапустится или вернёт панель Windows.", "If topbar crashes, recovery automatically restarts it or restores Windows' taskbar.", zh: "进程异常退出时将在 5 秒内自动拉起或恢复 Windows 原生任务栏。")
-            } else {
-                t!("Служба защиты не запущена. Включите её для автоматического восстановления.", "Recovery service is currently paused. Enable it to protect your taskbar.", zh: "保护服务当前未运行，建议立即开启确保桌面稳定。")
-            };
-            ctx.cv.text(desc, row.remaining(), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
-
-            let on = state.login_task.enabled.unwrap_or(false);
-            let enabled = !state.locked && state.login_task.enabled.is_some() && !state.login_task.busy();
-            if enabled {
-                state.bind(ADMIN_SWITCH, StudioAction::ToggleRunAsAdmin);
-            }
-            let thumb = state.switch_val(ADMIN_SWITCH, on);
-            draw_switch_tile(ctx, ADMIN_SWITCH, inner.next(m.px(48)), admin_label(), state.login_task.subtitle(), on, thumb, enabled);
-
-            let gr = inner.next(chip_grid_h);
-            let cells = grid_cells(gr, 4, m.ctrl_h, m.px(6), m.px(6), 8);
-            for (idx, &cell) in cells.iter().enumerate() {
-                let (_, lbl) = tab_meta(idx);
-                let id = 5190 + idx as u32;
-                state.bind(id, StudioAction::SetResetTarget(idx));
-                draw_chip_button(ctx, id, cell, lbl, state.reset_target == idx, !state.locked);
-            }
-
-            let action_row = row_cells(inner.next(m.ctrl_h), 2, m.gap_row);
-            let rp_id = 5200u32;
-            let rp_armed = state.armed_confirm == Some(rp_id);
-            state.bind(rp_id, StudioAction::ResetPillar(state.reset_target));
-            draw_button(
+            state.bind(5150, StudioAction::ToggleExpand(3));
+            draw_expander_row(
                 ctx,
-                rp_id,
-                action_row[0],
-                if rp_armed {
-                    t!("Подтвердить сброс", "Click again to reset", zh: "再次点击确认重置")
-                } else {
-                    t!("Сбросить выбранный раздел", "Reset Selected Tab", zh: "重置所选分类")
-                },
-                if rp_armed { ButtonKind::ConfirmArmed } else { ButtonKind::Secondary },
-                !state.locked,
+                5150,
+                inner.next(m.px(32)),
+                t!("Дополнительно и сброс", "Advanced & Reset", zh: "高级选项与出厂重置"),
+                t!("Шрифт · права · сброс", "Font · admin · reset", zh: "字体 · 管理员 · 恢复默认"),
+                state.expand_system,
             );
 
-            let ra_id = 5201u32;
-            let ra_armed = state.armed_confirm == Some(ra_id);
-            state.bind(ra_id, StudioAction::ResetAll);
-            draw_button(
-                ctx,
-                ra_id,
-                action_row[1],
-                if ra_armed {
-                    t!("Подтвердить полный сброс!", "Click again to factory reset!", zh: "再次点击恢复出厂！")
+            if state.expand_system {
+                let fonts = [
+                    ("", t!("Сист.", "System", zh: "系统默认")),
+                    ("Segoe UI Variable Text", "Variable"),
+                    ("Microsoft YaHei UI", "YaHei"),
+                    ("JetBrains Mono", "Mono"),
+                ];
+                let cur_font = state.view().font.as_str();
+                let f_idx = fonts.iter().position(|&(k, _)| k.eq_ignore_ascii_case(cur_font)).unwrap_or(0);
+                for (i, &(name, _)) in fonts.iter().enumerate() {
+                    state.bind(5020 + i as u32, StudioAction::SetCustomFont(name.to_string()));
+                }
+                let f_refs: Vec<&str> = fonts.iter().map(|&(_, l)| l).collect();
+                draw_segmented_row(ctx, 5020, inner.next(row_h), t!("Шрифт", "UI Font", zh: "界面字体"), "", &f_refs, f_idx);
+
+                let on = state.login_task.enabled.unwrap_or(false);
+                let enabled = !state.locked && state.login_task.enabled.is_some() && !state.login_task.busy();
+                if enabled {
+                    state.bind(ADMIN_SWITCH, StudioAction::ToggleRunAsAdmin);
+                }
+                let thumb = state.switch_val(ADMIN_SWITCH, on);
+                draw_switch_tile(ctx, ADMIN_SWITCH, inner.next(m.px(48)), admin_label(), state.login_task.subtitle(), on, thumb, enabled);
+
+                let desc_r = inner.next(m.px(40));
+                ctx.cv.round_box(desc_r, m.radius_ctrl, Some(ctx.tok.bg_input), Some((ctx.tok.border_subtle, 1.0)));
+                let mut row = FlexRow::new(desc_r.inset(m.px(10), m.px(6)), m.px(10));
+                if !alive {
+                    let en_lbl = t!("Включить", "Enable", zh: "开启保护");
+                    let (ew, _) = ctx.cv.measure(en_lbl, m.font_caption, 600, 0, false);
+                    let btn_w = (ew + m.px(22)).max(m.px(92)).min(row.remaining().w() / 2);
+                    let btn_r = row.take_right(btn_w);
+                    state.bind(5180, StudioAction::StartWatchdog);
+                    draw_button(ctx, 5180, btn_r, en_lbl, ButtonKind::Primary, true);
+                }
+                let desc = if alive {
+                    t!("При сбое панель автоматически перезапустится или вернёт панель Windows.", "If topbar crashes, recovery restarts it or restores Windows' taskbar.", zh: "进程异常退出时自动拉起或恢复 Windows 原生任务栏。")
                 } else {
-                    t!("Сбросить всё", "Factory Reset All", zh: "恢复全部出厂设置")
-                },
-                if ra_armed { ButtonKind::ConfirmArmed } else { ButtonKind::Danger },
-                !state.locked,
-            );
+                    t!("Служба защиты не запущена. Включите её для стабильности.", "Recovery service is paused. Enable it to protect your taskbar.", zh: "保护服务未运行，建议开启以确保桌面稳定。")
+                };
+                ctx.cv.text(desc, row.remaining(), m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
+
+                let ra_id = 5201u32;
+                let ra_armed = state.armed_confirm == Some(ra_id);
+                state.bind(ra_id, StudioAction::ResetAll);
+                draw_button(
+                    ctx,
+                    ra_id,
+                    inner.next(m.ctrl_h),
+                    if ra_armed {
+                        t!("Нажмите ещё раз для сброса!", "Click again to factory reset!", zh: "再次点击确认恢复全部出厂默认！")
+                    } else {
+                        t!("Сбросить все настройки", "Factory Reset All Settings", zh: "恢复全部出厂默认")
+                    },
+                    if ra_armed { ButtonKind::ConfirmArmed } else { ButtonKind::Danger },
+                    !state.locked,
+                );
+            }
         },
     );
     state.note_anchor(StudioAnchor::SystemSafety, card.top);
@@ -272,7 +353,7 @@ mod tests {
 
     fn check_switch(state: &mut StudioState, checked: bool, enabled: bool) {
         let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
-        let (_, audit) = audit_scene(&tok, 960, 680, |ctx| {
+        let (_, audit) = audit_scene(&tok, 780, 520, |ctx| {
             render_studio(state, ctx);
             let node = ctx.focus.nodes().iter().find(|n| n.id == ADMIN_SWITCH).unwrap();
             assert_eq!(node.role, UiRole::Switch);
@@ -285,8 +366,8 @@ mod tests {
 
     #[test]
     fn admin_switch_requires_a_readable_task_and_waits_for_confirmation() {
-        let mut state = StudioState { active_pillar: 8, ..StudioState::default() };
-        state.sub_tabs[8] = 1;
+        let mut state = StudioState { active_pillar: 5, expand_system: true, ..StudioState::default() };
+        state.scroll.offset = 300;
         state.login_task.queried = true;
         check_switch(&mut state, false, false);
 
@@ -296,7 +377,6 @@ mod tests {
         state.locked = false;
         check_switch(&mut state, true, true);
 
-        // Feed worker results directly, without requesting UAC or touching Task Scheduler.
         let (tx, rx) = mpsc::channel();
         state.login_task.pending = Some(rx);
         state.login_task.update(false);

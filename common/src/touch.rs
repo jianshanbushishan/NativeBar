@@ -1,7 +1,7 @@
 //! Single-finger vertical touch panning (`WM_GESTURE` / `GID_PAN`) for custom-drawn scrollable windows.
 //! Windows that draw their own scrollbars have no `WS_VSCROLL`, so `DefWindowProcW` does not scroll them on touch.
 //! Handle `WM_GESTURENOTIFY` with [`allow_vertical_pan`] (then fall through to `DefWindowProcW`), and `WM_GESTURE` with
-//! [`vertical_pan`], [`vertical_pan_logical`], or [`vertical_pan_steps`] (returning `0` on `Some`, else forwarding to `DefWindowProcW`).
+//! [`vertical_pan_steps`] (returning `0` on `Some`, else forwarding to `DefWindowProcW`).
 use std::{cell::RefCell, mem::size_of};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
@@ -44,20 +44,6 @@ impl PanState {
             self.rem = 0;
         }
         dy
-    }
-
-    /// Returns vertical scroll delta in 96-DPI logical pixels, accumulating sub-pixel remainders across events.
-    fn pan_logical(&mut self, hwnd_key: usize, y: i32, flags: u32, dpi: u32) -> i32 {
-        let dpi = dpi.max(96).min(i32::MAX as u32) as i32;
-        let prev_rem = self.rem;
-        let dy = self.pan_px(hwnd_key, y, flags);
-        if dy == 0 {
-            return 0;
-        }
-        let num = (if flags & GF_END != 0 { prev_rem } else { self.rem }).saturating_add(dy.saturating_mul(96));
-        let log = num / dpi;
-        self.rem = if flags & GF_END != 0 { 0 } else { num - log * dpi };
-        log
     }
 
     /// Accumulates vertical pixel deltas and returns whole steps of `step_px` (positive = scroll down).
@@ -105,26 +91,9 @@ unsafe fn read_pan(lp: LPARAM) -> Option<(i32, u32)> {
     Some((i32::from(gi.ptsLocation.y), gi.dwFlags))
 }
 
-/// Handles a `WM_GESTURE` message if it is `GID_PAN`, returning `Some(dy)` in physical pixels (positive = scroll down).
-/// Returns `None` for non-pan gestures without closing the handle so the caller can forward to `DefWindowProcW`.
-///
-/// # Safety
-/// `lp` must be the `LPARAM` (`HGESTUREINFO`) of an active `WM_GESTURE` message for `hwnd`.
-pub unsafe fn vertical_pan(hwnd: HWND, lp: LPARAM) -> Option<i32> {
-    let (y, flags) = unsafe { read_pan(lp)? };
-    Some(PAN.with_borrow_mut(|st| st.pan_px(hwnd as usize, y, flags)))
-}
-
-/// Like [`vertical_pan`], but converts physical pixels to 96-DPI logical pixels for windows whose scroll state is logical.
-///
-/// # Safety
-/// `lp` must be the `LPARAM` (`HGESTUREINFO`) of an active `WM_GESTURE` message for `hwnd`.
-pub unsafe fn vertical_pan_logical(hwnd: HWND, lp: LPARAM, dpi: u32) -> Option<i32> {
-    let (y, flags) = unsafe { read_pan(lp)? };
-    Some(PAN.with_borrow_mut(|st| st.pan_logical(hwnd as usize, y, flags, dpi)))
-}
-
-/// Like [`vertical_pan`], but accumulates pixels into whole steps of `step_px` (positive = scroll down).
+/// Handles a `WM_GESTURE` message if it is `GID_PAN`, accumulating physical pixels into whole steps of `step_px`
+/// (positive = scroll down). Returns `None` for non-pan gestures without closing the handle so the caller can forward
+/// to `DefWindowProcW`.
 ///
 /// # Safety
 /// `lp` must be the `LPARAM` (`HGESTUREINFO`) of an active `WM_GESTURE` message for `hwnd`.
@@ -159,21 +128,6 @@ mod tests {
         assert_eq!(st.pan_px(1, 500, GF_BEGIN), 0);
         assert_eq!(st.pan_px(2, 100, 0), 0);
         assert_eq!(st.pan_px(2, 80, 0), 20);
-    }
-
-    #[test]
-    fn pan_logical_scales_physical_pixels_without_dropping_remainder() {
-        let mut st = PanState::default();
-        assert_eq!(st.pan_logical(1, 300, GF_BEGIN, 144), 0);
-        assert_eq!(st.pan_logical(1, 299, 0, 144), 0); // 1px @ 150% -> 96/144
-        assert_eq!(st.pan_logical(1, 298, 0, 144), 1); // 2px -> 192/144 = 1, rem 48
-        assert_eq!(st.pan_logical(1, 297, 0, 144), 1); // 3px -> 144/144 = 1, rem 0
-        assert_eq!(st.pan_logical(1, 297, GF_END, 144), 0);
-        assert_eq!(st.rem, 0);
-
-        assert_eq!(st.pan_logical(1, 200, GF_BEGIN, 192), 0);
-        assert_eq!(st.pan_logical(1, 180, 0, 192), 10); // 20px @ 200% -> 10 logical px
-        assert_eq!(st.pan_logical(1, 180, GF_END, 192), 0);
     }
 
     #[test]

@@ -116,9 +116,6 @@ impl Guard {
         }
         if self.strikes == 2 {
             self.strikes = 0;
-            if self.restarts >= MAX_RESTARTS {
-                return Act::Restore; // given up on the bar, never on the taskbar
-            }
             self.restarts += 1;
             return Act::Recover;
         }

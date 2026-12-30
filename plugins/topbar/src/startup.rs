@@ -107,15 +107,11 @@ pub(super) fn run() {
                 lang::preview_picker();
             } else if p == "start" {
                 fly::preview_start(catalog.and_then(|r| r.ok()));
-                if let Ok(q) = std::env::var("OXID_PREVIEW_TYPE") {
-                    fly::preview_type(&q);
-                }
             } else {
-                fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, "volume" => fly::Kind::Volume, _ => fly::Kind::Quick });
+                fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             }
             let mut msg: MSG = zeroed();
             while winrust_common::msg::next(&mut msg) {
-                if fly::start_admin_key(&msg) { continue; }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -171,9 +167,6 @@ pub(super) fn run() {
         let tipc = wide("topbar_tip");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tip_proc), hInstance: hi, lpszClassName: tipc.as_ptr(), ..zeroed() });
         TIPWND.set(CreateWindowExW(popups::TIP_EX_STYLE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
-        let swc = wide("topbar_alttab");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sw_proc), hInstance: hi, lpszClassName: swc.as_ptr(), ..zeroed() });
-        SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, swc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         let pvc = wide("topbar_preview");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(thumbs::pv_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: pvc.as_ptr(), ..zeroed() });
         thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
@@ -203,7 +196,6 @@ pub(super) fn run() {
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();
         popups::start_desktop_watch();
-        dim::sync(hwnd);
         bar_anim(hwnd);
         fs_update(hwnd);
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0);
@@ -233,7 +225,6 @@ pub(super) fn run() {
         });
         let mut m: MSG = zeroed();
         while winrust_common::msg::next(&mut m) {
-            if fly::start_admin_key(&m) { continue; }
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

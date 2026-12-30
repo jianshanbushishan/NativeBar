@@ -115,6 +115,15 @@ pub(super) fn browsing_away() -> bool {
     CAL.get() != (today.0, today.1) || pick_day() != today
 }
 
+/// Keep the two header actions together at the right edge, including when Clear is hidden.
+pub(super) fn note_buttons(w: i32, cm: CalMetrics, count: usize) -> (RECT, Option<RECT>) {
+    let button = |left, right| r(left, cm.notif_y + 4, right, cm.notif_y + 32);
+    let right = w - 16;
+    let clear = !cm.notif_collapsed && count > 0;
+    let dnd_right = if clear { right - 68 - 4 } else { right };
+    (button(dnd_right - 64, dnd_right), clear.then(|| button(right - 68, right)))
+}
+
 /// All non-overlapping hit-test rectangles for `Kind::Cal`.
 pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
     let cm = active_cal_metrics();
@@ -123,13 +132,12 @@ pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
     // Card 1 (TOP): Notifications
     if cm.show_notifs {
         v.push((r(16, cm.notif_y + 4, 174, cm.notif_y + 32), Act::NoteCollapse));
-        v.push((r(w - 152, cm.notif_y + 4, w - 88, cm.notif_y + 32), Act::NoteDnd));
         let page = calendar_page();
-        if !cm.notif_collapsed {
-            if let Some(list) = page.notes.as_ref().filter(|l| !l.is_empty()) {
-                v.push((r(w - 84, cm.notif_y + 4, w - 16, cm.notif_y + 32), Act::NoteClear));
-                v.extend(note_cards(list, w, cm).flat_map(|(n, rect, x)| [(rect, Act::NoteOpen(n.id)), (x, Act::Note(n.id))]));
-            }
+        let (dnd, clear) = note_buttons(w, cm, page.total);
+        v.push((dnd, Act::NoteDnd));
+        if let (Some(clear), Some(list)) = (clear, page.notes.as_deref()) {
+            v.push((clear, Act::NoteClear));
+            v.extend(note_cards(list, w, cm).flat_map(|(n, rect, x)| [(rect, Act::NoteOpen(n.id)), (x, Act::Note(n.id))]));
         }
     }
 
@@ -149,38 +157,29 @@ pub(super) fn cal_rects(w: i32) -> Vec<(RECT, Act)> {
         (r(l, t, l + CAL_CELL_W, t + CAL_CELL_H), Act::CalDay(d))
     }));
 
-    // Card 3 (BOTTOM): To-Do list + inline reminder stepper + Simplified Pomodoro
-    v.push((r(w - 134, cm.bottom_y + 6, w - 66, cm.bottom_y + 28), Act::TodoScope));
-    v.push((r(20, cm.todo_input_y, w - 124, cm.todo_input_y + 28), Act::TodoInput));
-    v.push((r(w - 118, cm.todo_input_y, w - 68, cm.todo_input_y + 28), Act::TodoDraftRem));
-    v.push((r(w - 62, cm.todo_input_y, w - 20, cm.todo_input_y + 28), Act::TodoAdd));
-
-    if cm.rem_bar_h > 0 {
-        let ry = cm.rem_bar_y;
-        v.push((r(20, ry, 52, ry + 24), Act::RemStep(-60)));
-        v.push((r(56, ry, 88, ry + 24), Act::RemStep(60)));
-        v.push((r(150, ry, 180, ry + 24), Act::RemStep(-5)));
-        v.push((r(184, ry, 214, ry + 24), Act::RemStep(5)));
-        v.push((r(220, ry, 268, ry + 24), Act::RemStep(i16::MAX)));
-        v.push((r(274, ry, 318, ry + 24), Act::RemClear));
-        v.push((r(324, ry, w - 20, ry + 24), Act::RemApply));
+    // Card 3 (BOTTOM): Countdowns (2-column tile grid)
+    v.push((r(w - 94, cm.bottom_y + 8, w - 22, cm.bottom_y + 30), Act::CdToggleAdd));
+    if cm.cd_form_h > 0 {
+        let fy = cm.cd_form_y;
+        v.push((r(22, fy, w - 74, fy + 26), Act::CdInput));
+        v.push((r(w - 68, fy, w - 22, fy + 26), Act::CdAdd));
+        let dy = fy + 30;
+        v.push((r(22, dy, 56, dy + 24), Act::CdDateStep(-7)));
+        v.push((r(60, dy, 92, dy + 24), Act::CdDateStep(-1)));
+        v.push((r(w - 92, dy, w - 60, dy + 24), Act::CdDateStep(1)));
+        v.push((r(w - 56, dy, w - 22, dy + 24), Act::CdDateStep(7)));
     }
-
-    let todos = crate::todo::list_for(pick_day(), cal_todo_input::show_all());
-    let start = cal_todo_input::scroll().min(todos.len().saturating_sub(cm.todo_vis_rows));
-    for (i, item) in todos.iter().skip(start).take(cm.todo_vis_rows).enumerate() {
-        let row_y = cm.todo_list_y + TODO_ROW_H * i as i32;
-        v.push((r(20, row_y + 2, 44, row_y + 26), Act::TodoToggle(item.id)));
-        v.push((r(w - 94, row_y + 2, w - 72, row_y + 26), Act::TodoRemind(item.id)));
-        v.push((r(w - 68, row_y + 2, w - 46, row_y + 26), Act::TodoLinkPomo(item.id)));
-        v.push((r(w - 42, row_y + 2, w - 20, row_y + 26), Act::TodoDelete(item.id)));
+    let cds = crate::countdown::entries(local_ymd(), CD_COLS * cm.cd_vis_rows);
+    let tile_gap = 6;
+    let tile_w = (w - 44 - tile_gap) / 2;
+    for (i, item) in cds.iter().enumerate() {
+        if let Some(id) = item.custom_id {
+            let (col, row) = ((i % CD_COLS) as i32, (i / CD_COLS) as i32);
+            let tx = 22 + col * (tile_w + tile_gap);
+            let ty = cm.cd_list_y + CD_ROW_H * row;
+            v.push((r(tx + tile_w - 22, ty + 2, tx + tile_w - 2, ty + 22), Act::CdDelete(id)));
+        }
     }
-
-    // Simplified 2-line Pomodoro controls
-    v.push((r(w - 120, cm.pomo_y + 5, w - 58, cm.pomo_y + 33), Act::PomoToggle));
-    v.push((r(w - 52, cm.pomo_y + 5, w - 20, cm.pomo_y + 33), Act::PomoReset));
-    v.push((r(20, cm.pomo_y + 39, 90, cm.pomo_y + 60), Act::PomoMode(0)));
-    v.push((r(96, cm.pomo_y + 39, 162, cm.pomo_y + 60), Act::PomoMode(1)));
     v
 }
 
@@ -226,16 +225,12 @@ pub(super) struct CalendarPage {
     reading: Option<u32>,
     local_gen: u64,
     dnd: bool,
-    todo_gen: u64,
-    todo_show_all: bool,
-    todo_scroll: usize,
-    todo_focus: bool,
-    todo_draft: String,
-    todo_draft_rem: Option<(u8, u8)>,
-    todo_rem_open: bool,
-    todo_edit_rem: Option<(u64, cal_todo_input::Moment)>,
-    pomo_gen: u64,
-    pomo_remaining: u32,
+    cd_gen: u64,
+    cd_open: bool,
+    cd_focus: bool,
+    cd_draft: String,
+    cd_preedit: String,
+    cd_date: (i32, i32, i32),
 }
 
 impl CalendarPage {
@@ -299,7 +294,7 @@ fn note_start(first: usize, total: usize, steps: i32, visible: usize) -> usize {
     first.saturating_add_signed(steps as isize).min(total.saturating_sub(visible.max(1)))
 }
 
-/// Scrolls the top notifications card or the bottom To-Do list under the pointer.
+/// Scrolls the top notifications card under the pointer.
 pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
     if ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W) {
         return;
@@ -307,24 +302,10 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
     let cm = active_cal_metrics();
     let in_notifs = cm.show_notifs && !cm.notif_collapsed
         && pt.y >= sc(cm.notif_y + 32) && pt.y < sc(cm.notif_y + cm.notif_h);
-    let in_todos = pt.y >= sc(cm.todo_list_y) && pt.y < sc(cm.todo_list_y + cm.todo_list_h);
-    if !in_notifs && !in_todos {
+    if !in_notifs {
         return;
     }
     let (mut acc, mut rem) = WHEEL.get();
-    if in_todos {
-        let steps = wheel_detents(&mut acc, delta);
-        WHEEL.set((acc, rem));
-        let total = crate::todo::list_for(pick_day(), cal_todo_input::show_all()).len();
-        let max_start = total.saturating_sub(cm.todo_vis_rows);
-        let next = cal_todo_input::scroll().saturating_add_signed(-steps as isize).min(max_start);
-        if next == cal_todo_input::scroll() { return; }
-        cal_todo_input::set_scroll(next);
-        refresh_calendar();
-        hover_calendar(hw);
-        InvalidateRect(hw, null(), 0);
-        return;
-    }
     if READING.get().is_some() {
         let px = wheel_scroll_px(&mut rem, delta, sc(36));
         WHEEL.set((acc, rem));
@@ -377,7 +358,6 @@ fn apply_calendar_snapshot(show_notifs: bool, raw_notes: Option<Vec<crate::notif
             list.iter().skip(first).take(vis).cloned().collect()
         })
     };
-    let pomo = crate::pomodoro::snapshot();
     let next = CalendarPage {
         month,
         today,
@@ -391,29 +371,19 @@ fn apply_calendar_snapshot(show_notifs: bool, raw_notes: Option<Vec<crate::notif
         reading: READING.get(),
         local_gen: crate::notif::local_gen(),
         dnd: crate::quiet::on(),
-        todo_gen: crate::todo::generation(),
-        todo_show_all: cal_todo_input::show_all(),
-        todo_scroll: cal_todo_input::scroll(),
-        todo_focus: cal_todo_input::focused(),
-        todo_draft: cal_todo_input::draft(),
-        todo_draft_rem: cal_todo_input::draft_rem(),
-        todo_rem_open: cal_todo_input::rem_open(),
-        todo_edit_rem: cal_todo_input::edit_rem(),
-        pomo_gen: crate::pomodoro::generation(),
-        pomo_remaining: pomo.remaining,
+        cd_gen: crate::countdown::generation(),
+        cd_open: cal_cd_input::open(),
+        cd_focus: cal_cd_input::focused(),
+        cd_draft: cal_cd_input::draft(),
+        cd_preedit: cal_cd_input::preedit(),
+        cd_date: cal_cd_input::target_date(),
     };
     if *prev == next {
         return false;
     }
-    let resize = prev.metrics.map(|m| m.total_h) != Some(cm.total_h);
     PAGE.set(std::rc::Rc::new(next));
     HITS.set(cal_rects(CAL_W));
-    if resize && FLY.get() == Some(Kind::Cal) {
-        let hw = FH.get();
-        if !hw.is_null() {
-            unsafe { resize_state_panel(hw, Kind::Cal) };
-        }
-    }
+    // The next paint submits the new bounds and pixels together.
     true
 }
 
@@ -424,6 +394,11 @@ pub(super) fn calendar_hit(x: i32, y: i32) -> Option<(RECT, Act)> {
 pub(super) unsafe fn sync_calendar_hover(hw: HWND) -> bool {
     let mut pt = POINT::default();
     if GetCursorPos(&mut pt) != 0 && ScreenToClient(hw, &mut pt) != 0 {
+        // Hit targets already use the next layout, but the window moves only at paint.
+        let mut cr = RECT::default();
+        if !FIN_TOP.get() && GetClientRect(hw, &mut cr) != 0 {
+            pt.y -= cr.bottom - sc(active_cal_metrics().total_h);
+        }
         let item = calendar_hit(pt.x, pt.y).map(|hit| hit.1);
         return OVER.replace(item) != item;
     }
@@ -519,6 +494,9 @@ mod tests {
             READING.set(reading.then_some(1));
             apply_calendar_snapshot(true, Some(notes), |_| load);
             let before = active_cal_metrics();
+            let header_hit = |x| calendar_hit(sc(CAL_W - x), sc(before.notif_y + 18)).map(|h| h.1);
+            assert_eq!(header_hit(36), Some(Act::NoteClear));
+            assert_eq!(header_hit(120), Some(Act::NoteDnd));
             let clear = || apply_calendar_snapshot(true, Some(Vec::new()), |_| calendar_page().note_load);
             assert!(clear());
             let empty = active_cal_metrics();
@@ -529,7 +507,8 @@ mod tests {
             assert_eq!(calendar_page().note_load, NoteLoad::Ready);
             assert_eq!(READING.get(), None);
             assert_eq!(calendar_hit(sc(CAL_W - 36), sc(empty.cal_y + 75)).map(|h| h.1), Some(Act::CalNext));
-            assert!(calendar_hit(sc(CAL_W - 36), sc(empty.notif_y + 18)).is_none());
+            assert_eq!(header_hit(36), Some(Act::NoteDnd));
+            assert_eq!(header_hit(120), None);
             clear();
             assert_eq!(active_cal_metrics(), empty);
         }
@@ -537,6 +516,72 @@ mod tests {
         BAR_ROOM.set(prev_room);
         SCALE.set(prev_scale);
         FLY.set(old);
+    }
+
+    #[test]
+    fn clearing_waits_for_the_new_bitmap_and_keeps_the_docked_edge_fixed() {
+        unsafe {
+            let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, wide("STATIC").as_ptr(),
+                null(), WS_POPUP, 20, 20, 100, 100, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hw.is_null());
+            FH.set(hw);
+            FLY.set(Some(Kind::Cal));
+            FIN.set((20, 20));
+            let scale = SCALE.replace(1.0);
+            let bounds = || {
+                let mut rc = RECT::default();
+                assert_ne!(GetWindowRect(hw, &mut rc), 0);
+                (rc.top, rc.bottom)
+            };
+            for top in [true, false] {
+                FIN_TOP.set(top);
+                let notes = (1..=2).map(|id| crate::notif::Note {
+                    id, aumid: String::new(), app: String::new(), text: String::new(),
+                }).collect();
+                apply_calendar_snapshot(true, Some(notes), |_| NoteLoad::Ready);
+                paint(hw, Kind::Cal);
+                anim_step(hw);
+                let mut flags = 0;
+                assert_eq!(GetLayeredWindowAttributes(hw, null_mut(), null_mut(), &mut flags), 0,
+                    "the fade must keep the window in UpdateLayeredWindow mode");
+                let before = bounds();
+                let month = before.0 + sc(active_cal_metrics().cal_y);
+                apply_calendar_snapshot(true, Some(Vec::new()), |_| NoteLoad::Ready);
+                assert_eq!(bounds(), before, "old pixels must stay put until paint");
+                paint(hw, Kind::Cal);
+                let after = bounds();
+                assert_eq!(after.1 - after.0, sc(active_cal_metrics().total_h));
+                assert!(after.1 - after.0 < before.1 - before.0);
+                if top {
+                    assert_eq!(after.0, before.0);
+                } else {
+                    assert_eq!(after.1, before.1);
+                    assert_eq!(after.0 + sc(active_cal_metrics().cal_y), month);
+                }
+            }
+            draw::release_canvas();
+            SCALE.set(scale);
+            FH.set(null_mut());
+            FLY.set(None);
+            reset_notes();
+            DestroyWindow(hw);
+        }
+    }
+
+    #[test]
+    fn rightmost_header_button_follows_clear_visibility() {
+        let previous = SCALE.get();
+        for scale in [1.0, 1.25, 2.0] {
+            SCALE.set(scale);
+            for (collapsed, count) in [(false, 0), (false, 2), (true, 2)] {
+                let cm = cal_metrics_for(false, collapsed, count, false, false, false, 1, 960);
+                let (dnd, clear) = note_buttons(CAL_W, cm, count);
+                assert_eq!(clear.is_some(), !collapsed && count > 0);
+                assert_eq!(clear.unwrap_or(dnd).right, sc(CAL_W - 16));
+                if let Some(clear) = clear { assert!(dnd.right < clear.left); }
+            }
+        }
+        SCALE.set(previous);
     }
 
     #[test]

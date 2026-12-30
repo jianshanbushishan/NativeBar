@@ -87,11 +87,6 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
     r
 }
 
-/// The window of the panel or menu that is open.
-pub(crate) fn open_window() -> Option<HWND> {
-    FLY.get().map(|_| FH.get()).filter(|w| !w.is_null())
-}
-
 unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_TIMER && wp == 3 {
         anim_step(hw); // also for the fading-out ghost window
@@ -115,7 +110,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             FLY_HW.store(0, Release);
         }
         if GHOST.get().0 == hw {
-            GHOST.set((null_mut(), 0, (0, 0)));
+            forget_ghost();
         }
         return DefWindowProcW(hw, msg, wp, lp);
     }
@@ -141,13 +136,20 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         return DefWindowProcW(hw, msg, wp, lp);
     };
-    if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none())
-        && let Some(result) = ime::message(hw, msg, wp, lp)
-    {
-        return result;
+    if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none()) {
+        if cal_todo_input::focused()
+            && let Some(result) = cal_todo_input::ime_message(hw, msg, wp, lp)
+        {
+            return result;
+        }
+        if start_bento::note_focused()
+            && let Some(result) = start_bento::note_ime_message(hw, msg, wp, lp)
+        {
+            return result;
+        }
     }
-    if k == Kind::Cal && cal_todo_input::focused()
-        && let Some(result) = cal_todo_input::ime_message(hw, msg, wp, lp)
+    if k == Kind::Cal && cal_cd_input::focused()
+        && let Some(result) = cal_cd_input::ime_message(hw, msg, wp, lp)
     {
         return result;
     }
@@ -263,6 +265,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             InvalidateRect(hw, null(), 0);
         }
         WM_TIMER => {
+            if k == Kind::Start {
+                if start_bento::tick_dirty() {
+                    InvalidateRect(hw, null(), 0);
+                }
+                return 0;
+            }
             if k == Kind::Cal {
                 if cal_notifs_on() { crate::notif::refresh(); }
                 let changed = refresh_calendar();
@@ -282,20 +290,14 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             InvalidateRect(hw, null(), 0);
         }
-        WM_MOUSELEAVE if k == Kind::Start => start_bar::left(hw),
         WM_CAPTURECHANGED => {
-            cancel_start_press();
             end_group_rename_drag();
             cancel_pin_drag(false);
-            start_bar::forget();
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
             | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE => {
-            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) {
-                crate::here::pressed(hw);
-            }
             return wnd_mouse::on_mouse(hw, msg, wp, lp, k, x, y);
         }
         WM_KEYDOWN | WM_CHAR => {

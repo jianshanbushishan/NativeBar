@@ -133,12 +133,6 @@ pub(crate) fn parse_try_args(words: &[&str]) -> Option<Result<TrialCmd, &'static
     }
 }
 
-/// Formats remaining sandbox seconds as `MM:SS`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_countdown(secs: u64) -> String {
-    format!("{:02}:{:02}", secs / 60, secs % 60)
-}
-
 /// Transparent System Touch Audit lines shown in the Hub and CLI docs.
 pub(crate) fn touch_audit_lines(program_files: &str, program_data: &str) -> Vec<String> {
     let pf = program_files.trim_end_matches('\\');
@@ -217,13 +211,6 @@ mod tests {
         assert_eq!(parse_try_args(&["try", "999"]), Some(Ok(TrialCmd::Start(60))));
         assert!(matches!(parse_try_args(&["try", "abc"]), Some(Err(_))));
         assert!(matches!(parse_try_args(&["try", "10", "extra"]), Some(Err(_))));
-    }
-
-    #[test]
-    fn formats_countdown_as_mm_ss() {
-        assert_eq!(format_countdown(900), "15:00");
-        assert_eq!(format_countdown(59), "00:59");
-        assert_eq!(format_countdown(0), "00:00");
     }
 
     #[test]

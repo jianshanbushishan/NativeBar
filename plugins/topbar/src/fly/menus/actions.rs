@@ -1,15 +1,9 @@
 use super::*;
 
-pub(in crate::fly) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    let Some(layout) = action_layout() else { return };
-    let Some(app) = layout.app(i).filter(|a| !a.is_group) else { return };
-    app_menu_path_inner(hw, &app.path_str, Some(app), x, y);
-}
-
 /// Validates a path before allowing elevated `runas` from topbar: only paths that topbar itself discovered in the
 /// Start menu catalog are eligible. A user-writable pin list (`topbar-start.txt`) is never trusted for elevation,
 /// so a tampered pin cannot launch an arbitrary planted executable with the bar's high token.
-pub(in crate::fly) fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
+fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
     if lock_apps().iter().any(|a| a.path_str.eq_ignore_ascii_case(path)) {
         return Some((wide(path), path.to_string()));
     }
@@ -18,13 +12,6 @@ pub(in crate::fly) fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)
 
 /// Right-click menu for any Start app path (Pinned Start Apps or Pinned Group members).
 pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
-    if path.starts_with(GROUP) {
-        return;
-    }
-    app_menu_path_inner(hw, path, None, x, y);
-}
-
-unsafe fn app_menu_path_inner(hw: HWND, path: &str, app: Option<&AppEntry>, x: i32, y: i32) {
     let m = CreatePopupMenu();
     if m.is_null() {
         return;
@@ -53,13 +40,7 @@ unsafe fn app_menu_path_inner(hw: HWND, path: &str, app: Option<&AppEntry>, x: i
     DestroyMenu(m);
     match cmd {
         1 => {
-            if let Some(app) = app {
-                note_windows_recent_launch(app);
-                if app.is_store { bump_name(&app.name); }
-                launch_from_start(&app.path);
-            } else {
-                launch_path(path);
-            }
+            launch_path(path);
             return;
         }
         2 => {
@@ -110,7 +91,7 @@ pub(crate) unsafe fn output_menu(back: bool) {
         return;
     }
     let bar = if back { second_bar() } else { None };
-    let back_kind = FLY.get().filter(|k| matches!(k, Kind::Quick | Kind::Volume)).unwrap_or(Kind::Quick);
+    let back_kind = Kind::Quick;
     MENU_ADD.set((if devices.iter().any(|d| d.name.chars().count() > 26) { 80 } else { 0 }, 0));
     let head = (null_mut(), "\u{E767}", output_title().into(), String::new());
     let rows = output_items(&devices);

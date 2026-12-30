@@ -131,6 +131,24 @@ fn a_dpi_change_reuses_the_last_good_image_until_the_next_one_is_ready() {
 }
 
 #[test]
+fn start_icon_reuses_existing_cached_size_while_new_size_loads() {
+    let source = Source::Start(Arc::from([b'a' as u16, 0]), 7);
+    let mut s = IconService::default();
+    s.start.insert(Key::Image(source.clone(), 48), copy());
+    let cached = s.image(source.clone(), 48, true, Input::default);
+    assert!(cached.0.is_some());
+    // Requesting a folder mini-icon or denser row size immediately falls back to the cached icon
+    // instead of flashing the generic application placeholder while the exact size renders.
+    let fallback = s.image(source.clone(), 22, true, Input::default);
+    assert_eq!(fallback.raw(), cached.raw());
+    // Background prefetch (visible = false) still returns empty without false hits.
+    assert!(s.image(source.clone(), 22, false, Input::default).0.is_none());
+    // Once the exact size arrives, it supersedes the fallback.
+    s.start.insert(Key::Image(source.clone(), 22), copy());
+    assert_ne!(s.image(source, 22, true, Input::default).raw(), cached.raw());
+}
+
+#[test]
 fn a_live_menu_or_card_outlives_eviction_and_shares_the_same_handle() {
     let mut cache = Cache::default();
     cache.insert(path(42, 48), copy());

@@ -13,40 +13,36 @@ mod fonts;
 mod menus;
 mod own;
 mod palette;
+mod presets;
 mod storage;
-mod themes;
 mod windows_looks;
 
 pub use bar::{
-    try_set_floating, try_set_tray_all, try_set_alttab_per_monitor,
-    AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, OPACITIES, SIDES, Side, align_left,
-    alttab_per_monitor, autohide, autohide_mode, bar_opacity, bar_size, floating, icon_size,
-    preview_bar_opacity, reset_side, set_align_left, set_alttab_per_monitor, set_autohide_mode, set_bar_opacity, set_bar_size,
-    set_floating, set_icon_size, set_side, set_start_left, set_tray_all, side, start_left,
-    tray_all, try_set_align_left, try_set_autohide_mode, try_set_bar_opacity, try_set_bar_size,
-    try_set_icon_size, try_set_side, try_set_start_left,
+    AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, SIDES, Side, align_left,
+    autohide, autohide_mode, bar_opacity, bar_size, floating, icon_size,
+    preview_bar_opacity, side, start_left, tray_all,
 };
-pub use corners::{CORNERS, Corners, corners, try_set_corners};
-pub use fonts::{
-    custom_ui_font, icon_face, sans_face, set_custom_ui_font, system_font_substitute, ui_face,
-};
-pub use menus::{high_contrast, menus, set_menu_theme, uxtheme_mode};
-pub use own::{OwnStyle, set_own_style};
+pub use corners::{CORNERS, Corners, corners};
+pub use fonts::{custom_ui_font, icon_face, sans_face, ui_face};
+pub use menus::{high_contrast, menus};
+pub use own::OwnStyle;
 pub use palette::{
-    BAD, COLOR_NAMES, GOOD, PALS, Pal, WARN, card, custom_colors, icon_ink, mix, on_accent, pal,
-    reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
+    BAD, COLOR_NAMES, GOOD, PALS, Pal, WARN, card, custom_colors, icon_ink, mix, on_accent, pal, rgb,
 };
-pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, read_or_missing, write_atomic_bytes};
-pub use themes::{Theme, reset_all, reset_all_quiet, save_themes, themes, themes_from_text, themes_text};
+pub use presets::{
+    COLOR_PRESETS, ColorPreset, active_preset, match_preset, preset_by_id, preset_index,
+    quick_toggle_preset, remember_preset,
+};
+pub use storage::{SHARED_FILES, data_dir, data_file, read_or_missing, write_atomic_bytes};
 pub use windows_looks::{WindowsLooks, refresh_windows_look, windows_looks};
 
-use bar::{clear_tray_all, invalidate_all as invalidate_bar, invalidate_opacity};
+use bar::{invalidate_all as invalidate_bar, invalidate_opacity};
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
 use corners::{invalidate_corners, square_with};
 use fonts::invalidate_fonts;
 pub(crate) use fonts::parse_font_substitute;
 pub(crate) use palette::{colors_text, parse_colors, publish_colors};
-use palette::{invalidate_colors, read_colors, save_colors, save_colors_quiet};
+use palette::{invalidate_colors, save_colors};
 pub(crate) use storage::{read_file, write_file, write_bytes_in, replace_bytes_in};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,9 +116,9 @@ fn reload_manual_style() {
     store(Style::parse(&name.unwrap_or_default()));
 }
 
-/// The style this program shows: the shared one, unless it has its own (`set_own_style`).
+/// The style this program shows.
 pub fn style() -> Style {
-    own::active().unwrap_or_else(bar_style)
+    bar_style()
 }
 
 /// The shared style, which the bar shows. The file is read again within a second of a change.
@@ -136,7 +132,7 @@ pub fn bar_style() -> Style {
 }
 
 /// Switches this process and writes the choice without broadcasting a repaint yet.
-pub fn try_set_style_quiet(s: Style) -> io::Result<()> {
+fn try_set_style_quiet(s: Style) -> io::Result<()> {
     write_file("style.txt", s.name())?;
     windows_looks::clear();
     store(s);
@@ -144,13 +140,13 @@ pub fn try_set_style_quiet(s: Style) -> io::Result<()> {
 }
 
 /// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
-pub fn try_set_style(s: Style) -> io::Result<()> {
+pub(crate) fn try_set_style(s: Style) -> io::Result<()> {
     try_set_style_quiet(s)?;
     broadcast();
     Ok(())
 }
 
-pub fn set_style(s: Style) {
+pub(crate) fn set_style(s: Style) {
     let _ = try_set_style(s);
 }
 
@@ -183,9 +179,8 @@ pub fn msg() -> u32 {
 mod tests {
     use super::*;
     use super::bar::valid_icon_size;
-    use super::fonts::{message_face, parse_font_substitute, set_custom_ui_font_in};
-    use super::storage::{is_writable_in, keep_tmp_on_replace_error, split_atomic_target};
-    use super::themes::{b64url_decode, b64url_encode};
+    use super::fonts::{message_face, parse_font_substitute};
+    use super::storage::{keep_tmp_on_replace_error, split_atomic_target};
     use std::path::Path;
 
     #[test]
@@ -194,6 +189,9 @@ mod tests {
         assert_eq!((c[5], c[7]), (rgb(255, 0, 0), rgb(0, 255, 0)));
         assert_eq!(colors_text(&c, ";"), "text=FF0000;icon=00FF00;");
         assert_eq!(parse_colors("text=FF0000")[7], u32::MAX);
+        let mut one = [u32::MAX; 8];
+        one[0] = rgb(1, 2, 3);
+        assert_eq!(parse_colors("bg=010203\nzz=1;text=GG"), one);
     }
 
     #[test]
@@ -222,54 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_line_round_trips() {
-        let mut c = [u32::MAX; 8];
-        c[0] = rgb(1, 2, 3);
-        c[4] = rgb(250, 128, 0);
-        let t = Theme { name: "Ночь\tтест".into(), style: Style::Dock, colors: c, opacity: 70 };
-        let back = Theme::parse(&t.line()).unwrap();
-        assert_eq!(back.name, "Ночь тест");
-        assert_eq!((back.style, back.colors, back.opacity), (Style::Dock, c, 70));
-        assert_eq!(Theme::parse("a\tnormal\t150\t").unwrap().opacity, 100);
-        assert!(Theme::parse("").is_none() && Theme::parse("x\tnormal").is_none());
-        let mut one = [u32::MAX; 8];
-        one[0] = rgb(1, 2, 3);
-        assert_eq!(parse_colors("bg=010203\nzz=1;text=GG"), one);
-    }
-
-    #[test]
-    fn a_file_of_looks_round_trips_through_text() {
-        let mut c = [u32::MAX; 8];
-        c[4] = rgb(250, 128, 0);
-        let looks = vec![
-            Theme { name: "Ночь".into(), style: Style::Dock, colors: c, opacity: 70 },
-            Theme { name: "Day".into(), style: Style::Win11Light, colors: [u32::MAX; 8], opacity: 100 },
-        ];
-        let text = themes_text(&looks);
-        assert_eq!(themes_from_text(&text), looks);
-        let marked = format!("\u{FEFF}# my looks\n{text}junk line\n");
-        assert_eq!(themes_from_text(&marked), looks);
-        assert!(themes_from_text("nothing here").is_empty() && themes_from_text("").is_empty());
-    }
-
-    #[test]
-    fn theme_share_code_round_trips() {
-        let mut c = [u32::MAX; 8];
-        c[0] = rgb(1, 2, 3);
-        c[6] = rgb(200, 100, 50);
-        let t = Theme { name: "Ночь 🌙".into(), style: Style::Win11Dark, colors: c, opacity: 70 };
-        let code = t.share_code();
-        assert!(code.starts_with("WINRUST-LOOK-1:") && !code.contains(char::is_whitespace));
-        let back = Theme::from_share_code(&format!("```text\n{code}\n```\n")).unwrap();
-        assert_eq!(back, t);
-        assert!(Theme::from_share_code("WINRUST-LOOK-1:not-base64!").is_none());
-        assert!(Theme::from_share_code("other").is_none());
-        assert_eq!(b64url_encode(b"hello"), "aGVsbG8");
-        assert_eq!(b64url_decode("aGVsbG8"), Some(b"hello".to_vec()));
-        assert!(b64url_decode("a").is_none() && b64url_decode("a!").is_none());
-    }
-
-    #[test]
     fn side_parses_and_defaults_to_bottom() {
         assert_eq!(Side::parse(" Left\n"), Side::Left);
         assert_eq!(Side::parse("right"), Side::Right);
@@ -294,45 +244,12 @@ mod tests {
         for &name in SHARED_FILES {
             assert!(seen.insert(name), "duplicate shared file {name}");
         }
-        for required in ["icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "style.txt", "colors.txt", "ui-font.txt"] {
+        for required in ["icons.txt", "windows-looks.txt", "tray-all.txt", "style.txt", "colors.txt", "ui-font.txt"] {
             assert!(seen.contains(required), "missing shared file {required}");
         }
         assert!(ICON_SIZES.iter().all(|&v| valid_icon_size(v) == Some(v)));
-        assert!(OPACITIES.iter().all(|&v| v <= 100));
         assert_eq!(SIDES.len(), 4);
         assert_eq!(AUTOHIDES.len(), 3);
-    }
-
-    #[test]
-    fn cached_flag_and_u8_round_trip_invalidate_and_propagate_errors() {
-        let dir = std::env::temp_dir().join(format!("winrust-style-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let flag = Flag::new("test-flag.txt");
-        assert!(!flag.get_in(Some(&dir), || false));
-        flag.set_in(Some(&dir), true).unwrap();
-        assert!(flag.get_in(Some(&dir), || false));
-        std::fs::write(dir.join("test-flag.txt"), "0").unwrap();
-        assert!(flag.get_in(Some(&dir), || false));
-        flag.invalidate();
-        assert!(!flag.get_in(Some(&dir), || false));
-        assert!(flag.set_in(None, true).is_err());
-        assert!(!flag.get_in(Some(&dir), || false));
-
-        let num = CachedU8::new("test-num.txt", 60);
-        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 60);
-        num.set_in(Some(&dir), 80, "80").unwrap();
-        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 80);
-        std::fs::write(dir.join("test-num.txt"), "90").unwrap();
-        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 80);
-        num.invalidate();
-        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 90);
-        assert!(num.set_in(None, 50, "50").is_err());
-        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 90);
-
-        assert!(is_writable_in(Some(&dir), "new-file.txt"));
-        assert!(is_writable_in(Some(&dir), "test-flag.txt"));
-        assert!(!is_writable_in(None, "test-flag.txt"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -353,34 +270,6 @@ mod tests {
         assert_eq!(parse_font_substitute("segoe ui,0"), None);
         assert_eq!(parse_font_substitute("Pacifico"), Some("Pacifico"));
         assert_eq!(parse_font_substitute("  JetBrains Mono, 0 "), Some("JetBrains Mono"));
-    }
-
-    #[test]
-    fn custom_ui_font_round_trips_and_leaves_no_temp_files() {
-        let dir = std::env::temp_dir().join(format!("winrust-style-font-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let font_cache = Cached::new("ui-font.txt", None);
-
-        set_custom_ui_font_in(Some(&dir), &font_cache, "JetBrains Mono").unwrap();
-        assert_eq!(font_cache.get_in(Some(&dir), |t| t.and_then(|s| parse_font_substitute(s).map(str::to_string))).as_deref(), Some("JetBrains Mono"));
-        assert_eq!(std::fs::read_to_string(dir.join("ui-font.txt")).unwrap(), "JetBrains Mono");
-
-        std::fs::write(dir.join("ui-font.txt"), "Fira Code").unwrap();
-        assert_eq!(font_cache.get_in(Some(&dir), |t| t.and_then(|s| parse_font_substitute(s).map(str::to_string))).as_deref(), Some("JetBrains Mono"));
-        font_cache.invalidate();
-        assert_eq!(font_cache.get_in(Some(&dir), |t| t.and_then(|s| parse_font_substitute(s).map(str::to_string))).as_deref(), Some("Fira Code"));
-
-        set_custom_ui_font_in(Some(&dir), &font_cache, "").unwrap();
-        assert!(!dir.join("ui-font.txt").exists());
-        assert_eq!(font_cache.get_in(Some(&dir), |t| t.and_then(|s| parse_font_substitute(s).map(str::to_string))), None);
-
-        let leftovers: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

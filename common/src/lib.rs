@@ -10,11 +10,9 @@ mod i18n;
 pub mod audio;
 pub mod apps;
 pub mod autodark;
-pub mod barmenu;
 pub mod brightness;
 pub mod bt;
 pub mod crash;
-pub mod custom_presets;
 pub mod desktop;
 pub mod dpi;
 #[cfg(feature = "dwrite")]
@@ -38,7 +36,6 @@ pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
-pub mod scrollbar;
 pub mod settings;
 pub mod shortcuts;
 pub mod startmenu;
@@ -48,7 +45,7 @@ pub mod tables;
 pub mod task;
 pub mod touch;
 pub mod usage;
-pub mod utf16;
+mod utf16;
 pub mod window_list;
 
 pub use i18n::{Lang, lang, with_language, oem_to_utf8, reload_lang, set_lang};
@@ -87,11 +84,6 @@ pub fn reveal(path: &str) {
 }
 
 pub const THIS_PC: &str = "shell:MyComputerFolder";
-
-pub fn is_this_pc_address(address: &str) -> bool {
-    [THIS_PC, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]
-        .iter().any(|known| address.eq_ignore_ascii_case(known))
-}
 
 /// The Windows build number (19045 = Windows 10 22H2, 22000 and up = Windows 11), read once. 0 if the registry will not say.
 pub fn windows_build() -> u32 {
@@ -320,25 +312,17 @@ mod tests {
         assert_eq!(super::launch::system_program("pwsh"), format!(r"{real_pf}\PowerShell\7\pwsh.exe"));
         assert_eq!(super::install::home(), real_pf_path.join("WinRust"));
         assert_eq!(super::install::self_exe(), real_pf_path.join(r"WinRust\WinRust.exe"));
-        assert_eq!(super::install::version_file(), real_pf_path.join(r"WinRust\version.txt"));
         assert_eq!(
             super::install::component_exe_paths("topbar"),
             vec![real_pf_path.join(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\reshell.exe")]
         );
-        assert_eq!(super::install::installed_components(), super::install::installed_components_in(&real_pf_path));
         assert_eq!(super::style::data_dir(), Some(real_pd_path.join("WinRust")));
         assert_eq!(super::style::data_file("style.txt"), Some(real_pd_path.join(r"WinRust\style.txt")));
         assert_eq!(super::file(), Some(real_pd_path.join(r"WinRust\lang.txt")));
-        assert_eq!(
-            super::apps::own_start_menus(),
-            vec![format!(r"{}\microsoft\windows\start menu\programs\", real_pd.trim_end_matches('\\').to_lowercase())]
-        );
         assert_eq!(super::shortcuts::file(), Some(real_pd_path.join(r"WinRust\shortcuts.txt")));
         assert_eq!(super::shortcuts::program_file(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\topbar.exe"));
         assert!(!super::shortcuts::pf(r"bogus-only\probe.exe"), "bogus ProgramFiles probe must not be found");
         assert_eq!(super::shortcuts::pf(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\topbar.exe").is_file());
-        #[cfg(feature = "apps")]
-        assert_eq!(super::apps::start_menu_bases(), vec![real_pd_path]);
     }
 
     #[test]

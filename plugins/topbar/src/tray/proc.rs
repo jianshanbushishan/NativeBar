@@ -14,10 +14,7 @@ pub(super) fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
 }
 
 pub(crate) fn tray_px() -> i32 {
-    match crate::opt(Opt::TrayIconPx) {
-        0 => 16,
-        v => v.clamp(16, 22) as i32, // the slot is 24 wide
-    }
+    16
 }
 
 pub(crate) fn main_icon_bounds(client: RECT, along: i32) -> RECT {

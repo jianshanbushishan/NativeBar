@@ -22,16 +22,7 @@ thread_local! {
     pub(super) static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static CONNECTING: RefCell<Option<(String, u64, GUID)>> = const { RefCell::new(None) }; // the network being joined, since when and by which adapter: its row animates
     pub(super) static CTX: RefCell<Option<(String, GUID, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name and adapter: the list reorders), x, y (px), opened at
-    pub(super) static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
-    pub(super) static QUERY_GEN: Cell<u64> = const { Cell::new(0) };
     pub(super) static PINNED_GEN: Cell<u64> = const { Cell::new(0) };
-    pub(super) static OPEN_GROUP_GEN: Cell<u64> = const { Cell::new(0) };
-    pub(super) static FILTER_CACHE: RefCell<Option<((u64, u64, u64, u64, u64, u64), Vec<usize>, Seg)>> = const { RefCell::new(None) };
-    pub(super) static SEG: Cell<Seg> = const { Cell::new(Seg { at: 0, n: 0, new: 0 }) }; // the recent apps in the list as it is shown
-    pub(super) static SCROLL: Cell<usize> = const { Cell::new(0) };
-    pub(super) static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
-    pub(super) static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
-    pub(super) static CHOSEN: Cell<bool> = const { Cell::new(false) }; // Start: an arrow explicitly chose SEL; otherwise favourites lead
     pub(super) static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     pub(super) static MENU_X: Cell<i32> = const { Cell::new(0) };
@@ -177,18 +168,6 @@ impl QuickState {
 }
 
 // ---------- window proc ----------
-
-pub(super) unsafe fn query_changed(hw: HWND) {
-    close_start_letters();
-    close_pin_group(hw, false);
-    cancel_pin_drag(true);
-    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-    SCROLL.set(0);
-    SCROLL_Y.set(0);
-    reset_rail_scroll();
-    reset_start_wheel();
-    SEL.set(0);
-}
 
 /// A row of the night light tile's menu, named as on WinRust Settings' Display page.
 pub(super) fn night_step_label(k: u32) -> String {

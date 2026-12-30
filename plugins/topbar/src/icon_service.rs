@@ -30,8 +30,6 @@ pub(crate) struct Icon(Option<Rc<Owned>>);
 
 impl Icon {
     fn new(icon: Owned) -> Self { Self((icon.0 != 0).then(|| Rc::new(icon))) }
-    #[cfg(test)]
-    pub(crate) unsafe fn fixture(raw: HICON) -> Self { Self::new(Owned(raw as usize)) }
     pub(crate) fn or(self, fallback: &Icon) -> Self {
         if self.0.is_none() { fallback.clone() } else { self }
     }
@@ -290,9 +288,8 @@ impl IconService {
             unsafe {
                 InvalidateRect(self.host as HWND, null(), 0);
                 second::invalidate();
-                for popup in [SWWND.get(), thumbs::PVWND.get()] {
-                    if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
-                }
+                let popup = thumbs::PVWND.get();
+                if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
             }
         }
         if self.retry_start.take() {
@@ -310,10 +307,11 @@ impl IconService {
         } else {
             self.request(key.clone(), visible, input);
         }
-        // While a different DPI renders, keep an existing size available.
-        if !visible || key.start() { return Icon::default(); }
-        self.bar.entries.iter().find_map(|(other, e)| match (other, &key) {
-            (Key::Image(a, _), Key::Image(b, _)) if a == b && e.failures == 0 => Some(e.icon.clone()),
+        // While a different DPI or row-density size renders, keep an existing cached size visible.
+        if !visible { return Icon::default(); }
+        let entries = if key.start() { &self.start.entries } else { &self.bar.entries };
+        entries.iter().find_map(|(other, e)| match (other, &key) {
+            (Key::Image(a, _), Key::Image(b, _)) if a == b && e.failures == 0 && e.icon.0.is_some() => Some(e.icon.clone()),
             _ => None,
         }).unwrap_or_default()
     }
@@ -391,6 +389,19 @@ pub(crate) fn window(w: HWND, px: i32) -> Icon {
 
 pub(crate) fn start_icon(path: &[u16], generation: u64, px: i32, visible: bool) -> Icon {
     SERVICE.with_borrow_mut(|s| s.image(Source::Start(path.into(), generation), px, visible, Input::default))
+}
+
+/// Synchronously loads a Start icon into the test cache so headless visual snapshot tests render
+/// real Windows shell/exe icons without creating a live Start window.
+#[cfg(test)]
+pub(crate) unsafe fn preload_start_icon_sync(path: &[u16], generation: u64, px: i32) -> bool {
+    if px <= 0 { return false; }
+    let raw = lnk_icon_at(path, px);
+    let ok = !raw.is_null();
+    SERVICE.with_borrow_mut(|s| {
+        s.start.insert(Key::Image(Source::Start(path.into(), generation), px), Owned(raw as usize));
+    });
+    ok
 }
 
 pub(crate) fn close_start() {
@@ -523,9 +534,8 @@ pub(crate) unsafe fn drain(hwnd: HWND) {
     paint::invalidate_apps(hwnd, &targets);
     if !pins.is_empty() && opt(Opt::OwnMonitor) != 0 { second::invalidate(); } // idle pins mirrored across displays
     if !changed.is_empty() {
-        for popup in [SWWND.get(), thumbs::PVWND.get()] {
-            if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
-        }
+        let popup = thumbs::PVWND.get();
+        if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
     }
 }
 

@@ -1,8 +1,7 @@
 //! Pin tile drop commit handling (reorder, group creation, member extraction).
 
 use super::*;
-use super::nav::{activate_pin_item};
-use super::group::{pt_in_rect};
+use super::group::{activate_pin_item, pt_in_rect};
 use super::drag::{seed_tile_glide, tile_glide_current, top_drop_hit};
 
 pub(in crate::fly) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i32) {
@@ -37,52 +36,52 @@ pub(in crate::fly) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i3
     let now = std::time::Instant::now();
     match d.src {
         PinDragSrc::Top(from) => {
-            let mut layout = lock_pins();
-            let sy = SCROLL_Y.get();
-            let cw = super::layout::pin_column_width(w);
-            let slot_rect = |idx: usize| -> RECT {
-                let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
-                start_node_rect(12 + c * cw, START_HEADER_H + row * PIN_H, 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * PIN_H, sy)
-            };
-            let old_pos: Vec<(String, f32, f32)> = layout.items.iter().enumerate().map(|(i, item)| {
-                let key = pin_item_glide_key(item);
-                let rc = slot_rect(i);
-                if i == from {
-                    (key, (x - (rc.right - rc.left) / 2) as f32, (y - sc(PIN_H) / 2) as f32)
-                } else {
-                    let (gx, gy) = tile_glide_current(&key, now);
-                    (key, rc.left as f32 + gx, rc.top as f32 + gy)
-                }
-            }).collect();
-            let hit_slot = top_drop_hit(&layout, w, from, (x, y)).map(|(_, action, _)| action);
-            let changed = match hit_slot {
-                Some(crate::start_pins::DropAction::StackOn(target)) => {
-                    layout.drop_on_top(from, target, default_group_name()).is_some() || layout.reorder_top(from, target)
-                }
-                Some(crate::start_pins::DropAction::Reorder(target)) => layout.reorder_top(from, target),
-                None if y >= sc(list_y()) && y < sc(start_vp_bottom()) && !layout.items.is_empty() => {
-                    let pin_top = sc(list_y() + START_HEADER_H - sy);
-                    let pin_bot = sc(list_y() + START_HEADER_H + layout.items.len().div_ceil(GRID_COLS) as i32 * PIN_H - sy);
-                    if y >= pin_top && y < pin_bot {
-                        let last = layout.items.len() - 1;
-                        layout.reorder_top(from, last)
+            let b = start_bento::bento_compute();
+            let (old_pos, new_keys) = {
+                let mut layout = lock_pins();
+                let slot_rect = |idx: usize| -> Option<RECT> {
+                    b.pin_tiles.iter().find(|&&(i, _)| i == idx).map(|&(_, lrc)| start_bento::to_phys(lrc))
+                };
+                let old_pos: Vec<(String, f32, f32)> = layout.items.iter().enumerate().filter_map(|(i, item)| {
+                    let rc = slot_rect(i)?;
+                    let key = pin_item_glide_key(item);
+                    if i == from {
+                        Some((key, (x - (rc.right - rc.left) / 2) as f32, (y - (rc.bottom - rc.top) / 2) as f32))
                     } else {
-                        false
+                        let (gx, gy) = tile_glide_current(&key, now);
+                        Some((key, rc.left as f32 + gx, rc.top as f32 + gy))
                     }
+                }).collect();
+                let hit_slot = top_drop_hit(&layout, &b, from, (x, y)).map(|(_, action, _)| action);
+                let pins_rc = start_bento::to_phys(b.pins_card);
+                let changed = match hit_slot {
+                    Some(crate::start_pins::DropAction::StackOn(target)) => {
+                        layout.drop_on_top(from, target, default_group_name()).is_some() || layout.reorder_top(from, target)
+                    }
+                    Some(crate::start_pins::DropAction::Reorder(target)) => layout.reorder_top(from, target),
+                    None if pt_in_rect(pins_rc, x, y) && !layout.items.is_empty() => {
+                        let last = b.pin_tiles.last().map_or(layout.items.len() - 1, |&(i, _)| i);
+                        layout.reorder_top(from, last)
+                    }
+                    None => false,
+                };
+                if changed || d.dirty {
+                    save_pins(&layout);
                 }
-                None => false,
+                let keys: Vec<(usize, String)> = layout.items.iter().enumerate()
+                    .map(|(i, item)| (i, pin_item_glide_key(item)))
+                    .collect();
+                (old_pos, keys)
             };
+            let b_after = start_bento::bento_compute();
             seed_tile_glide(
                 &old_pos,
-                layout.items.iter().enumerate().map(|(i, item)| {
-                    let rc = slot_rect(i);
-                    (pin_item_glide_key(item), rc.left, rc.top)
+                new_keys.into_iter().filter_map(|(i, key)| {
+                    let rc = b_after.pin_tiles.iter().find(|&&(idx, _)| idx == i).map(|&(_, lrc)| start_bento::to_phys(lrc))?;
+                    Some((key, rc.left, rc.top))
                 }),
                 now,
             );
-            if changed || d.dirty {
-                save_pins(&layout);
-            }
         }
         PinDragSrc::Member { group, member } => {
             let scroll_row = OPEN_PIN_GROUP.get().map_or(0, |og| og.scroll_row);

@@ -1,5 +1,5 @@
 //! Built-in style palettes, custom colour overrides, and colour mixing helpers.
-use super::{ALL, Cached, broadcast, data_file, own, read_file, style, try_set_bar_opacity, windows_looks, write_file};
+use super::{ALL, Cached, broadcast, data_file, style, windows_looks, write_file};
 use std::io;
 
 /// Colours of one style, as COLORREF (0x00BBGGRR) like GDI wants them.
@@ -70,10 +70,6 @@ pub const COLOR_NAMES: [&str; 8] = ["bg", "line", "hover", "active", "accent", "
 
 static COLORS: Cached<[u32; 8]> = Cached::new("colors.txt", [u32::MAX; 8]);
 
-pub(super) fn read_colors() -> [u32; 8] {
-    parse_colors(&read_file("colors.txt").unwrap_or_default())
-}
-
 /// `bg=RRGGBB` pairs, one per line or separated by `;`; unknown names and junk are skipped.
 pub(crate) fn parse_colors(text: &str) -> [u32; 8] {
     let mut o = [u32::MAX; 8];
@@ -93,33 +89,22 @@ pub(crate) fn colors_text(c: &[u32; 8], sep: &str) -> String {
 
 /// The user's colours (one per `COLOR_NAMES`, u32::MAX = not set), None when none is set.
 pub fn custom_colors() -> Option<[u32; 8]> {
-    if own::active().is_some() { return None; }
     if let Some(look) = windows_looks::active() {
         return look.colors.iter().any(|&v| v != u32::MAX).then_some(look.colors);
     }
     let c = COLORS.get(|t| parse_colors(t.unwrap_or_default()));
-    c.iter().any(|v| *v != u32::MAX).then_some(c)
-}
-
-/// Sets colour `i` (COLORREF; None = back to the style's own) and broadcasts a repaint.
-pub fn try_set_custom_color(i: usize, c: Option<u32>) -> io::Result<()> {
-    let mut cur = read_colors();
-    cur[i] = c.unwrap_or(u32::MAX);
-    save_colors(cur)
-}
-
-pub fn set_custom_color(i: usize, c: Option<u32>) {
-    let _ = try_set_custom_color(i, c);
-}
-
-/// Back to the style's own colours and opacity.
-pub fn try_reset_custom() -> io::Result<()> {
-    save_colors([u32::MAX; 8])?;
-    try_set_bar_opacity(100)
-}
-
-pub fn reset_custom() {
-    let _ = try_reset_custom();
+    if !c.iter().any(|v| *v != u32::MAX) {
+        return None;
+    }
+    // When AutoDark flips day/night, never apply a saved ColorPreset of the opposite polarity
+    // over the active style (prevents stuck-light nights or unreadable contrast).
+    if let Some((st, _, _)) = crate::autodark::active_look() {
+        let st_dark = !st.light();
+        if super::COLOR_PRESETS.iter().any(|p| p.dark != st_dark && p.colors()[..7] == c[..7]) {
+            return None;
+        }
+    }
+    Some(c)
 }
 
 /// A successful single-file transaction can publish directly from its bytes.
@@ -127,7 +112,7 @@ pub(crate) fn publish_colors(text: &str) {
     COLORS.store(parse_colors(text));
 }
 
-pub(super) fn save_colors_quiet(c: [u32; 8]) -> io::Result<()> {
+fn save_colors_quiet(c: [u32; 8]) -> io::Result<()> {
     let text = colors_text(&c, "\n");
     let f = data_file("colors.txt").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
     if !text.is_empty() || f.exists() {
@@ -149,13 +134,20 @@ pub fn icon_ink() -> u32 {
     custom_colors().map(|c| c[7]).filter(|&c| c != u32::MAX).unwrap_or(pal().text)
 }
 
-/// A raised surface (a card, a tile): pure white on the light style, a step up from the background on the dark ones.
+/// A raised surface (a card, a tile): paper-white on light themes, a subtle lift on dark ones.
 pub fn card() -> u32 {
-    if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, pal().text, 0.06) }
+    if style().light() {
+        super::active_preset().map_or(rgb(255, 255, 255), |p| p.paper)
+    } else {
+        mix(pal().bg, pal().text, 0.06)
+    }
 }
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
+    if let Some(pr) = super::active_preset() {
+        return if pr.dark { pr.paper } else { rgb(255, 255, 255) };
+    }
     if style().light() || dark(pal().accent) { rgb(255, 255, 255) } else { pal().bg }
 }
 

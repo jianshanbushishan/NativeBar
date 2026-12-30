@@ -52,11 +52,6 @@ pub fn devices(mic: bool) -> Vec<Dev> {
     (0..unsafe { col.GetCount() }.unwrap_or(0)).filter_map(|i| unsafe { col.Item(i).ok() }).filter_map(|d| dev_id(&d).map(|id| Dev { default: Some(&id) == cur.as_ref(), name: dev_name(&d), id })).collect()
 }
 
-/// The default device's name ("—" without one).
-pub fn default_name(mic: bool) -> String {
-    default_device(mic).map_or("—".into(), |d| dev_name(&d))
-}
-
 /// The processes that play or record sound now, on any device. None: Windows did not say. For a thread of its own: it initializes COM.
 pub fn playing() -> Option<std::collections::HashSet<u32>> {
     unsafe {

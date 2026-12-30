@@ -236,4 +236,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_mymusic_color_preset_meets_wcag_aa_and_aaa() {
+        for preset in style::COLOR_PRESETS {
+            let p = Pal {
+                bg: preset.top,
+                line: preset.rail,
+                hover: preset.hover,
+                active: preset.light,
+                accent: preset.accent,
+                text: preset.ink,
+                dim: preset.sec,
+            };
+            let tok = Tokens::from_palette(preset.style(), p, false, false, 1.25, 100);
+            assert_eq!(tok.is_light, !preset.dark, "polarity mismatch for {}", preset.id);
+            let primary_cr = contrast_ratio(tok.ink_primary, tok.bg_card);
+            let secondary_cr = contrast_ratio(tok.ink_secondary, tok.bg_card);
+            let accent_cr = contrast_ratio(tok.on_accent, tok.accent);
+            assert!(primary_cr >= 7.0, "{} primary contrast {primary_cr}", preset.id);
+            assert!(secondary_cr >= 4.5, "{} secondary contrast {secondary_cr}", preset.id);
+            assert!(accent_cr >= 4.5, "{} on_accent contrast {accent_cr}", preset.id);
+        }
+    }
 }

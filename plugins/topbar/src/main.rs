@@ -27,9 +27,7 @@ mod autodark_rt; // 3-mode AutoDark runtime scheduler & sandbox trial lease
 mod icon_contrast;
 mod icon_service;
 mod system_theme;
-mod widgets; // built-in CPU/RAM/GPU/network pills on the bar
 mod fly;
-mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
 mod quick;
 mod surface;
@@ -37,6 +35,7 @@ mod tray;
 mod tray_icon; // the NIF_ICON rule, testable without Windows
 mod link; // the network icon's state: which connection is in use (pure, tested on the host)
 mod status;
+mod wmi;
 mod run;
 mod lang;
 mod settings;
@@ -49,26 +48,25 @@ mod barmon; // which monitor hosts the main bar (topbar-bar-monitor.txt)
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testable on the host
 mod start_prefs; // live Start layout/grouping preferences
-mod start_index; // locale-aware first-letter index and navigation arithmetic (pure, tested)
 mod dropopen; // what a drop on an app's button does: pure, testable on the host
 mod notif; // notifications above the calendar
 mod lunar; // offline Chinese lunar calendar (1901-2100), solar terms, and festivals
 mod todo; // persistent To-Do items with scheduled HH:MM reminders
 mod pomodoro; // simplified 25m/5m Pomodoro timer engine
+mod poetry; // curated offline classical Chinese poetry deck for Start Menu
+mod weather; // Start Menu weather card with city presets, local cache & async Open-Meteo
+mod countdown; // upcoming festival/solar-term & custom countdowns for Calendar flyout
+mod scratchpad; // persistent quick scratchpad for optional Start Menu card
+mod user_avatar; // Start Menu footer circular user portrait & display name
 mod lowbat; // the low battery notice without Explorer: once a level, the rule is pure
 mod quiet; // "Do not disturb"
-mod barmenu; // the bar's right-click menu: which items it has, in what order
 mod thumbs;
 mod fit;
 mod preview_material;
-mod wmi;
 mod grouping; // which windows share one taskbar button
 mod geometry;
 mod options;
 mod popups;
-mod outside_click;
-mod switcher;
-mod switcher_hover; // when an Alt+Tab hover may take the selection
 mod taskbar;
 mod placement;
 mod desk_icons;
@@ -78,7 +76,6 @@ mod buttons;
 mod power;
 mod anim;
 mod edge;
-mod dim;
 mod fullscreen;
 mod activate;
 mod attention;
@@ -106,7 +103,6 @@ mod resident_tests;
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
-use switcher::*;
 use taskbar::*;
 use placement::*;
 use apps::*;

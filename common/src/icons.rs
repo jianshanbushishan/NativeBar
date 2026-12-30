@@ -1,16 +1,11 @@
 //! Window icons that follow the style and the chosen variant (A, B, C; %ProgramData%\WinRust\icons.txt). Each program
 //! carries them as resources `id * 100 + variant * 10 + look`, drawn by scripts/make-icons.mjs; `id` is its plain icon's.
 use crate::style::{Style, style};
-use std::path::PathBuf;
 use windows_sys::Win32::{
     Foundation::HWND,
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_GETICON, WM_SETICON},
 };
-
-pub fn file() -> Option<PathBuf> {
-    crate::style::data_file("icons.txt")
-}
 
 fn parse(s: &str) -> u8 {
     match s.trim() {
@@ -23,15 +18,6 @@ fn parse(s: &str) -> u8 {
 /// 0 = A, 1 = B, 2 = C (the default, as the exe icons are).
 pub fn variant() -> u8 {
     parse(&crate::style::read_file("icons.txt").unwrap_or_default())
-}
-
-/// The caller announces it with `style::broadcast()`.
-pub fn try_set_variant(v: u8) -> std::io::Result<()> {
-    crate::style::write_file("icons.txt", ["a", "b", "c"][v.min(2) as usize])
-}
-
-pub fn set_variant(v: u8) {
-    let _ = try_set_variant(v);
 }
 
 // 0 = dark, 1 = light (matching scripts/make-icons.mjs)

@@ -8,19 +8,11 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         clear_toggle();
     }
     match h {
-        POMO if left => if opt(Opt::PomoPill) != 0 && !crate::pomodoro::snapshot().active() {
-            crate::pomodoro::toggle_run();
-            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
-        } else {
-            fly::toggle_click(fly::Kind::Cal);
-        },
-        TODO_PILL if left => fly::toggle_click(fly::Kind::Cal),
-        TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
+        TASKVIEW if left => keys(&[VK_LWIN, VK_TAB]),
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
-        TASKVIEW if left => toggle_task_grid(),
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I if left => if let Some(k) = tray_click_kind(WIFI_I, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
+        WIFI_I if left => if let Some(k) = tray_click_kind(h) { fly::toggle_click(k); },
         WIFI_I => match net_right_click(quick::has_wifi()) {
             NetRightClick::WifiFlyout => fly::toggle_click(fly::Kind::Wifi),
             NetRightClick::SettingsMenu => {
@@ -39,18 +31,10 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 fly::speaker_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), VOL_I));
             }
         }
-        VOL_I | BAT_I => if let Some(k) = tray_click_kind(h, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
+        VOL_I | BAT_I => if let Some(k) = tray_click_kind(h) { fly::toggle_click(k); },
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)),
         SHOWDESK if left => winrust_common::desktop::toggle(),
-        KEYB if left => fly::touch_keyboard(),
-        TRASH if left => { open(&wide("shell:RecycleBinFolder")); }
-        TRASH => {
-            let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ar: "إفراغ سلة المحذوفات", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик", pl: "Opróżnij Kosz"))];
-            fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TRASH), None, items, |_| {
-                crate::shared::spawn(|| _ = unsafe { windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(null_mut(), null(), 0) });
-            });
-        }
         GEAR => bar_settings(),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
@@ -93,7 +77,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                             if let Some((w, _)) = hidden {
                                 let cmd = if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW };
                                 ShowWindowAsync(w, cmd);
-                                here::bring_here(w);
+                                bring(w);
                             }
                         } else {
                             open(&lnk);
@@ -105,7 +89,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                     clear_toggle();
                     if !click_group(&wins) {
                         let bar = BAR.load(Relaxed) as HWND;
-                        if opt(Opt::MenuClick) != 0 || !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
+                        if !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
                             app_menu(bar, h);
                         }
                     }
@@ -142,11 +126,9 @@ unsafe fn is_desktop_window(h: HWND) -> bool {
 }
 
 /// Which flyout a click on a system-tray icon opens.
-pub(crate) fn tray_click_kind(slot: i32, classic: bool) -> Option<fly::Kind> {
+pub(crate) fn tray_click_kind(slot: i32) -> Option<fly::Kind> {
     match slot {
-        VOL_I => Some(if classic { fly::Kind::Volume } else { fly::Kind::Quick }),
-        WIFI_I => Some(if classic { fly::Kind::Wifi } else { fly::Kind::Quick }),
-        BAT_I => Some(fly::Kind::Quick),
+        VOL_I | WIFI_I | BAT_I => Some(fly::Kind::Quick),
         _ => None,
     }
 }
@@ -156,15 +138,12 @@ mod tray_click_tests {
     use super::*;
 
     #[test]
-    fn tray_click_dispatch_separates_flyouts_only_in_classic_mode() {
+    fn tray_click_dispatch_opens_quick_settings() {
         for slot in [VOL_I, WIFI_I, BAT_I] {
-            assert_eq!(tray_click_kind(slot, false), Some(fly::Kind::Quick));
+            assert_eq!(tray_click_kind(slot), Some(fly::Kind::Quick));
         }
-        assert_eq!(tray_click_kind(VOL_I, true), Some(fly::Kind::Volume));
-        assert_eq!(tray_click_kind(WIFI_I, true), Some(fly::Kind::Wifi));
-        assert_eq!(tray_click_kind(BAT_I, true), Some(fly::Kind::Quick));
-        assert_eq!(tray_click_kind(CLOCK, true), None);
-        assert_eq!(tray_click_kind(NONE, false), None);
+        assert_eq!(tray_click_kind(CLOCK), None);
+        assert_eq!(tray_click_kind(NONE), None);
     }
 }
 

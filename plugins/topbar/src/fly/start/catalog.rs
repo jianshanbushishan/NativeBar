@@ -4,7 +4,7 @@ use super::*;
 use super::loader::Apartment;
 
 /// The Start menu folder a shortcut sits in (the first one below "Programs").
-pub(in crate::fly) fn group_of(path: &str) -> Option<&str> {
+pub(super) fn group_of(path: &str) -> Option<&str> {
     path.split_once(r"\Start Menu\Programs\")?.1.split_once('\\').map(|p| p.0)
 }
 
@@ -14,11 +14,6 @@ pub(in crate::fly) enum Shown {
     App,
     Tool, // one of Windows' own tools: in the Windows Tools folder, as Windows 11 keeps them
     No,   // a manual, web link, installer or uninstaller: Windows' Start does not list it
-}
-
-/// The folder row Windows 11 has in place of Administrative Tools, Accessories, System Tools and Windows PowerShell.
-pub(super) fn windows_tools() -> &'static str {
-    t!("Инструменты Windows", "Windows Tools", ar: "أدوات Windows", ja: "Windows ツール", pt: "Ferramentas do Windows", zh: "Windows 工具", es: "Herramientas de Windows", de: "Windows-Tools", fr: "Outils Windows", tr: "Windows Araçları", tw: "Windows 工具", ko: "Windows 도구", uk: "Інструменти Windows", pl: "Narzędzia Windows")
 }
 
 /// How Windows' own Start shows an entry. `folder`: its Start menu folder (None at the top), `target`: what it opens, in lower
@@ -88,31 +83,6 @@ fn folder_target(id: &str, roots: &mut std::collections::HashMap<String, String>
         roots.entry(guid.to_string()).or_insert(s?)
     }};
     Some(format!(r"{base}\{rest}").to_lowercase())
-}
-
-/// The list with nothing typed: `first` (the pinned apps), then loose apps and folders A to Z; the open folder's apps under it.
-/// `keys[i]`: (the folder entry i is listed under, the folder whose row entry i is).
-pub(in crate::fly) fn grouped(keys: &[(Option<&str>, Option<&str>)], first: Vec<usize>, open: &str) -> Vec<usize> {
-    // A folder row may follow its children. Index all rows, even those already listed in first.
-    let rows: std::collections::HashSet<&str> = keys.iter().filter_map(|k| k.1).collect();
-    let mut pinned = vec![false; if first.is_empty() { 0 } else { keys.len() }];
-    for &i in &first {
-        if let Some(slot) = pinned.get_mut(i) {
-            *slot = true;
-        }
-    }
-    let listed = |i: usize| pinned.get(i).copied().unwrap_or(false);
-    let mut v = first;
-    for (i, &(parent, row)) in keys.iter().enumerate() {
-        if listed(i) || parent.is_some_and(|g| rows.contains(g)) {
-            continue;
-        }
-        v.push(i);
-        if row == Some(open) {
-            v.extend((0..keys.len()).filter(|&k| keys[k].0 == row && !listed(k)));
-        }
-    }
-    v
 }
 
 // Resolve shortcut aliases while the Start Menu folders are still being read.

@@ -10,41 +10,40 @@ fn tray_order(p: ConfigPatch) -> ConfigPatch {
     p.reset_tray_rules().user_file("topbar-tray.txt", None).user_file("topbar-overflow-order.txt", None)
 }
 
-fn behavior(p: ConfigPatch) -> ConfigPatch {
-    preferences::reset(p).user_file("topbar-barmenu.txt", None).user_file("topbar-lock.txt", None)
+fn start_bento_defaults(p: ConfigPatch) -> ConfigPatch {
+    p.start_pin_cols(4).start_pin_rows(2)
+        .start_weather(true).start_poetry(true).start_pomo(true).start_todo(true)
+        .start_media(false).start_note(false)
+        .start_weather_city(0)
 }
 
 pub(super) fn patch(tab: usize) -> ConfigPatch {
     let p = ConfigPatch::default();
     let (mut patch, options): (_, &[Opt]) = match tab {
         0 => (p.style(st::Style::Win11Dark).colors([u32::MAX; 8]).opacity(88)
-            .corners(st::Corners::Style).autodark(autodark::AutoDarkConfig::default()), &[Opt::PreviewGlass, Opt::FlatBar, Opt::DimIdle, Opt::DimStrength, Opt::DimDelay]),
+            .corners(st::Corners::Style).autodark(autodark::AutoDarkConfig::default()), &[
+                Opt::StartOpacity, Opt::CalOpacity, Opt::IndicatorStyle,
+            ]),
         1 => (monitors(p.reset_side().bar_size(1).icon_size(60)
-            .autohide(st::AutoHide::Off).floating(false).alttab_per_monitor(false)), &[
-                Opt::HideDelay, Opt::HideSlide, Opt::FitContent, Opt::Spacing, Opt::SideTitles,
-                Opt::FloatDock, Opt::DockSpace, Opt::AppIconPx, Opt::OwnMonitor, Opt::AltTabPointer,
-                Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray,
-                Opt::SecondNoClock, Opt::SecondNoWidgets
+            .autohide(st::AutoHide::Off).floating(false)
+            .align_left(!i18n::win11()).start_left(false)), &[
+                Opt::FitContent, Opt::Spacing, Opt::SideTitles, Opt::OwnMonitor,
+                Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock,
             ]),
-        2 => (p.align_left(!i18n::win11()).start_left(false), &[
-                Opt::StartFirst, Opt::StartLogo, Opt::StartGrid, Opt::StartAll, Opt::StartRecent,
-                Opt::NoStartPins, Opt::NoStartSearch, Opt::HideStartPower, Opt::NoPowerConfirm,
-                Opt::NoTaskView, Opt::RecycleBin, Opt::Keyboard
+        2 => (start_bento_defaults(p.user_file(clock_format::FILE, None)), &[
+                Opt::StartLogo, Opt::HideStartPower, Opt::NoTaskView,
+                Opt::NoClock, Opt::ShowLunar, Opt::CalNoNotifs,
             ]),
-        3 => (p, &[Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats, Opt::PomoPill, Opt::TodoPill]),
-        4 => (p.user_file(clock_format::FILE, None), &[Opt::NoClock, Opt::ShowLunar, Opt::CalNoNotifs, Opt::CalJump]),
-        5 => (tray_order(p.tray_all(false)), &[Opt::TrayIconPx]),
-        6 => (behavior(p), &[
-                Opt::NeverCombine, Opt::JoinCopies, Opt::IndicatorStyle, Opt::MidNew, Opt::GroupClick,
-                Opt::MenuClick, Opt::PreviewDelay, Opt::WheelWindow, Opt::WheelVolIcon, Opt::WheelBright,
-                Opt::DragCancel, Opt::NoKill, Opt::NoVolKeys, Opt::NoWinNum, Opt::ClassicFlyouts,
-                Opt::Attention, Opt::BigAltTab, Opt::NoAltHover, Opt::NoToasts, Opt::NoLowBattery,
-                Opt::NoMenuHints, Opt::OpenHere, Opt::NoGameSilent, Opt::BatterySaver, Opt::PrivacyMode
+        3 => (tray_order(p.tray_all(false)), &[]),
+        4 => return p.reset_shortcuts(),
+        5 => (p.user_file("topbar-lock.txt", None).font(""), &[
+                Opt::NeverCombine, Opt::MidNew, Opt::GroupClick, Opt::WheelBright, Opt::FontPct,
             ]),
-        7 => return p.reset_shortcuts(),
         _ => {
-            let mut all = behavior(tray_order(monitors(p.reset_style().reset_shortcuts())))
-                .user_file(clock_format::FILE, None).user_file(r"WinRust\tray-privacy.txt", None);
+            let mut all = start_bento_defaults(tray_order(monitors(p.reset_style().reset_shortcuts())))
+                .user_file(clock_format::FILE, None)
+                .user_file("topbar-lock.txt", None)
+                .font("");
             for (o, _) in crate::OPTS { all = all.opt(o, 0); }
             return all;
         }

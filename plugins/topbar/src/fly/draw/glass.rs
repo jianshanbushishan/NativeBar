@@ -1,0 +1,523 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+//! Curated frosted-glass material tokens, linear gradients, and multi-pass feathered shadows
+//! matching the WinRust V2 design specification across all 12 MyMusic themes and 4 built-in styles.
+
+use super::*;
+use windows_sys::Win32::Graphics::GdiPlus::{
+    GdipCreateLineBrush, GdipCreateLineBrushFromRectWithAngle, GdipFillPath,
+    GdipSetLinePresetBlend, GpLineGradient, PointF, RectF, WrapModeTileFlipXY,
+};
+
+/// Complete semantic glass-surface color table for the active theme.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::fly::draw) struct GlassTokens {
+    pub(in crate::fly::draw) dark: bool,
+    pub(in crate::fly::draw) accent: u32,
+    pub(in crate::fly::draw) hot: u32,
+    pub(in crate::fly::draw) on_accent: u32,
+    pub(in crate::fly::draw) ink: u32,
+    pub(in crate::fly::draw) sec: u32,
+    pub(in crate::fly::draw) rail: u32,
+    pub(in crate::fly::draw) shell_top: u32,
+    pub(in crate::fly::draw) shell_bot: u32,
+    pub(in crate::fly::draw) shell_dwm_border: u32,
+    pub(in crate::fly::draw) shell_rim_argb: u32,
+    pub(in crate::fly::draw) shell_spec_argb: u32,
+    pub(in crate::fly::draw) cabin_bg: u32,
+    pub(in crate::fly::draw) footer_bg: u32,
+    pub(in crate::fly::draw) divider: u32,
+    pub(in crate::fly::draw) card_bg: u32,
+    pub(in crate::fly::draw) card_border: u32,
+    pub(in crate::fly::draw) card_spec_argb: u32,
+    pub(in crate::fly::draw) weather_from: u32,
+    pub(in crate::fly::draw) weather_to: u32,
+    pub(in crate::fly::draw) poem_from: u32,
+    pub(in crate::fly::draw) poem_to: u32,
+    pub(in crate::fly::draw) seal_bg: u32,
+    pub(in crate::fly::draw) seal_ink: u32,
+    pub(in crate::fly::draw) seal_border: u32,
+    pub(in crate::fly::draw) seal_inner: u32,
+    pub(in crate::fly::draw) hover_shell: u32,
+    pub(in crate::fly::draw) hover_card: u32,
+    pub(in crate::fly::draw) pill_bg: u32,
+    pub(in crate::fly::draw) pill_accent_bg: u32,
+    pub(in crate::fly::draw) pill_accent_border: u32,
+    pub(in crate::fly::draw) row_linked_bg: u32,
+    pub(in crate::fly::draw) row_linked_border: u32,
+    pub(in crate::fly::draw) time_chip_bg: u32,
+}
+
+pub(in crate::fly::draw) fn argb(c: u32, alpha: u8) -> u32 {
+    ((alpha as u32) << 24) | ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255)
+}
+
+/// Computes the full V2 frosted-glass token set from the active MyMusic preset (or built-in style).
+pub(in crate::fly::draw) fn glass_tokens() -> GlassTokens {
+    let p = pal();
+    let light = style().light();
+    let (dark, accent, hot, light_tint, top, bot, paper, ink, sec, rail, hover) =
+        match winrust_common::style::active_preset() {
+            Some(pr) => (
+                pr.dark, pr.accent, pr.hot, pr.light, pr.top, pr.bottom, pr.paper,
+                pr.ink, pr.sec, pr.rail, pr.hover,
+            ),
+            None => {
+                let [r, g, b, _] = p.bg.to_le_bytes().map(u32::from);
+                let dark = !light || (r * 299 + g * 587 + b * 114 < 128_000);
+                let paper = if !dark { rgb(255, 255, 255) } else { mix(p.bg, rgb(0, 0, 0), 0.24) };
+                let bot = if !dark { mix(p.bg, paper, 0.55) } else { mix(p.bg, rgb(0, 0, 0), 0.14) };
+                let lt = mix(p.bg, p.accent, if !dark { 0.12 } else { 0.22 });
+                let hot = mix(p.accent, if dark { rgb(255, 255, 255) } else { rgb(0, 0, 0) }, 0.14);
+                (dark, p.accent, hot, lt, p.bg, bot, paper, p.text, p.dim, p.line, p.hover)
+            }
+        };
+
+    let shell_mid = mix(top, bot, 0.45);
+    let on_acc = if dark { paper } else { rgb(255, 255, 255) };
+
+    if !dark {
+        let cabin_bg = mix(shell_mid, paper, 0.58);
+        let footer_bg = mix(shell_mid, paper, 0.64);
+        let card_bg = mix(shell_mid, paper, 0.90);
+        let card_border = mix(card_bg, rail, 0.72);
+        let divider = mix(shell_mid, rail, 0.75);
+        let weather_from = mix(paper, light_tint, 0.92);
+        let weather_to = mix(shell_mid, paper, 0.92);
+        let poem_from = mix(shell_mid, paper, 0.95);
+        let poem_to = mix(shell_mid, bot, 0.88);
+        let seal_base = rgb(184, 52, 44);
+        let seal_ink = rgb(178, 51, 43);
+        GlassTokens {
+            dark: false,
+            accent,
+            hot,
+            on_accent: on_acc,
+            ink,
+            sec,
+            rail,
+            shell_top: top,
+            shell_bot: bot,
+            shell_dwm_border: mix(top, rail, 0.52),
+            shell_rim_argb: argb(rgb(255, 255, 255), 184),
+            shell_spec_argb: argb(rgb(255, 255, 255), 225),
+            cabin_bg,
+            footer_bg,
+            divider,
+            card_bg,
+            card_border,
+            card_spec_argb: argb(rgb(255, 255, 255), 190),
+            weather_from,
+            weather_to,
+            poem_from,
+            poem_to,
+            seal_bg: mix(poem_from, seal_base, 0.10),
+            seal_ink,
+            seal_border: mix(poem_from, seal_ink, 0.38),
+            seal_inner: mix(poem_from, seal_ink, 0.14),
+            hover_shell: mix(cabin_bg, hover, 0.82),
+            hover_card: mix(card_bg, top, 0.52),
+            pill_bg: mix(cabin_bg, paper, 0.68),
+            pill_accent_bg: mix(card_bg, accent, 0.12),
+            pill_accent_border: mix(card_bg, accent, 0.28),
+            row_linked_bg: mix(card_bg, accent, 0.11),
+            row_linked_border: mix(card_bg, accent, 0.27),
+            time_chip_bg: mix(card_bg, top, 0.62),
+        }
+    } else {
+        // Dark themes: obsidian recessed cards & delicate white luminous hairlines (exact V2 CSS)
+        let cabin_bg = mix(shell_mid, paper, 0.44);
+        let footer_bg = mix(shell_mid, paper, 0.54);
+        let card_bg = mix(top, paper, 0.68);
+        let card_border = mix(card_bg, rgb(255, 255, 255), 0.085);
+        let divider = mix(shell_mid, rgb(255, 255, 255), 0.085);
+        let weather_from = mix(card_bg, accent, 0.16);
+        let weather_to = card_bg;
+        let poem_from = card_bg;
+        let poem_to = mix(top, paper, 0.28);
+        let seal_base = rgb(186, 62, 54);
+        let seal_ink = rgb(234, 133, 125);
+        GlassTokens {
+            dark: true,
+            accent,
+            hot,
+            on_accent: on_acc,
+            ink,
+            sec,
+            rail,
+            shell_top: top,
+            shell_bot: bot,
+            shell_dwm_border: mix(top, rgb(255, 255, 255), 0.14),
+            shell_rim_argb: argb(rgb(255, 255, 255), 28),
+            shell_spec_argb: argb(rgb(255, 255, 255), 42),
+            cabin_bg,
+            footer_bg,
+            divider,
+            card_bg,
+            card_border,
+            card_spec_argb: argb(rgb(255, 255, 255), 24),
+            weather_from,
+            weather_to,
+            poem_from,
+            poem_to,
+            seal_bg: mix(poem_from, seal_base, 0.22),
+            seal_ink,
+            seal_border: mix(poem_from, seal_ink, 0.42),
+            seal_inner: mix(poem_from, seal_ink, 0.16),
+            hover_shell: mix(cabin_bg, rgb(255, 255, 255), 0.075),
+            hover_card: mix(card_bg, rgb(255, 255, 255), 0.07),
+            pill_bg: mix(card_bg, rgb(255, 255, 255), 0.065),
+            pill_accent_bg: mix(card_bg, accent, 0.15),
+            pill_accent_border: mix(card_bg, accent, 0.32),
+            row_linked_bg: mix(card_bg, accent, 0.13),
+            row_linked_border: mix(card_bg, accent, 0.30),
+            time_chip_bg: mix(card_bg, rgb(255, 255, 255), 0.075),
+        }
+    }
+}
+
+unsafe fn build_round_path(x: f32, y: f32, w: f32, h: f32, diam: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+        return null_mut();
+    }
+    if diam <= 0.5 {
+        windows_sys::Win32::Graphics::GdiPlus::GdipAddPathRectangle(path, x, y, w, h);
+    } else {
+        let d = diam.min(w).min(h).max(1.0);
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+    }
+    path
+}
+
+/// Draws a true multi-pass feathered drop shadow (replacing the old harsh opaque bottom bar).
+pub(in crate::fly::draw) unsafe fn draw_soft_shadow(dc: HDC, rc: RECT, diam: i32, dark: bool, popover: bool) {
+    let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+
+    let s = SCALE.get().max(0.5);
+    let d0 = if style().square() { 0.0 } else { diam as f32 };
+    let tint = if dark { rgb(0, 0, 0) } else { rgb(30, 24, 18) };
+
+    // Concentric feathered layers: cards cast a tight downward ambient lift (CSS `0 4px 16px -8px`)
+    // without fuzzy horizontal halo bleed; popovers cast a wider floating elevation shadow.
+    let layers: &[(f32, f32, u8)] = match (popover, dark) {
+        (false, false) => &[
+            (0.8, 3.8, 2),
+            (0.4, 2.8, 3),
+            (0.0, 1.8, 5),
+            (-0.4, 1.0, 7),
+        ],
+        (false, true) => &[
+            (1.2, 4.2, 6),
+            (0.6, 3.0, 12),
+            (0.0, 1.9, 18),
+            (-0.4, 1.0, 26),
+        ],
+        (true, false) => &[
+            (7.0, 10.5, 3),
+            (5.0, 8.0, 5),
+            (3.2, 5.5, 8),
+            (1.8, 3.6, 11),
+            (0.6, 2.0, 15),
+            (0.0, 1.0, 16),
+        ],
+        (true, true) => &[
+            (8.0, 11.5, 9),
+            (5.8, 8.5, 15),
+            (3.8, 6.0, 22),
+            (2.0, 3.8, 32),
+            (0.8, 2.0, 42),
+            (0.0, 1.0, 50),
+        ],
+    };
+
+    for &(spread, dy, a) in layers {
+        let sp = spread * s;
+        let oy = dy * s;
+        let sx = rc.left as f32 - sp;
+        let sy = rc.top as f32 + oy - sp * 0.35;
+        let sw = w + sp * 2.0;
+        let sh = h + sp * 1.15;
+        let sd = if d0 > 0.0 { d0 + sp * 1.4 } else { 0.0 };
+        let path = build_round_path(sx, sy, sw, sh, sd);
+        if !path.is_null() {
+            let mut br: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(argb(tint, a), &mut br) == 0 && !br.is_null() {
+                GdipFillPath(g, br as *mut GpBrush, path);
+                GdipDeleteBrush(br as *mut GpBrush);
+            }
+            GdipDeletePath(path);
+        }
+    }
+    GdipDeleteGraphics(g);
+}
+
+/// Draws a smooth horizontal 1px specular catchlight (`transparent -> color -> transparent`).
+pub(in crate::fly::draw) unsafe fn draw_top_catchlight(dc: HDC, left: i32, right: i32, y: i32, spec_argb: u32) {
+    if right - left < 8 || (spec_argb >> 24) == 0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    let p1 = PointF { X: left as f32, Y: y as f32 };
+    let p2 = PointF { X: right as f32, Y: y as f32 };
+    let clear = spec_argb & 0x00FF_FFFF;
+    let mut br: *mut GpLineGradient = null_mut();
+    if GdipCreateLineBrush(&p1, &p2, clear, clear, WrapModeTileFlipXY, &mut br) == 0 && !br.is_null() {
+        let cols = [clear, spec_argb, spec_argb, clear];
+        let pos = [0.0f32, 0.22, 0.78, 1.0];
+        GdipSetLinePresetBlend(br, cols.as_ptr(), pos.as_ptr(), 4);
+        windows_sys::Win32::Graphics::GdiPlus::GdipFillRectangle(
+            g,
+            br as *mut GpBrush,
+            left as f32,
+            y as f32,
+            (right - left) as f32,
+            1.0,
+        );
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    GdipDeleteGraphics(g);
+}
+
+/// Fills a rounded (or square when `diam == 0`) rectangle with a linear gradient at `angle_deg`
+/// (CSS degrees converted: GDI+ 0° = left->right, 90° = top->bottom).
+pub(in crate::fly::draw) unsafe fn fill_gradient_round(
+    dc: HDC,
+    rc: RECT,
+    c1: u32,
+    c2: u32,
+    angle_deg: f32,
+    diam: i32,
+) {
+    let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        fill(dc, rc, c1, diam);
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let rf = RectF { X: rc.left as f32 - 0.5, Y: rc.top as f32 - 0.5, Width: w + 1.0, Height: h + 1.0 };
+    let mut br: *mut GpLineGradient = null_mut();
+    if GdipCreateLineBrushFromRectWithAngle(
+        &rf,
+        argb(c1, 255),
+        argb(c2, 255),
+        angle_deg,
+        0,
+        WrapModeTileFlipXY,
+        &mut br,
+    ) == 0 && !br.is_null()
+    {
+        let d = if style().square() { 0.0 } else { diam as f32 };
+        let path = build_round_path(rc.left as f32, rc.top as f32, w, h, d);
+        if !path.is_null() {
+            GdipFillPath(g, br as *mut GpBrush, path);
+            GdipDeletePath(path);
+        }
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    GdipDeleteGraphics(g);
+}
+
+/// Draws a full V2 frosted glass card: feathered soft shadow + solid or gradient fill +
+/// crisp 1px antialiased hairline border + subtle top specular catchlight.
+pub(in crate::fly::draw) unsafe fn draw_glass_card(
+    dc: HDC,
+    rc: RECT,
+    fill_from: u32,
+    fill_to: u32,
+    angle_deg: f32,
+    border_col: u32,
+    diam: i32,
+    gt: &GlassTokens,
+) {
+    draw_soft_shadow(dc, rc, diam, gt.dark, false);
+    if fill_from == fill_to {
+        fill(dc, rc, fill_from, diam);
+    } else {
+        fill_gradient_round(dc, rc, fill_from, fill_to, angle_deg, diam);
+    }
+    // Crisp 1px antialiased border on top (avoids double-inset corner halo artifacts)
+    let stroke_rc = RECT { left: rc.left, top: rc.top, right: rc.right - 1, bottom: rc.bottom - 1 };
+    fill_outline_alpha(dc, stroke_rc, 0, argb(border_col, 255), 1.0, diam);
+    // Subtle top specular catchlight
+    let pad = (diam / 2).clamp(sc(8), ((rc.right - rc.left) / 4).max(sc(8)));
+    if rc.right - rc.left > pad * 2 + 6 {
+        draw_top_catchlight(dc, rc.left + pad, rc.right - pad, rc.top + 1, gt.card_spec_argb);
+    }
+}
+
+/// Draws a clean hairline-bordered rounded chip or button (no drop shadow).
+pub(in crate::fly::draw) unsafe fn draw_bordered_pill(
+    dc: HDC,
+    rc: RECT,
+    bg: u32,
+    border: u32,
+    diam: i32,
+) {
+    fill(dc, rc, bg, diam);
+    let stroke_rc = RECT { left: rc.left, top: rc.top, right: rc.right - 1, bottom: rc.bottom - 1 };
+    fill_outline_alpha(dc, stroke_rc, 0, argb(border, 255), 1.0, diam);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_tokens_produce_distinct_layered_surfaces_for_every_preset() {
+        for pr in winrust_common::style::COLOR_PRESETS {
+            assert_ne!(pr.top, pr.paper, "preset {} top vs paper", pr.id);
+        }
+        let gt = glass_tokens();
+        assert_ne!(gt.card_bg, gt.ink);
+        assert_ne!(gt.accent, gt.on_accent);
+    }
+
+    #[test]
+    #[ignore = "writes visual inspection PNGs when WINRUST_SNAP_DIR is set"]
+    fn render_v2_visual_snapshots() {
+        let Some(out_dir) = std::env::var_os("WINRUST_SNAP_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        assert!(
+            std::env::var_os("WINRUST_TEST_ROOT").is_some(),
+            "set WINRUST_TEST_ROOT to an isolated temp dir so snapshots never touch C:\\ProgramData\\WinRust"
+        );
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let test_root = std::path::PathBuf::from(std::env::var_os("WINRUST_TEST_ROOT").unwrap());
+        let _ = std::fs::create_dir_all(test_root.join("WinRust"));
+        let _ = std::fs::write(test_root.join("WinRust").join("lang.txt"), "zh\n");
+        let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        unsafe {
+            let mut tok = 0usize;
+            let mut inp: GdiplusStartupInput = zeroed();
+            inp.GdiplusVersion = 1;
+            GdiplusStartup(&mut tok, &inp, null_mut());
+        }
+        let prev_scale = SCALE.replace(1.5);
+        let prev_room = BAR_ROOM.replace(sc(960));
+        // Seed rich representative pins (6 apps + 2 folders) and todos for realistic visual audit
+        let sys32 = |n: &str| format!(r"C:\Windows\System32\{n}");
+        let seeded_pins = vec![
+            crate::start_pins::StartItem::App(sys32("notepad.exe")),
+            crate::start_pins::StartItem::App(sys32("calc.exe")),
+            crate::start_pins::StartItem::App(sys32("mspaint.exe")),
+            crate::start_pins::StartItem::App(r"C:\Windows\explorer.exe".into()),
+            crate::start_pins::StartItem::App(sys32("cmd.exe")),
+            crate::start_pins::StartItem::App(sys32(r"WindowsPowerShell\v1.0\powershell.exe")),
+            crate::start_pins::StartItem::Group {
+                name: "办公套件".into(),
+                apps: vec![sys32("notepad.exe"), sys32("write.exe"), sys32("calc.exe"), sys32("mspaint.exe")],
+            },
+            crate::start_pins::StartItem::Group {
+                name: "系统工具".into(),
+                apps: vec![sys32("cmd.exe"), sys32("taskmgr.exe"), sys32("control.exe"), sys32("regedit.exe")],
+            },
+            crate::start_pins::StartItem::App(sys32("taskmgr.exe")),
+            crate::start_pins::StartItem::App(sys32("snippingtool.exe")),
+        ];
+        // Preload real Windows shell icons into icon_service so headless snapshots show authentic app icons
+        let pin_px = bento_pin_icon_px(crate::start_prefs::current().rows());
+        let mini_px = bento_folder_mini_px(pin_px);
+        let app_gen = APPS_GEN.load(Acquire);
+        for item in &seeded_pins {
+            unsafe {
+                match item {
+                    crate::start_pins::StartItem::App(path) => {
+                        crate::icon_service::preload_start_icon_sync(&wide(path), app_gen, pin_px);
+                    }
+                    crate::start_pins::StartItem::Group { apps, .. } => {
+                        for mpath in apps {
+                            crate::icon_service::preload_start_icon_sync(&wide(mpath), app_gen, mini_px);
+                        }
+                    }
+                }
+            }
+        }
+        lock_pins().items = seeded_pins;
+        PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+
+        let today = local_ymd();
+        if let Some(id1) = crate::todo::add(today, "完善半透磨砂设计稿与阴影层次", Some((14, 30))) {
+            crate::pomodoro::toggle_link_todo(id1);
+        }
+        if let Some(id2) = crate::todo::add(today, "确认固定应用行列数与悬浮文件夹效果", None) {
+            crate::todo::toggle_done(id2);
+        }
+        let _ = crate::todo::add(today, "整理离线古诗词与节气词库", Some((17, 0)));
+        let _ = crate::todo::add(today, "统一右侧快捷设置与日历样式", None);
+
+        let render = |k: Kind, file: &str| unsafe {
+            let (lw, lh) = size(k);
+            let (w, h) = (sc(lw), sc(lh));
+            let mut canvas = crate::surface::Surface::default();
+            let sdc = GetDC(null_mut());
+            assert!(canvas.resize(sdc, w, h, true));
+            ReleaseDC(null_mut(), sdc);
+            let cr = RECT { left: 0, top: 0, right: w, bottom: h };
+            PatBlt(canvas.dc, 0, 0, w, h, BLACKNESS);
+            paint_panel(k, &mut canvas, cr);
+            GdiFlush();
+            let mut bgra = std::slice::from_raw_parts(canvas.bits as *const u8, (w * h * 4) as usize).to_vec();
+            for px in bgra.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            let frame = winrust_ui::headless::OffscreenFrame {
+                width: w,
+                height: h,
+                bgra,
+                focus: winrust_ui::focus::FocusTree::new(),
+            };
+            std::fs::write(out_dir.join(file), frame.to_png()).unwrap();
+        };
+
+        for (preset_id, tag) in [("sunset", "sunset"), ("iris", "iris"), ("graphite", "graphite")] {
+            let pr = winrust_common::style::preset_by_id(preset_id).unwrap();
+            pr.apply();
+            winrust_common::style::reload();
+            start_bento::set_theme_open(false);
+            start_bento::invalidate_cache();
+            render(Kind::Start, &format!("start_{tag}.png"));
+            if tag == "sunset" {
+                start_bento::set_theme_open(true);
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_sunset_themes.png");
+                start_bento::set_theme_open(false);
+                start_bento::invalidate_cache();
+            }
+            if tag != "iris" {
+                let now = unsafe { display_now() };
+                CAL.set((now.wYear as i32, now.wMonth as i32));
+                SELDAY.set((0, 0, 0));
+                render(Kind::Cal, &format!("cal_{tag}.png"));
+            }
+        }
+
+        SCALE.set(prev_scale);
+        BAR_ROOM.set(prev_room);
+        crate::icon_service::close_start();
+        if com_init {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}

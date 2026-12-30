@@ -11,9 +11,7 @@ struct LayoutKey {
     scale: f32,
     font_scale: f32,
     locked: bool,
-    collapsed: bool,
     banner: bool,
-    subtabs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -22,34 +20,30 @@ pub(super) struct StudioLayout {
     pub sidebar: RectI,
     pub footer: RectI,
     pub policy: Option<RectI>,
-    pub stage: RectI,
     pub banner: Option<RectI>,
-    pub subtabs: Option<RectI>,
     pub viewport: RectI,
     pub scrollbar: RectI,
 }
 
 impl StudioState {
-    pub(super) fn layout(&mut self, bounds: RectI, m: winrust_ui::Metrics, subtabs: bool) -> StudioLayout {
+    pub(super) fn layout(&mut self, bounds: RectI, m: winrust_ui::Metrics) -> StudioLayout {
         let key = LayoutKey {
             bounds, scale: m.scale, font_scale: m.font_scale, locked: self.locked,
-            collapsed: self.preview_collapsed, banner: self.status_msg.is_some(), subtabs,
+            banner: self.status_msg.is_some(),
         };
         if let Some(layout) = self.layout && layout.key == key { return layout; }
-        let (body, footer) = bounds.split_top((bounds.h() - m.px(44)).max(0), 0);
-        let (sidebar, main) = body.split_left(m.px(220).min(body.w() / 3), 0);
-        let mut area = main.inset(m.px(16), m.px(12));
+        let (body, footer) = bounds.split_top((bounds.h() - m.px(42)).max(0), 0);
+        let (sidebar, main) = body.split_left(m.px(172).min(body.w() / 3), 0);
+        let mut area = main.inset(m.px(14), m.px(12));
         let mut take = |height| {
             let (r, rest) = area.split_top(m.px(height), m.px(8));
             area = rest;
             r
         };
         let policy = key.locked.then(|| take(32));
-        let stage = take(if key.collapsed { 38 } else { 88 });
         let banner = key.banner.then(|| take(34));
-        let subtabs = key.subtabs.then(|| take(36));
         let (viewport, scrollbar) = area.split_right(m.px(6), m.px(6));
-        let layout = StudioLayout { key, sidebar, footer, policy, stage, banner, subtabs, viewport, scrollbar };
+        let layout = StudioLayout { key, sidebar, footer, policy, banner, viewport, scrollbar };
         self.layout = Some(layout);
         layout
     }
@@ -168,64 +162,62 @@ mod tests {
     #[test]
     fn exposure_keeps_the_frame_and_hits_until_a_scene_change() {
         let mut s = StudioState::default();
-        let first = pixels(&mut s, 960, 680);
+        let first = pixels(&mut s, 780, 520);
         let initial = s.frame.as_ref().unwrap();
         let handles = (initial.dc, initial.bitmap);
         let hits = s.focus.nodes().to_vec();
-        let button = hits.iter().find(|n| n.id == 25).unwrap();
-        assert_eq!(s.focus.hit_test(button.rect.left + 1, button.rect.top + 1).unwrap().id, 25);
-        assert!(matches!(s.actions.get(&25), Some(StudioAction::TogglePreviewCollapse)));
-        assert!(first == pixels(&mut s, 960, 680));
+        let tab1 = hits.iter().find(|n| n.id == 11).unwrap();
+        assert_eq!(s.focus.hit_test(tab1.rect.left + 1, tab1.rect.top + 1).unwrap().id, 11);
+        assert!(matches!(s.actions.get(&11), Some(StudioAction::SelectPillar(1))));
+        assert!(first == pixels(&mut s, 780, 520));
         assert_eq!(hits, s.focus.nodes());
 
         let old_top = s.layout.unwrap().scrollbar.top;
-        s.preview_collapsed = true;
+        s.set_status("saved", true);
         s.mark_dirty();
-        let changed = pixels(&mut s, 960, 680);
+        let changed = pixels(&mut s, 780, 520);
         assert!(first != changed);
-        assert!(s.layout.unwrap().scrollbar.top < old_top);
+        assert!(s.layout.unwrap().scrollbar.top > old_top);
         let f = s.frame.as_ref().unwrap();
         assert_eq!(handles, (f.dc, f.bitmap));
         assert_ne!(hits, s.focus.nodes());
         s.mark_dirty();
-        assert!(changed == pixels(&mut s, 960, 680));
-        // Drop verifies the actual SelectObject / DeleteObject / DeleteDC results.
-        // GetObjectType on a released handle is unreliable with GDI batching.
+        assert!(changed == pixels(&mut s, 780, 520));
         drop(s);
     }
 
     #[test]
     fn size_dpi_font_and_content_invalidate_their_own_geometry() {
-        let mut s = StudioState { active_pillar: 6, ..StudioState::default() };
+        let mut s = StudioState { active_pillar: 5, expand_system: true, ..StudioState::default() };
         s.scroll.offset = 20_000;
-        pixels(&mut s, 880, 600);
+        pixels(&mut s, 780, 520);
         assert_eq!(s.scroll.offset, s.scroll.max_offset());
         let hits = s.focus.nodes().to_vec();
         s.mark_dirty();
-        pixels(&mut s, 880, 600);
+        pixels(&mut s, 780, 520);
         assert_eq!(s.focus.nodes(), hits, "clamp must update hit targets on the very first paint");
         let old = s.frame.as_ref().unwrap().bitmap;
-        pixels(&mut s, 960, 680);
+        pixels(&mut s, 860, 580);
         assert_ne!(s.frame.as_ref().unwrap().bitmap, old);
         let resized = s.frame.as_ref().unwrap().bitmap;
         s.dpi_scale = 1.5;
         s.model.as_mut().unwrap().tokens = Tokens::for_style(Style::Win11Dark, false, 1.5, 100);
-        pixels(&mut s, 960, 680);
+        pixels(&mut s, 860, 580);
         let scaled = s.frame.as_ref().unwrap().bitmap;
         assert_ne!(scaled, resized);
         let key = s.layout.unwrap().key;
         s.model.as_mut().unwrap().tokens = Tokens::for_style(Style::Win11Dark, false, 1.5, 125);
         s.mark_dirty();
-        pixels(&mut s, 960, 680);
+        pixels(&mut s, 860, 580);
         assert!(s.layout.unwrap().key != key);
         assert_eq!(s.frame.as_ref().unwrap().bitmap, scaled);
         s.search_query = "auto".into();
         s.locked = true;
         s.set_status("test", true);
         s.mark_dirty();
-        pixels(&mut s, 960, 680);
+        pixels(&mut s, 860, 580);
         let layout = s.layout.unwrap();
-        assert!(layout.policy.is_some() && layout.banner.is_some() && layout.subtabs.is_none());
+        assert!(layout.policy.is_some() && layout.banner.is_some());
         assert!(matches!(s.actions.get(&100), Some(StudioAction::JumpAnchor(_))));
     }
 }

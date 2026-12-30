@@ -64,12 +64,6 @@ pub fn is_proxy_owner(o: &OwnerFacts) -> bool {
     true
 }
 
-/// Whether every window in a non-empty `GW_OWNER` chain is a hidden or zero-sized proxy owner, so the owned
-/// top-level window itself may stand for the app.
-pub fn proxy_owner_chain(owners: &[OwnerFacts]) -> bool {
-    !owners.is_empty() && owners.iter().all(is_proxy_owner)
-}
-
 /// Extended styles of a window that belongs in shell lists (taskbar, Alt+Tab, Win+D): not a tool window unless it asks
 /// for a button (`WS_EX_APPWINDOW`), and never a tool window that cannot be activated (a full-screen overlay of a tray app).
 pub fn app_style(ex: u32) -> bool {
@@ -136,8 +130,6 @@ mod tests {
         // Hidden non-tool owner (VB6 ThunderRT6Main, hidden LCL/VCL AppHandle)
         let hidden_owner = OwnerFacts { visible: false, ..Default::default() };
         assert!(is_proxy_owner(&hidden_owner));
-        assert!(proxy_owner_chain(&[hidden_owner, lazarus_zero]));
-        assert!(!proxy_owner_chain(&[]));
     }
 
     #[test]
@@ -155,8 +147,5 @@ mod tests {
         assert!(!is_proxy_owner(&OwnerFacts { cloaked: true, ..Default::default() }));
         assert!(!is_proxy_owner(&OwnerFacts { skipped: true, ..Default::default() }));
         assert!(!is_proxy_owner(&OwnerFacts { helper: true, ..Default::default() }));
-        // A chain with a real visible ancestor is not a proxy chain (e.g. dialog -> MainForm -> AppHandle)
-        let app_handle = OwnerFacts { visible: true, width: 0, height: 0, ..Default::default() };
-        assert!(!proxy_owner_chain(&[main_win, app_handle]));
     }
 }

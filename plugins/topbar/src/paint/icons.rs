@@ -57,9 +57,9 @@ pub(crate) fn battery_color(pct: i32, ac: bool, saver: bool, normal: u32) -> u32
     if ac { GOOD } else if pct <= 15 { BAD } else if saver { WARN } else { normal }
 }
 
-/// Whether the battery's bars move now: only while it charges, and unless the animation is off (NoChargeAnim).
+/// Whether the battery's bars move now: only while it charges.
 pub(crate) fn battery_moves(pct: i32, ac: bool) -> bool {
-    charge_moves(pct, ac, CHARGING.load(Relaxed), opt(Opt::NoChargeAnim) != 0)
+    charge_moves(pct, ac, CHARGING.load(Relaxed), false)
 }
 pub(super) fn charge_moves(pct: i32, ac: bool, charging: bool, still: bool) -> bool {
     ac && charging && !still && (0..100).contains(&pct)

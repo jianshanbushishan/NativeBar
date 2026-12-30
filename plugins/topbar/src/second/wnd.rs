@@ -60,7 +60,7 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
                     clear_toggle();
                     if !crate::click_group(&wins) {
                         if let Some(w) = crate::buttons::next_in_group(&wins, GetForegroundWindow()) {
-                            here::bring_here(w);
+                            bring(w);
                         }
                     }
                 }
@@ -133,7 +133,6 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         KillTimer(hwnd, PREVIEW_TIMER);
     }
     if matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN) { crate::thumbs::hide_preview(); }
-    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN) { here::pressed(hwnd); }
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { drop_target::bar_press(msg == WM_LBUTTONDOWN); } // a held click of our own is no file drag
     // the pointer's position along the bar is in this bar's real pixels: the buttons are looked up at its monitor's own scale
     let over = || at_monitor(hwnd, || hit(hwnd, if vert() { y } else { x }));
@@ -163,15 +162,12 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             preview(hwnd);
         }
         WM_MOUSEMOVE => {
-            if crate::dim::amount(hwnd) > 0 {
-                crate::dim::wake(BAR.load(Relaxed) as HWND);
-            }
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let now = (hwnd, over());
             if HOT.replace(now) != now {
                 tray::hover::leave(hwnd);
-                SetTimer(hwnd, PREVIEW_TIMER, crate::bar_input::hover_ms(crate::opt(crate::Opt::PreviewDelay)), None);
+                SetTimer(hwnd, PREVIEW_TIMER, crate::bar_input::HOVER_DELAY_MS, None);
                 // measured at this monitor's scale, as the bar is painted: the tip appears over the cell
                 if (TAPP..TAPP + 64).contains(&now.1) || matches!(now.1, CLOCK | CHEV) { at_monitor(hwnd, || {
                     let mut cr = RECT::default();
@@ -211,18 +207,14 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_MOUSEWHEEL => {
-            let h = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
-            let wins = if h > 0 && crate::opt(crate::Opt::WheelWindow) != 0 { wins_here(hwnd, h) } else { Vec::new() };
             let split = crate::opt(crate::Opt::WheelBright) != 0;
-            if wins.is_empty() && !split {
+            if !split {
                 return 0;
             }
             let mut r: RECT = zeroed();
             GetWindowRect(hwnd, &mut r);
             let target = crate::bar_wheel::wheel_target(x, y, r, vert(), split);
-            let key = if !wins.is_empty() {
-                h
-            } else if target == crate::bar_wheel::WheelTarget::Brightness {
+            let key = if target == crate::bar_wheel::WheelTarget::Brightness {
                 crate::bar_wheel::WHEEL_BRIGHT_KEY
             } else {
                 NONE
@@ -231,11 +223,9 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             if steps == 0 {
                 return 0;
             }
-            if !wins.is_empty() {
-                crate::wheel_window(&wins, steps);
-            } else if target == crate::bar_wheel::WheelTarget::Brightness {
+            if target == crate::bar_wheel::WheelTarget::Brightness {
                 crate::bar_wheel::add_brightness(hwnd, steps);
-            } else if crate::bar_input::wheel_sets_volume(h, crate::opt(crate::Opt::WheelVolIcon) != 0) {
+            } else {
                 crate::status::add_volume(2 * steps);
                 crate::popups::show_vol_osd(BAR.load(Relaxed) as HWND);
             }

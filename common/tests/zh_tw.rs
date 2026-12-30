@@ -35,12 +35,11 @@ fn isolated_switch() {
         assert_eq!(lang(), want);
         assert_eq!(Action::BarRun.label(), label);
         assert_eq!(Action::BarRun.id(), "topbar.run");
-        assert_eq!(tables::start_name("WinRust Notepad"), if want == Lang::ZhTw { "WinRust 記事本" } else { "WinRust Notepad" });
-        assert_eq!(tables::start_name("My Notepad"), "My Notepad");
         if want == Lang::ZhTw {
-            assert_eq!(tables::extra("Notepad", "Notepad"), "記事本");
-            assert_eq!(tables::extra("WinRust Notepad", "WinRust Notepad"), "WinRust 記事本");
-            assert_eq!(tables::extra("File search", "File search"), "檔案搜尋");
+            assert_eq!(tables::extra("Task Manager", "Task Manager"), "工作管理員");
+            assert_eq!(tables::extra("File Explorer", "File Explorer"), "檔案總管");
+            assert_eq!(tables::extra("Settings", "Settings"), "設定");
+            assert_eq!(tables::extra("Shut down", "Shut down"), "關機");
         }
     }
 }

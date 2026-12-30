@@ -12,13 +12,12 @@ use crate::layout::{FlexRow, RectI, ScrollViewport, grid_cells};
 use crate::tokens::Tokens;
 
 pub use crate::compact::{
-    LiveStageConfig, draw_chip_button, draw_edge_picker, draw_hotkey_recorder_row_ex,
-    draw_preset_card_ex, draw_sidebar_tab_badge, draw_studio_live_stage, draw_subtab_bar,
-    draw_switch_tile, row_cells,
+    draw_chip_button, draw_expander_row, draw_hotkey_recorder_row_ex,
+    draw_sidebar_tab_badge, draw_switch_tile, row_cells,
 };
 pub use crate::studio_widgets::{
-    draw_color_swatch_card, draw_diff_row, draw_monitor_card, draw_progress_bar,
-    draw_timeline_bar, draw_tray_row_ex, monogram_color,
+    draw_color_swatch_card, draw_monitor_card, draw_mymusic_swatch_card,
+    draw_progress_bar, draw_timeline_bar, draw_tray_row,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,19 +520,6 @@ pub fn draw_day_night_pair_row(
             ctx.cv.focus_ring(slot_r, m.radius_ctrl, ctx.tok.focus_ring, m.focus_ring_w);
         }
     }
-}
-
-/// Visual 3-State System Tray Icon Manager Row (`Bar` / `Overflow` / `Hidden`).
-pub fn draw_tray_rule_row(
-    ctx: &mut UiCtx<'_>,
-    base_id: u32,
-    r: RectI,
-    app_title: &str,
-    exe_name: &str,
-    selected_slot: usize,
-    slot_labels: [&str; 3],
-) {
-    draw_segmented_row(ctx, base_id, r, app_title, exe_name, &slot_labels, selected_slot.min(2));
 }
 
 pub fn draw_scrollbar(cv: &mut D2dCanvas, tok: &Tokens, track: RectI, sv: ScrollViewport) {

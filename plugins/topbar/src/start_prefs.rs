@@ -2,13 +2,9 @@
 //! The registered broadcast reloads at once; the open panel checks for direct edits on its existing second tick.
 //! Pointer movement and animation frames only read the in-memory snapshot.
 
-use winrust_common::startmenu::{StartLayout, StartPrefs};
+use winrust_common::startmenu::StartPrefs;
 
 pub(crate) use storage::{current, generation, poll_disk, reload};
-#[cfg(test)]
-pub(crate) use storage::set_grid;
-
-pub(crate) fn grid() -> bool { current().layout == StartLayout::Grid }
 
 #[cfg(not(test))]
 mod storage {
@@ -73,10 +69,4 @@ mod storage {
     pub(crate) fn poll_disk() -> bool { false }
     pub(crate) fn reload() -> StartPrefs { current() }
     pub(crate) fn generation() -> u64 { VERSION.get() }
-    pub(crate) fn set_grid(grid: bool) -> bool {
-        let layout = if grid { StartLayout::Grid } else { StartLayout::List };
-        PREFS.set(StartPrefs { layout, ..current() });
-        VERSION.set(generation().wrapping_add(1));
-        true
-    }
 }

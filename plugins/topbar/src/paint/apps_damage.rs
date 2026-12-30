@@ -87,8 +87,8 @@ pub(crate) unsafe fn check_update(hwnd: HWND) -> bool {
     })
 }
 
-fn key(hwnd: HWND, cr: RECT, alpha: u8) -> u64 {
-    key_of((super::strip::frame_key(cr, alpha), crate::dim::amount(hwnd), uncombine(), opt(Opt::OwnMonitor)))
+fn key(_hwnd: HWND, cr: RECT, alpha: u8) -> u64 {
+    key_of((super::strip::frame_key(cr, alpha), uncombine(), opt(Opt::OwnMonitor)))
 }
 
 pub(crate) fn begin(hwnd: HWND, cr: RECT, alpha: u8) {

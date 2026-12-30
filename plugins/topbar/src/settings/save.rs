@@ -9,12 +9,9 @@ pub(crate) const READY: u32 = WM_APP + 163;
 
 pub(super) enum Request {
     Language(i18n::Lang),
-    SavePreset(String, String, Box<ProfileSnapshot>),
-    DeletePreset(String),
     Bind(ScAction, Shortcut, Shortcut),
     Reset(usize),
     Resolve(ScAction, Shortcut),
-    Profile(ConfigPatch),
     Edit(ConfigPatch),
     Undo(ConfigPatch),
 }
@@ -23,11 +20,9 @@ impl Request {
     fn commit(&self) -> Result<Applied, String> {
         match self {
             Self::Language(lang) => ConfigPatch::default().language(*lang).commit(),
-            Self::SavePreset(name, subtitle, snap) => i18n::profile::save_custom_preset(name, subtitle, (**snap).clone()).map(|_| Applied::default()),
-            Self::DeletePreset(id) => i18n::profile::delete_custom_preset(id).map(|_| Applied::default()),
             Self::Bind(a, next, _) | Self::Resolve(a, next) => ConfigPatch::default().shortcut(*a, *next).commit(),
             Self::Reset(tab) => reset::patch(*tab).commit(),
-            Self::Profile(p) | Self::Edit(p) | Self::Undo(p) => p.commit(),
+            Self::Edit(p) | Self::Undo(p) => p.commit(),
         }.map_err(|e| e.to_string())
     }
 }
@@ -48,7 +43,6 @@ pub(super) unsafe fn start(studio: &RefCell<StudioState>, job: Request) {
     let mut state = studio.borrow_mut();
     if state.pending_save.is_some() { return; }
     state.recording_action = None;
-    // A drag or shortcut capture may have begun before a policy update.
     if !matches!(job, Request::Language(_)) && bar_settings_locked() {
         state.locked = true;
         state.set_status(t!("Параметры панели заблокированы политикой Windows", "Taskbar settings are locked by Windows Group Policy", zh: "任务栏设置已被 Windows 组策略锁定"), false);
@@ -65,7 +59,7 @@ pub(super) unsafe fn start(studio: &RefCell<StudioState>, job: Request) {
         return;
     }
     let bar = BAR.load(Relaxed);
-    let owner = if bar != 0 { bar } else { state.hwnd as isize }; // standalone Studio preview
+    let owner = if bar != 0 { bar } else { state.hwnd as isize };
     if owner == 0 || SetTimer(owner as HWND, TIMER, 150, None) == 0 || !crate::shared::spawn(move || {
         let outcome = job.commit().map(|applied| (job, applied));
         if tx.send(outcome).is_ok() { PostMessageW(owner as HWND, READY, 0, 0); }
@@ -84,6 +78,7 @@ pub(super) unsafe fn start(studio: &RefCell<StudioState>, job: Request) {
 unsafe fn restore_preview() {
     i18n::style::reload();
     repaint_bar_opacity();
+    crate::fly::refresh_open_opacity();
 }
 
 fn finish_marker(ok: bool) {
@@ -95,10 +90,8 @@ fn finish_marker(ok: bool) {
 fn finish_trial_write(root: &std::path::Path, ok: bool) {
     let saving = root.join("saving");
     if ok {
-        // A later, unrelated edit cannot acknowledge the user's earlier failure.
         let _ = std::fs::remove_file(saving);
     } else {
-        // If renaming fails, leave "saving" in place so Setup still blocks promotion.
         let _ = std::fs::rename(saving, root.join("save-failed"));
     }
 }
@@ -134,9 +127,7 @@ pub(super) unsafe fn check(studio: &RefCell<StudioState>, owner: HWND) {
     let bar = BAR.load(Relaxed) as HWND;
     let ok = result.is_ok();
     let done = account(&mut studio.borrow_mut(), result);
-    if let Some((job, applied)) = done {
-        // Do not hold a Studio borrow while calling Win32. It can send synchronous messages.
-        if matches!(job, Request::Reset(3 | 8)) { crate::pomodoro::reset(); }
+    if let Some((_job, applied)) = done {
         apply(bar, &applied);
         if !h.is_null() { actions::apply_window_frame(h); }
     } else {
@@ -162,12 +153,6 @@ fn account(state: &mut StudioState, result: Outcome) -> Option<(Request, Applied
     if matches!(job, Request::Undo(_)) { state.undo_stack.pop(); }
     else { state.push_undo(std::mem::take(&mut applied.undo)); }
     match job {
-        Request::SavePreset(ref name, ..) => {
-            state.set_status(tf!("Сохранён пресет: {name}", "Saved preset: {name}", zh: "我的方案已保存：{name}"), true);
-        }
-        Request::DeletePreset(_) => {
-            state.set_status(t!("Пресет удалён", "Custom preset deleted", zh: "已删除自定义方案"), true);
-        }
         Request::Bind(act, next, prev) => {
             state.last_overwritten_shortcut = Some((act, prev));
             if let Some(other) = shortcuts::conflict_for(act, next, &shortcuts::cached_table(), false) {
@@ -176,20 +161,13 @@ fn account(state: &mut StudioState, result: Outcome) -> Option<(Request, Applied
                 state.set_status(tf!("Сохранено: {}", "Saved: {}", zh: "已保存快捷键：{}", next.display()), true);
             }
         }
-        Request::Reset(7) | Request::Resolve(..) => {
+        Request::Reset(4) | Request::Resolve(..) => {
             state.last_overwritten_shortcut = None;
             state.set_status(t!("Клавиши сохранены", "Shortcuts saved", zh: "快捷键已保存"), true);
         }
-        Request::Reset(8) => {
+        Request::Reset(6) => {
             state.last_overwritten_shortcut = None;
             state.set_status(t!("Все настройки сброшены", "All settings reset to defaults", zh: "全部设置已恢复出厂默认"), true);
-        }
-        Request::Profile(_) => {
-            state.last_overwritten_shortcut = None;
-            state.pending_import = None;
-            state.share_drawer_open = false;
-            state.share_error = None;
-            state.set_status(t!("Профиль применён", "Profile applied", zh: "配置已应用"), true);
         }
         Request::Undo(_) => {
             state.last_overwritten_shortcut = None;
@@ -205,26 +183,25 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
     let shared = |file| applied.shared_files.contains(&file);
     let changed = |o| applied.options.iter().any(|&(key, _)| o == key);
     for &(o, v) in &applied.options {
-        if o == Opt::StartGrid { fly::start_preferences_changed(); }
-        else { crate::options::set_opt_memory(o, v); }
+        crate::options::set_opt_memory(o, v);
     }
-    if bar.is_null() { clock_format::reload(); preferences::invalidate(); return; }
-    if changed(Opt::NoStartPins) { fly::pinned_page_option_changed(); }
-    if changed(Opt::NoStartSearch) || changed(Opt::NoStartPins) || changed(Opt::HideStartPower) { fly::preview_start_settings(); }
-    if changed(Opt::StartAll) { crate::shared::spawn(fly::load_apps); }
-    if changed(Opt::NoIconContrast) { crate::icon_contrast::clear_cache(); }
-    if changed(Opt::AppIconPx) { reload_icons_if_needed(); }
-    if changed(Opt::CpuWidget) || changed(Opt::MemWidget) || changed(Opt::GpuWidget) || changed(Opt::NetWidget)
-        || changed(Opt::CompactStats) || shared("side.txt") { crate::widgets::poll(); }
+    if user(r"WinRust\start-menu.txt") {
+        let prev_city = crate::weather::current_city_index();
+        crate::start_prefs::reload();
+        let next_city = crate::weather::current_city_index();
+        if next_city != prev_city {
+            crate::weather::on_city_changed(next_city);
+        }
+    }
+    if bar.is_null() { clock_format::reload(); return; }
+    if user(r"WinRust\start-menu.txt") || changed(Opt::HideStartPower) {
+        fly::preview_start_settings();
+    }
     if user("topbar-lock.txt") { crate::reset_locked(); }
-    if user("topbar-block-f1.txt") || user("topbar-drag-previews.txt") {
-        preferences::invalidate();
-        crate::run::sync_help();
-    }
     let order = user("topbar-tray.txt") || user("topbar-overflow-order.txt");
     if order { crate::tray::reload_shown(); }
-    let tray = order || shared("tray-all.txt") || user(r"WinRust\tray-rules.txt") || user(r"WinRust\tray-privacy.txt")
-        || user("topbar-hide-tray-icons.txt") || changed(Opt::PrivacyMode);
+    let tray = order || shared("tray-all.txt") || user(r"WinRust\tray-rules.txt")
+        || user("topbar-hide-tray-icons.txt");
     if tray { fly_refresh(); }
     let clock = user(clock_format::FILE) && clock_format::reload();
     if clock { clear_clock_prefs(); }
@@ -232,7 +209,7 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
     let monitors = user("topbar-primary-only.txt") && second::follow_settings();
     if moved { crate::apply_main_scale(crate::main_bar_scale()); }
     let regroup = moved || monitors;
-    if !regroup && (changed(Opt::NeverCombine) || changed(Opt::SideTitles) || changed(Opt::JoinCopies)
+    if !regroup && (changed(Opt::NeverCombine) || changed(Opt::SideTitles)
         || changed(Opt::OwnMonitor) || shared("side.txt")) { refresh_buttons(); }
     if shared("autodark.txt") || shared("style.txt") {
         crate::autodark_rt::sync_windows_global_theme(i18n::style::bar_style().light());
@@ -241,7 +218,6 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
         || (crate::fit_mode() && (tray || clock || shared("align-left.txt") || shared("start-left.txt")));
     if layout { second::invalidate(); relook(true); }
     if regroup {
-        // place() creates/removes the secondary HWNDs that OwnMonitor uses for grouping.
         crate::refresh_windows();
         if crate::fit_mode() { keep_in_place(bar); }
     }
@@ -280,7 +256,7 @@ mod tests {
         let mut state = StudioState::default();
         let previous = (ScAction::BarToggle, shortcuts::NONE);
         state.last_overwritten_shortcut = Some(previous);
-        state.undo_stack.push(ConfigPatch::default().opt(Opt::PrivacyMode, 1));
+        state.undo_stack.push(ConfigPatch::default().opt(Opt::ShowLunar, 1));
         let (tx, result) = mpsc::channel();
         state.pending_save = Some(Pending { result, close: false, stop_trial: false });
         assert!(defer_close(&mut state));

@@ -3,18 +3,56 @@
 
 use super::*;
 
-pub(super) const START_HEADER_H: i32 = 34;
 pub(super) const PIN_H: i32 = 86;
-pub(super) const LIST_H: i32 = 40;
-const RECENT_H: i32 = 64;
-pub(super) const LETTER_H: i32 = 24;
-pub(super) const SECTION_GAP: i32 = 20;
 pub(super) const GROUP_COLS: usize = 4;
 pub(super) const GROUP_CARD_W: i32 = 400;
 pub(super) const GROUP_TITLE_H: i32 = 48;
 pub(super) const GROUP_ANIM_MS: f32 = 140.0;
 pub(super) const TILE_GLIDE_MS: f32 = 220.0;
 pub(super) const CARET_TIMER_ID: usize = 9;
+const START_PIN_ICON_PX: i32 = 32;
+
+/// Physical icon sizes for Start menu pin tiles at a given DPI scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::fly) struct StartIconSizes {
+    pub(in crate::fly) pin: i32,
+}
+
+pub(in crate::fly) fn start_icon_sizes_at(scale: f32) -> StartIconSizes {
+    StartIconSizes { pin: ((START_PIN_ICON_PX as f32 * scale).round() as i32).max(1) }
+}
+
+pub(in crate::fly) fn start_icon_sizes() -> StartIconSizes {
+    start_icon_sizes_at(display_scale())
+}
+
+/// Physical pin icon size for the Bento Pinned Apps grid given `pin_rows` and DPI `scale`.
+pub(in crate::fly) fn bento_pin_icon_px_at(pin_rows: usize, scale: f32) -> i32 {
+    let icons = start_icon_sizes_at(scale);
+    let cap = match pin_rows {
+        1 | 2 => 34,
+        3 => 28,
+        _ => 24,
+    };
+    icons.pin.min(((cap as f32 * scale) as i32).max(1))
+}
+
+pub(in crate::fly) fn bento_pin_icon_px(pin_rows: usize) -> i32 {
+    bento_pin_icon_px_at(pin_rows, display_scale())
+}
+
+/// Physical 2x2 mini-icon size inside a Bento Pinned Folder tile for a given `pin_px` and DPI `scale`.
+pub(in crate::fly) fn bento_folder_mini_px_at(pin_px: i32, scale: f32) -> i32 {
+    let s = |v: i32| ((v as f32 * scale) as i32).max(1);
+    let box_sz = (pin_px + s(8)).clamp(s(38), s(46));
+    let pad = s(4);
+    let gap = s(2).max(1);
+    ((box_sz - pad * 2 - gap) / 2).max(s(10))
+}
+
+pub(in crate::fly) fn bento_folder_mini_px(pin_px: i32) -> i32 {
+    bento_folder_mini_px_at(pin_px, display_scale())
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct OpenPinGroup {
@@ -23,6 +61,7 @@ pub(super) struct OpenPinGroup {
     pub(super) t0: std::time::Instant,
     pub(super) scroll_row: usize,
     pub(super) sel: usize,
+    pub(super) kbd_sel: bool,
 }
 
 #[derive(Clone)]
@@ -74,7 +113,6 @@ pub(super) struct PinDrag {
 }
 
 thread_local! {
-    pub(super) static SCROLL_Y: Cell<i32> = const { Cell::new(0) };
     pub(super) static OPEN_PIN_GROUP: Cell<Option<OpenPinGroup>> = const { Cell::new(None) };
     pub(super) static GROUP_RENAME: RefCell<Option<GroupRename>> = const { RefCell::new(None) };
     pub(super) static PIN_DRAG: Cell<Option<PinDrag>> = const { Cell::new(None) };
@@ -102,8 +140,8 @@ pub(super) fn lock_apps() -> CatalogGuard {
     CatalogGuard(APPS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-pub(super) fn lock_open_group() -> std::sync::MutexGuard<'static, String> {
-    OPEN_GROUP.lock().unwrap_or_else(|e| e.into_inner())
+pub(in crate::fly) fn apps_arc() -> std::sync::Arc<Vec<AppEntry>> {
+    std::sync::Arc::clone(&lock_apps().0)
 }
 
 pub(super) fn ease_out_cubic(t: f32) -> f32 {
@@ -128,62 +166,14 @@ pub(super) fn default_group_name() -> &'static str {
     )
 }
 
-#[derive(Clone)]
-pub(super) enum StartNode {
-    SectionHeader { text: &'static str, top: i32, bottom: i32 },
-    LetterHeader { label: String, top: i32, bottom: i32 },
-    PinTile { idx: usize, left: i32, top: i32, right: i32, bottom: i32 },
-    AppRow { idx: usize, left: i32, top: i32, right: i32, bottom: i32, tile: bool },
-}
-
-pub(super) struct StartLayout {
-    version: targets::LayoutVersion,
-    pub(super) apps: std::sync::Arc<Vec<AppEntry>>,
-    pub(super) nodes: Vec<StartNode>,
-    pub(super) filtered: Vec<usize>,
-    pub(super) content_h: i32,
-    pub(super) pin_count: usize,
-    pub(super) recent_count: usize,
-    pub(super) horizontal_recent: bool,
-    pub(super) app_count: usize,
-    pub(super) all_grid: bool,
-    pub(super) grouped_grid: bool,
-    pub(super) rail: Vec<StartRailItem>,
-    pub(super) all_cols: usize,
-}
-
-
-mod all_list;
 mod drag;
 mod drag_drop;
-mod grouped;
 mod group;
-mod layout;
 mod names;
-mod letters;
-mod nav;
-mod targets;
-pub(in crate::fly) use targets::{action_layout, begin_start_press, cancel_start_press, clear_start_layout, finish_start_press, note_start_paint, start_hits, start_language_changed};
-mod rail;
 mod rename;
-#[cfg(test)]
-mod all_list_tests;
 
-use grouped::{grouped_grid_for_entries, grouped_list_nodes};
-#[cfg(test)]
-use grouped::{grouped_grid_nodes, list_row_left};
-use rail::{rail_geometry, RAIL_RESERVED};
-#[cfg(test)]
-use rail::rail_geometry_at_scroll;
-pub(in crate::fly) use rail::{active_rail, rail_jump_target, rail_scroll, rail_scroll_limit, reset_rail_scroll, set_rail_scroll, StartRailItem};
-pub(in crate::fly) use all_list::{row_text_bounds, start_icon_sizes};
-use all_list::START_LIST_ICON_PX;
-pub(in crate::fly) use layout::{clamp_start_scroll, clip_to_vp, max_scroll_y, start_layout, start_node_rect, start_vp_bottom};
-pub(in crate::fly) use names::{app_name_for_path, resolve_uwp_pin_name, warm_pin_names};
-pub(in crate::fly) use nav::{activate_start_sel, launch_path, move_start_sel};
-pub(in crate::fly) use letters::{close_start_letters, jump_to_letter, paint_start_letters, start_content_rects, start_letters_active, toggle_start_letters};
-pub(in crate::fly) use group::{activate_pin_group_sel, char_byte_idx, close_pin_group, end_group_rename_drag, group_card_rect, group_member_rect, group_title_rect, group_visible_rows, move_pin_group_sel, open_group_snapshot, scroll_pin_group};
+pub(in crate::fly) use names::{app_name_for_path, warm_pin_names};
+pub(in crate::fly) use group::{activate_pin_group_sel, char_byte_idx, close_pin_group, end_group_rename_drag, group_card_rect, group_member_rect, group_title_rect, group_visible_rows, launch_path, move_pin_group_sel, open_group_snapshot, open_group_snapshot_for_h, scroll_pin_group};
 pub(in crate::fly) use rename::{commit_group_rename, handle_group_rename_char, handle_group_rename_key, handle_group_rename_move, start_group_rename};
-pub(in crate::fly) use drag::{cancel_pin_drag, clear_tile_glide, drag_crossed, group_member_glide_key, live_pin_drag, pin_drop_preview, pin_item_glide_key, tile_glide_offset};
-pub(in crate::fly) use drag_drop::{finish_pin_drag};
-pub(in crate::fly) use drag::sync_start_after_pin_change;
+pub(in crate::fly) use drag::{cancel_pin_drag, clear_tile_glide, drag_crossed, group_member_glide_key, live_pin_drag, pin_drop_preview, pin_item_glide_key, sync_start_after_pin_change, tile_glide_offset};
+pub(in crate::fly) use drag_drop::finish_pin_drag;

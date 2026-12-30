@@ -44,7 +44,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
         return true;
     }
     // Win+1..9: the n-th app button of the bar (Windows 11 taskbar behaviour)
-    if let Some(n) = win_digit(cur, k.vkCode, opt(Opt::NoWinNum) != 0) {
+    if let Some(n) = win_digit(cur, k.vkCode, false) {
         if first_press(&WIN_HELD, k.vkCode, down0) {
             suppress_start(); // a key between Win down and up: no Start menu on release
             PostMessageW(BAR.load(Relaxed) as HWND, WIN_NUM, n, 0);

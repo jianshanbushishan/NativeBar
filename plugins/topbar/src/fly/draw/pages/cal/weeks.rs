@@ -25,13 +25,14 @@ fn cut(rc: RECT, area: RECT) -> (RECT, bool) {
 pub(super) unsafe fn paint(
     dc: HDC,
     cm: CalMetrics,
+    gt: &GlassTokens,
     g: &dyn Fn(Act, RECT, u32, u32, i32),
     picked: (i32, i32, i32),
     f_txt: HFONT,
     f_tiny: HFONT,
 ) {
-    let ((y, m), p, today) = (CAL.get(), pal(), local_ymd());
-    let card_bg = card();
+    let ((y, m), today) = (CAL.get(), local_ymd());
+    let card_bg = gt.card_bg;
     let go = glide::step();
     let moving = go.left != 0.0 || go.lit < 1.0;
     if moving {
@@ -47,9 +48,9 @@ pub(super) unsafe fn paint(
     let monday = glide::week_day(glide::top_week((y, m)));
     let from = -(go.left.ceil() as i32) - 1;
     let rows = if go.left == 0.0 { 0..6 } else { from..from + 9 };
-    let grey = mix(p.dim, card_bg, 0.35);
-    let round = sc(9);
-    let on_acc = on_accent();
+    let grey = mix(gt.sec, card_bg, 0.55);
+    let round = sc(20);
+    let on_acc = gt.on_accent;
 
     for row in rows {
         let top = cm.cal_grid_y + CAL_ROW_H * row;
@@ -69,13 +70,11 @@ pub(super) unsafe fn paint(
             let is_picked = picked == date;
 
             if is_today {
-                fill(dc, seen, p.accent, if whole { round } else { 0 });
+                fill(dc, seen, gt.accent, if whole { round } else { 0 });
             } else if is_picked {
-                let sel_bg = mix(card_bg, p.accent, 0.16);
-                fill(dc, seen, p.accent, if whole { round } else { 0 });
-                fill(dc, inset(seen, 1), sel_bg, if whole { (round - 1).max(0) } else { 0 });
+                draw_bordered_pill(dc, seen, gt.pill_accent_bg, gt.pill_accent_border, if whole { round } else { 0 });
             } else if !moving {
-                g(Act::CalDay(day_no - first + 1), cell, card_bg, mix(card_bg, p.text, 0.07), round);
+                g(Act::CalDay(day_no - first + 1), cell, card_bg, gt.hover_card, round);
             }
 
             let lunar = crate::lunar::from_solar(date.0, date.1, date.2);
@@ -85,16 +84,16 @@ pub(super) unsafe fn paint(
             let num_ink = if is_today {
                 on_acc
             } else if !in_month {
-                if (date.0, date.1) == go.was { mix(grey, p.text, 1.0 - go.lit) } else { grey }
+                if (date.0, date.1) == go.was { mix(grey, gt.ink, 1.0 - go.lit) } else { grey }
             } else {
-                mix(grey, p.text, go.lit)
+                mix(grey, gt.ink, go.lit)
             };
             let sub_ink = if is_today {
-                mix(on_acc, p.accent, 0.12)
+                mix(on_acc, gt.accent, 0.14)
             } else if is_hi && in_month {
-                p.accent
+                gt.accent
             } else if in_month {
-                p.dim
+                gt.sec
             } else {
                 grey
             };
@@ -106,15 +105,6 @@ pub(super) unsafe fn paint(
             if !sub_text.is_empty() {
                 SelectObject(dc, f_tiny);
                 label(dc, &sub_text, sub_rc, area, sub_ink);
-            }
-
-            // Tiny To-Do dot indicator at bottom center for dates with unfinished tasks
-            if crate::todo::has_undone_on(date) && whole {
-                let d = sc(3);
-                let cx = (cell.left + cell.right) / 2;
-                let dy = cell.bottom - sc(4);
-                let dot_col = if is_today { on_acc } else { p.accent };
-                fill(dc, RECT { left: cx - d / 2, top: dy - d / 2, right: cx + d - d / 2, bottom: dy + d - d / 2 }, dot_col, d);
             }
         }
     }

@@ -73,15 +73,6 @@ pub fn system32_dir() -> String {
     }).clone()
 }
 
-pub fn syswow64_dir() -> Option<String> {
-    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let mut buf = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWow64DirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
-    }).clone()
-}
-
 fn known_folder_opt(id: &windows_sys::core::GUID) -> Option<String> {
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
     let mut p: *mut u16 = std::ptr::null_mut();
@@ -104,24 +95,12 @@ pub fn program_files_dir() -> String {
     DIR.get_or_init(|| known_folder(&FOLDERID_ProgramFiles, r"C:\Program Files")).clone()
 }
 
-pub fn program_files_x86_dir() -> Option<String> {
-    use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesX86;
-    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| known_folder_opt(&FOLDERID_ProgramFilesX86)).clone()
-}
-
 /// `%ProgramData%` as Windows reports it, not as the launcher environment says.
 pub fn program_data_dir() -> String {
     use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
     static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIR.get_or_init(|| known_folder(&FOLDERID_ProgramData, r"C:\ProgramData")).clone()
 }
-
-/// The user's Desktop folder, also when it was moved: OneDrive's backup moves it to `OneDrive\Desktop`. Empty: unknown.
-pub fn desktop_dir() -> String { known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop, "") }
-
-/// The user's Downloads folder, also when it was moved to another drive. Empty: unknown.
-pub fn downloads_dir() -> String { known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads, "") }
 
 /// The full path of a Windows tool for a caller that may run elevated: CreateProcess searches the caller's own
 /// folder first, so a `reg.exe` dropped next to the installer or the bar would run instead of the real one.
@@ -177,7 +156,7 @@ pub(super) fn shortcut_line(exe: &str, args: &str) -> String {
 /// The command lines that start `exe` with `args` (what its shortcut passes, as the shortcut has it) on each of `files`,
 /// the way Windows opens what is dropped on a program's button. A long drop is split into several lines so none goes over
 /// the limit; one file is never split. No files, no line.
-pub fn file_command_lines(exe: &str, args: &str, files: &[String]) -> Vec<String> {
+pub(super) fn file_command_lines(exe: &str, args: &str, files: &[String]) -> Vec<String> {
     let head = shortcut_line(exe, args);
     let mut lines = Vec::new();
     let (mut line, mut n) = (head.clone(), 0);
@@ -234,7 +213,7 @@ pub(super) fn explorer_select_arg(path: &str) -> Option<String> {
 }
 
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
-pub fn quoted_arg(arg: &str) -> String {
+pub(super) fn quoted_arg(arg: &str) -> String {
     let mut out = String::from("\"");
     let mut slashes = 0;
     for c in arg.chars() {

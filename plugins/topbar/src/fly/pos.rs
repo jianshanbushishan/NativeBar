@@ -46,13 +46,13 @@ pub(super) fn power_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
     if asks_power() {
         // every power action asks first: the icons make room for the question's two buttons
         return vec![
-            (r(w - 16 - 100, h - 52, w - 16, h - 12), Act::PowerNo),
-            (r(w - 16 - 100 - 8 - 130, h - 52, w - 16 - 100 - 8, h - 12), Act::PowerGo(CONFIRM.get() as u8)),
+            (r(w - 16 - 96, h - 42, w - 16, h - 10), Act::PowerNo),
+            (r(w - 16 - 96 - 8 - 126, h - 42, w - 16 - 96 - 8, h - 10), Act::PowerGo(CONFIRM.get() as u8)),
         ];
     }
     let pw = power_order();
     let n = pw.len() as i32;
-    pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))).collect()
+    pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 38 + 38 * i as i32, h - 42, w - 16 - n * 38 + 38 * (i as i32 + 1) - 6, h - 10), Act::Power(p))).collect()
 }
 
 
@@ -179,12 +179,49 @@ pub(super) unsafe fn place_at_bar(k: Kind, bar_hwnd: HWND, bar: RECT, top: bool)
     settle(x, y, w, h);
 }
 
+/// Applies native Windows 11 DWM rounded corners, soft drop shadow, and subtle tinted rim when
+/// supported, falling back cleanly to a rounded window region on Windows 10 or `Kind::Cal` (ULW).
+pub(super) unsafe fn apply_flyout_corners(hw: HWND, k: Kind, w: i32, h: i32, redraw: i32) {
+    if let Some(look) = menus::desktop::current(k) {
+        let d = look.diameter(16);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), redraw);
+        return;
+    }
+    if k == Kind::Cal {
+        let d = rr(28);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), redraw);
+        return;
+    }
+    let corner: i32 = if style().square() { 1 } else { 2 }; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+    let dwm_ok = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+        hw,
+        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+        &corner as *const i32 as _,
+        4,
+    ) == 0;
+    if dwm_ok {
+        SetWindowRgn(hw, null_mut(), redraw);
+        let border = draw::shell_dwm_border();
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hw,
+            34, // DWMWA_BORDER_COLOR
+            &border as *const u32 as _,
+            4,
+        );
+    } else {
+        let d = rr(16);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), redraw);
+    }
+}
+
 /// The open panel's window at its place (x, y) on another monitor, in that monitor's size.
 pub(super) unsafe fn settle(x: i32, y: i32, w: i32, h: i32) {
     let hw = FH.get();
     let rise = ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32; // where the slide-in is now
     SetWindowPos(hw, null_mut(), x, y + rise, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+    if let Some(k) = FLY.get() {
+        apply_flyout_corners(hw, k, w, h, 1);
+    }
     InvalidateRect(hw, null(), 0);
 }
 
@@ -219,7 +256,7 @@ pub(super) unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     let offset = if !winrust_common::motion::enabled() { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 };
     // Avoid DWM compositing an intermediate frame with shifted old bits or the stale rounded region.
     SetWindowPos(hw, null_mut(), x, y + offset, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
-    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 0);
+    apply_flyout_corners(hw, k, w, h, 0);
     if k == Kind::Cal {
         sync_calendar_hover(hw);
     }
@@ -254,7 +291,7 @@ pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_l
         Kind::Start if start_left => bar_x,
         Kind::Start => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
-        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
+        Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
 }

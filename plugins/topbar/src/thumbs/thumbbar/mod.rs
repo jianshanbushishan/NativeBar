@@ -6,7 +6,6 @@
 mod wire;
 
 use super::*;
-use super::preview_state::PreviewCard;
 use std::rc::Rc;
 
 /// One marshaled THUMBBUTTON: dwMask@0, iId@4, iBitmap@8, hIcon@12, szTip (260 u16)@16, dwFlags@536, 540 bytes.
@@ -211,9 +210,9 @@ pub(crate) fn buttons_of(w: HWND) -> Vec<TbButton> {
     })
 }
 
-/// The buttons per card, in card order. A group card has none: only one window owns a thumbnail toolbar.
-pub(super) fn for_cards(cards: &[PreviewCard]) -> Vec<Vec<TbButton>> {
-    cards.iter().map(|c| c.window_hwnd().map_or_else(Vec::new, buttons_of)).collect()
+/// The buttons per card, in card order.
+pub(super) fn for_cards(wins: &[HWND]) -> Vec<Vec<TbButton>> {
+    wins.iter().copied().map(buttons_of).collect()
 }
 
 unsafe fn notify_preview() {

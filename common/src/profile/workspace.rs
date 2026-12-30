@@ -11,9 +11,9 @@ const USER_FILES: &[&str] = &[
     r"WinRust\tray-rules.txt", r"WinRust\shortcuts.txt", r"WinRust\start-menu.txt",
     "topbar-hide-tray-icons.txt", "topbar-tray.txt", "topbar-overflow-order.txt",
     "topbar-bar-monitor.txt", "topbar-primary-only.txt", "topbar-tray-monitors.txt",
-    "topbar-lock.txt", "topbar-recent.txt", r"WinRust\folder-style.txt", "topbar-start.txt", "topbar-pin-order.txt", "topbar-app-colors.txt",
-    "topbar-todos.txt", "topbar-pomo.txt", "topbar-block-f1.txt", "topbar-drag-previews.txt",
-    "topbar-barmenu.txt", "bar-clock.txt", r"WinRust\tiles.txt", r"WinRust\custom-presets.txt", r"WinRust\tray-privacy.txt",
+    "topbar-lock.txt", r"WinRust\folder-style.txt", "topbar-start.txt", "topbar-pin-order.txt", "topbar-app-colors.txt",
+    "topbar-todos.txt", "topbar-pomo.txt", "topbar-countdowns.txt", "topbar-note.txt", "topbar-weather.txt",
+    "bar-clock.txt", r"WinRust\tiles.txt",
 ];
 
 fn user_files() -> impl Iterator<Item = &'static str> {
@@ -205,7 +205,7 @@ mod tests {
         let root = dir.join("trial");
         let tray = r"WinRust\tray-rules.txt";
         let keys = r"WinRust\shortcuts.txt";
-        let cpu = "topbar-widget-cpu.txt";
+        let ind = "topbar-indicator-style.txt";
         let todo = "topbar-todos.txt";
         let pomo = "topbar-pomo.txt";
         let tiles = r"WinRust\tiles.txt";
@@ -219,8 +219,8 @@ mod tests {
         write(&root.join("user").join(tiles), Some(b"2 1")).unwrap();
         write(&root.join("user").join(pomo), Some(b"2")).unwrap();
         write(&root.join("shared/corners.txt"), Some(b"")).unwrap();
-        assert_eq!(read(&root.join("user").join(cpu)).unwrap().as_deref(), Some("2".as_bytes()));
-        write(&root.join("user").join(cpu), Some("1".as_bytes())).unwrap();
+        assert_eq!(read(&root.join("user").join(ind)).unwrap().as_deref(), Some("2".as_bytes()));
+        write(&root.join("user").join(ind), Some("1".as_bytes())).unwrap();
         write(&root.join("user").join(keys), Some("custom".as_bytes())).unwrap();
         write(&root.join("shared/bar-opacity.txt"), Some("71".as_bytes())).unwrap();
         let changes = || trial_changes(&root).unwrap();
@@ -237,14 +237,14 @@ mod tests {
         recovery.undo().unwrap();
         drop(recovery);
         assert_eq!(read(&store.user.join(keys)).unwrap().as_deref(), Some("".as_bytes()));
-        assert!(!store.user.join(cpu).exists());
+        assert!(!store.user.join(ind).exists());
         assert_eq!(read(&store.user.join(todo)).unwrap(), Some(b"original".to_vec()));
         assert!(!store.user.join(pomo).exists());
         assert!(!store.shared.join("corners.txt").exists());
         assert!(!store.shared.join("style.txt").exists());
         InstallProfile::prepare_in(shortcuts::lock_save().unwrap(), store.clone(), changes()).unwrap().apply().unwrap();
         assert_eq!(read(&store.shared.join("corners.txt")).unwrap(), Some(vec![]));
-        for (name, expected) in [(cpu, "1"), (tray, "keep"), (keys, "custom"), (todo, "trial"), (pomo, "2"), (tiles, "2 1")] {
+        for (name, expected) in [(ind, "1"), (tray, "keep"), (keys, "custom"), (todo, "trial"), (pomo, "2"), (tiles, "2 1")] {
             assert_eq!(read(&store.user.join(name)).unwrap().as_deref(), Some(expected.as_bytes()));
         }
         assert_eq!(read(&store.shared.join("bar-opacity.txt")).unwrap().as_deref(), Some("71".as_bytes()));

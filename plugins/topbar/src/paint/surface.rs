@@ -44,8 +44,7 @@ pub(super) unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> 
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
-    let flat = crate::opt(Opt::FlatBar) != 0;
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), style().name(), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits(), flat));
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), style().name(), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits()));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -58,7 +57,7 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         bmp = replace_dc_bitmap(dc, bmp, next);
         BG.set((dc, bmp, key));
     }
-    super::frosted::frosted_layer(dc, cr, flat);
+    super::frosted::frosted_layer(dc, cr, false);
     dc
 }
 
@@ -195,8 +194,8 @@ pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
     (out << 24) | ch(16) | ch(8) | ch(0)
 }
 
-/// Puts the back buffer on screen (plain copy or per-pixel `alpha`); `dim_amount > 0` darkens DIB pixels in place.
-pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, per_pixel: bool, dim_amount: u8) -> bool {
+/// Puts the back buffer on screen (plain copy or per-pixel `alpha`).
+pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, per_pixel: bool) -> bool {
     if !per_pixel || bits.is_null() {
         // Opaque bars no longer need the last translucent frame's full-size pixel copy.
         if !per_pixel { drop(BG_SNAP.take()); }
@@ -204,7 +203,6 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
             reset_layered(hwnd);
             SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         }
-        if dim_amount > 0 && !bits.is_null() && cr.right > 0 && cr.bottom > 0 { GdiFlush(); crate::dim::darken_pixels(std::slice::from_raw_parts_mut(bits, (cr.right * cr.bottom) as usize), dim_amount); }
         return BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY) != 0;
     }
     if !buffer_is_current(dc, bits, cr.right, cr.bottom) || bg.len() != (cr.right.max(0) * cr.bottom.max(0)) as usize {
@@ -214,7 +212,6 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     GdiFlush();
     let px = std::slice::from_raw_parts_mut(bits, bg.len());
     px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
-    if dim_amount > 0 { crate::dim::darken_pixels(px, dim_amount); }
     let (size, from) = (SIZE { cx: cr.right, cy: cr.bottom }, POINT { x: 0, y: 0 });
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     let ulw = || UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0;
@@ -246,13 +243,11 @@ pub(crate) fn bar_label_pad() -> (i32, i32) { (sc(8), sc(6)) }
 pub(crate) fn bar_compact_icon() -> i32 { icon_px() }
 
 
-/// Restore alpha and dimming only inside a cell whose background was just repainted.
-/// Callers can use the same back buffer for other DIB regions without double dimming.
+/// Restore alpha only inside a cell whose background was just repainted.
 pub(super) unsafe fn paint_damage(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: RECT, d: RECT, alpha: u8, draw: impl FnOnce() -> bool) -> bool {
     let (x, y, w, h) = (d.left, d.top, d.right - d.left, d.bottom - d.top);
     if x < 0 || y < 0 || w <= 0 || h <= 0 || d.right > cr.right || d.bottom > cr.bottom { return false; }
-    let dim = crate::dim::amount(hwnd);
-    // The rest of the bitmap has already been composited and dimmed. Snapshot only
+    // The rest of the bitmap has already been composited. Snapshot only
     // the dirty cell and check the DIB again after drawing (icon lookup may reenter).
     let rows = || {
         GdiFlush();
@@ -267,10 +262,9 @@ pub(super) unsafe fn paint_damage(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32,
         bg.extend(rows().flatten().map(|p| { *p &= 0x00ff_ffff; *p }));
     }
     if !draw() { return false; }
-    if !bits.is_null() && (dim != 0 || alpha < 255) {
+    if !bits.is_null() && alpha < 255 {
         if !buffer_is_current(dc, bits, cr.right, cr.bottom) { return false; }
-        if alpha < 255 { rows().flatten().zip(bg).for_each(|(p, b)| *p = composite_pixel(b, *p, alpha)); }
-        if dim != 0 { for row in rows() { crate::dim::darken_pixels(row, dim); } }
+        rows().flatten().zip(bg).for_each(|(p, b)| *p = composite_pixel(b, *p, alpha));
     }
     if alpha == 255 { return BitBlt(wdc, x, y, w, h, dc, x, y, SRCCOPY) != 0; }
     let size = SIZE { cx: cr.right, cy: cr.bottom };

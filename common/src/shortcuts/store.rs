@@ -1,7 +1,6 @@
 //! Shortcut file storage, 1-second cached reads, and cross-process broadcast.
 use super::{
-    ALL, Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut, Table, Tool, defaults,
-    format_table, parse_table,
+    ALL, Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut, Table, parse_table,
 };
 use std::{
     path::PathBuf,
@@ -94,26 +93,7 @@ pub fn allow_broadcast(hwnd: *mut core::ffi::c_void) {
     }
 }
 
-pub(super) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
-    crate::style::write_atomic_bytes(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn save_full(f: &std::path::Path, t: &Table) -> Result<(), String> {
-    let text = format_table(t);
-    if text.is_empty() {
-        // a file another program holds open cannot go: saying "reset" then would bring the old keys back (#2613)
-        if let Err(e) = std::fs::remove_file(f) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("{}: {e}", f.display()));
-            }
-        }
-    } else {
-        write_atomic(f, &text)?;
-    }
-    Ok(())
-}
-
-/// Cross-process lock for the read-modify-write in `save`: a named mutex, so two programs (or two threads of one)
+/// Cross-process lock for the read-modify-write of `shortcuts.txt`: a named mutex, so two programs (or two threads of one)
 /// cannot read the same file, edit different bindings, and have the second replace clobber the first. The handle is
 /// released when the guard drops; a process that dies while holding it releases it too.
 pub(crate) struct SaveLock(*mut core::ffi::c_void);
@@ -143,48 +123,9 @@ pub(crate) fn lock_save() -> Result<SaveLock, String> {
     Ok(SaveLock(h))
 }
 
-/// Saves `edit` applied to the *current* file contents, not the up-to-a-second-old cache: a change another writer
-/// (a separate editor, another process) has just written to `shortcuts.txt` is kept. The whole read-modify-write
-/// runs under a cross-process lock, so a writer that saves between our read and our replace cannot be lost.
-/// The 1-second cached read path for keyboard hooks is unchanged.
-fn save(edit: impl FnOnce(&mut Table)) -> Result<(), String> {
-    let f = file().ok_or("no APPDATA")?;
-    let _lock = lock_save()?;
-    let on_disk = match std::fs::read_to_string(&f) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", f.display())),
-    };
-    let mut t = parse_table(&on_disk);
-    edit(&mut t);
-    save_full(&f, &t)?;
-    publish(&t);
-    Ok(())
-}
-
 pub(crate) fn publish(t: &Table) {
     store(t);
     unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
-}
-
-pub fn set(a: Action, s: Shortcut) -> Result<(), String> {
-    set_batch(&[(a, s)])
-}
-
-/// One read-modify-write and one notification for an entire profile or swap.
-pub fn set_batch(edits: &[(Action, Shortcut)]) -> Result<(), String> {
-    if edits.is_empty() { return Ok(()); }
-    save(|t| {
-        for &(action, key) in edits { t[action as usize] = key; }
-    })
-}
-
-pub fn reset_tool(tool: Tool) -> Result<(), String> {
-    save(|t| ALL.into_iter().filter(|a| a.tool() == tool).for_each(|a| t[a as usize] = a.default()))
-}
-
-pub fn reset_all() -> Result<(), String> {
-    save(|t| *t = defaults())
 }
 
 /// Win / Ctrl / Alt / Shift held now, as seen by the thread's message queue (for a window's key messages).

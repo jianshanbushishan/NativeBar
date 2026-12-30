@@ -1,8 +1,6 @@
-//! Taskbar placement, sizing, opacity, auto-hide, and Alt+Tab monitor preferences.
+//! Taskbar placement, sizing, opacity, and auto-hide preferences.
 use super::{CachedU8, Flag, windows_looks};
-use std::io;
 
-pub const OPACITIES: [u8; 6] = [100, 85, 70, 55, 40, 0];
 pub const ICON_SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
 pub const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
 pub const AUTOHIDES: [AutoHide; 3] = [AutoHide::Off, AutoHide::Smart, AutoHide::Always];
@@ -37,27 +35,11 @@ pub fn autohide() -> bool {
     autohide_mode() != AutoHide::Off
 }
 
-pub fn try_set_autohide_mode(m: AutoHide) -> io::Result<()> {
-    HIDE.set(m as u8, &(m as u8).to_string())
-}
-
-pub fn set_autohide_mode(m: AutoHide) {
-    let _ = try_set_autohide_mode(m);
-}
-
 static FLOATING: Flag = Flag::new("floating.txt");
 
 /// Whether non-Dock bars use the floating appearance. Re-read once a second.
 pub fn floating() -> bool {
     FLOATING.get(|| false)
-}
-
-pub fn try_set_floating(on: bool) -> io::Result<()> {
-    FLOATING.set(on)
-}
-
-pub fn set_floating(on: bool) {
-    let _ = try_set_floating(on);
 }
 
 static ALIGN_LEFT: Flag = Flag::new("align-left.txt");
@@ -67,14 +49,6 @@ pub fn align_left() -> bool {
     ALIGN_LEFT.get(|| !crate::win11())
 }
 
-pub fn try_set_align_left(on: bool) -> io::Result<()> {
-    ALIGN_LEFT.set(on)
-}
-
-pub fn set_align_left(on: bool) {
-    let _ = try_set_align_left(on);
-}
-
 static TRAY_ALL: Flag = Flag::new("tray-all.txt");
 
 /// Every tray icon sits on the bar, none behind the arrow.
@@ -82,27 +56,11 @@ pub fn tray_all() -> bool {
     TRAY_ALL.get(|| !crate::win11() && crate::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", "EnableAutoTray") == Some(0))
 }
 
-pub fn try_set_tray_all(on: bool) -> io::Result<()> {
-    TRAY_ALL.set(on)
-}
-
-pub fn set_tray_all(on: bool) {
-    let _ = try_set_tray_all(on);
-}
-
 static START_LEFT: Flag = Flag::new("start-left.txt");
 
 /// Start (Windows) button sits at the bar's far left end, even when app buttons stay centered.
 pub fn start_left() -> bool {
     START_LEFT.get(|| false)
-}
-
-pub fn try_set_start_left(on: bool) -> io::Result<()> {
-    START_LEFT.set(on)
-}
-
-pub fn set_start_left(on: bool) {
-    let _ = try_set_start_left(on);
 }
 
 /// Which screen edge the topbar sits on.
@@ -158,19 +116,6 @@ pub fn side() -> Side {
     }
 }
 
-pub fn try_set_side(s: Side) -> io::Result<()> {
-    SIDE.set(side_code(s), s.name())
-}
-
-pub fn set_side(s: Side) {
-    let _ = try_set_side(s);
-}
-
-/// Back to no chosen edge. The file is emptied, not deleted: users may only write it.
-pub fn reset_side() {
-    let _ = SIDE.set(0, "");
-}
-
 static OPACITY: CachedU8 = CachedU8::new("bar-opacity.txt", 100);
 
 /// How opaque the topbar's background is, percent (0..=100; 0 = only the icons and texts show).
@@ -178,17 +123,6 @@ pub fn bar_opacity() -> u8 {
     if let Some((_, op, _)) = crate::autodark::active_look() { return op; }
     if let Some(look) = windows_looks::active() { return look.opacity; }
     OPACITY.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.min(100)))
-}
-
-pub fn try_set_bar_opacity(v: u8) -> io::Result<()> {
-    let v = v.min(100);
-    OPACITY.set(v, &v.to_string())?;
-    windows_looks::clear();
-    Ok(())
-}
-
-pub fn set_bar_opacity(v: u8) {
-    let _ = try_set_bar_opacity(v);
 }
 
 /// Updates only the in-memory bar opacity cache for smooth slider dragging without disk I/O.
@@ -206,15 +140,6 @@ pub fn bar_size() -> u8 {
 /// The bar sizes in the order the settings list them, smallest first.
 pub const BAR_SIZES: [u8; 4] = [3, 0, 1, 2];
 
-pub fn try_set_bar_size(v: u8) -> io::Result<()> {
-    let v = v.min(3);
-    SIZE.set(v, &v.to_string())
-}
-
-pub fn set_bar_size(v: u8) {
-    let _ = try_set_bar_size(v);
-}
-
 static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 60);
 
 pub(super) fn valid_icon_size(v: u8) -> Option<u8> {
@@ -226,32 +151,8 @@ pub fn icon_size() -> u8 {
     ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60))
 }
 
-pub fn try_set_icon_size(v: u8) -> io::Result<()> {
-    let v = valid_icon_size(v).unwrap_or(60);
-    ICON_SIZE.set(v, &v.to_string())
-}
-
-pub fn set_icon_size(v: u8) {
-    let _ = try_set_icon_size(v);
-}
-
-static ALTTAB_MON: Flag = Flag::new("alttab-monitor.txt");
-
-/// Alt+Tab lists only the windows of the monitor the active window is on.
-pub fn alttab_per_monitor() -> bool {
-    ALTTAB_MON.get(|| false)
-}
-
-pub fn try_set_alttab_per_monitor(on: bool) -> io::Result<()> {
-    ALTTAB_MON.set(on)
-}
-
-pub fn set_alttab_per_monitor(on: bool) {
-    let _ = try_set_alttab_per_monitor(on);
-}
-
 pub(super) fn invalidate_all() {
-    for f in [&FLOATING, &ALIGN_LEFT, &TRAY_ALL, &START_LEFT, &ALTTAB_MON] {
+    for f in [&FLOATING, &ALIGN_LEFT, &TRAY_ALL, &START_LEFT] {
         f.invalidate();
     }
     for c in [&HIDE, &SIDE, &SIZE, &ICON_SIZE, &OPACITY] {
@@ -261,10 +162,6 @@ pub(super) fn invalidate_all() {
 
 pub(super) fn invalidate_opacity() {
     OPACITY.invalidate();
-}
-
-pub(super) fn clear_tray_all() {
-    TRAY_ALL.clear();
 }
 
 #[cfg(test)]

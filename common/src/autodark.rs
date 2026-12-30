@@ -63,7 +63,7 @@ impl ScheduleKind {
 /// Temporary manual override set from the Quick Settings Light/Dark tile while AutoDark is active.
 /// Clears automatically as soon as the natural underlying slot (`natural_is_light`) flips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ManualOverride {
+enum ManualOverride {
     #[default]
     None,
     Force {
@@ -73,7 +73,7 @@ pub enum ManualOverride {
 }
 
 impl ManualOverride {
-    pub fn resolve(self, natural_is_light: bool) -> (bool, Self) {
+    fn resolve(self, natural_is_light: bool) -> (bool, Self) {
         match self {
             Self::None => (natural_is_light, Self::None),
             Self::Force { want_light, natural_at_set } => {
@@ -87,7 +87,7 @@ impl ManualOverride {
         }
     }
 
-    pub fn is_active(self) -> bool {
+    fn is_active(self) -> bool {
         !matches!(self, Self::None)
     }
 }
@@ -173,7 +173,7 @@ impl AutoDarkConfig {
         }
     }
 
-    pub fn is_scheduled_daytime(&self, mins_of_day: u16, day_of_year: u16) -> bool {
+    fn is_scheduled_daytime(&self, mins_of_day: u16, day_of_year: u16) -> bool {
         let (light, dark) = self.effective_bounds(day_of_year);
         is_day_in_window(mins_of_day, light, dark)
     }
@@ -187,7 +187,7 @@ pub fn schedule_span_too_short(light_mins: u16, dark_mins: u16) -> bool {
     diff.min(1440 - diff) < 60
 }
 
-pub fn is_day_in_window(mins: u16, light_start: u16, dark_start: u16) -> bool {
+fn is_day_in_window(mins: u16, light_start: u16, dark_start: u16) -> bool {
     let m = mins % 1440;
     let l = light_start % 1440;
     let d = dark_start % 1440;
@@ -203,7 +203,7 @@ pub fn is_day_in_window(mins: u16, light_start: u16, dark_start: u16) -> bool {
 
 /// Pure zero-network solar declination approximation for local sunrise and sunset minutes (`0..1440`).
 /// Defaults smoothly to `(06:30, 18:30)` at extreme polar latitudes.
-pub fn approx_sun_bounds_for_day(day_of_year: u16, lat_deg: f32) -> (u16, u16) {
+fn approx_sun_bounds_for_day(day_of_year: u16, lat_deg: f32) -> (u16, u16) {
     let doy = day_of_year.clamp(1, 366) as f32;
     let gamma = 2.0 * core::f32::consts::PI * (doy - 81.0) / 365.0;
     let decl = 23.44_f32.to_radians() * gamma.sin();
@@ -226,13 +226,6 @@ pub fn approx_sun_bounds_for_day(day_of_year: u16, lat_deg: f32) -> (u16, u16) {
 pub fn format_hhmm(mins: u16) -> String {
     let m = mins % 1440;
     format!("{:02}:{:02}", m / 60, m % 60)
-}
-
-pub fn parse_hhmm(s: &str) -> Option<u16> {
-    let (h, m) = s.trim().split_once(':')?;
-    let h: u16 = h.trim().parse().ok()?;
-    let m: u16 = m.trim().parse().ok()?;
-    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 /// Returns `(minutes_since_midnight, day_of_year_1_based)` in local Windows wall-clock time.
@@ -346,19 +339,13 @@ pub fn reload() {
     g.loaded = true;
 }
 
-pub fn save_config_quiet(cfg: &AutoDarkConfig) -> io::Result<()> {
+pub(crate) fn save_config_quiet(cfg: &AutoDarkConfig) -> io::Result<()> {
     style::write_file("autodark.txt", &cfg.encode())?;
     refresh_system_theme();
     let mut g = STATE.lock().unwrap();
     g.cfg = cfg.clone();
     g.loaded = true;
     g.manual = ManualOverride::None;
-    Ok(())
-}
-
-pub fn save_config(cfg: &AutoDarkConfig) -> io::Result<()> {
-    save_config_quiet(cfg)?;
-    style::broadcast();
     Ok(())
 }
 
@@ -395,15 +382,6 @@ pub fn preview_active_opacity(pct: u8) {
 
 pub fn manual_override_active() -> bool {
     STATE.lock().unwrap().manual.is_active()
-}
-
-pub fn clear_manual_override() {
-    let mut g = STATE.lock().unwrap();
-    if g.manual.is_active() {
-        g.manual = ManualOverride::None;
-        drop(g);
-        style::broadcast();
-    }
 }
 
 /// Evaluates whether the natural (un-overridden) slot is currently Daytime/Light.
@@ -538,7 +516,7 @@ mod tests {
         let (winter_rise, winter_set) = approx_sun_bounds_for_day(355, 35.0);
         assert!(summer_rise < winter_rise, "summer sunrise {summer_rise} vs winter {winter_rise}");
         assert!(summer_set > winter_set, "summer sunset {summer_set} vs winter {winter_set}");
-        assert_eq!(parse_hhmm(&format_hhmm(summer_rise)), Some(summer_rise));
+        assert_eq!(format_hhmm(summer_rise).len(), 5);
     }
 
     #[test]

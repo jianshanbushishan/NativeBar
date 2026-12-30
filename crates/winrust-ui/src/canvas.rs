@@ -265,6 +265,37 @@ impl D2dCanvas {
         })
     }
 
+    /// Draw a square, top-down premultiplied BGRA icon in the current pass and viewport.
+    pub fn icon(&mut self, r: RectI, pixels: &[u32]) -> bool {
+        use windows::Win32::Graphics::Direct2D::{
+            Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED},
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+        };
+        if r.is_empty() || !r.intersects(self.clip) { return true; }
+        let side = pixels.len().isqrt();
+        if side == 0 || side * side != pixels.len() || side > 1024 { return false; }
+        let side = side as u32;
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let mut drawn = false;
+        self.with_d2d(r, |rt, _, ox, oy| unsafe {
+            let size = D2D_SIZE_U { width: side, height: side };
+            let Ok(bitmap) = rt.CreateBitmap(size, Some(pixels.as_ptr().cast()), side * 4, &props) else { return };
+            let dest = D2D_RECT_F {
+                left: r.left as f32 - ox, top: r.top as f32 - oy,
+                right: r.right as f32 - ox, bottom: r.bottom as f32 - oy,
+            };
+            rt.DrawBitmap(&bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            drawn = true;
+        }) && drawn
+    }
+
     /// Anti-aliased rounded rectangle with optional fill and `(color, width)` stroke.
     pub fn round_box(
         &mut self,

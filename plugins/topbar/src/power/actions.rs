@@ -1,11 +1,5 @@
 use super::*;
 
-/// The buttons of the pill: only the touch keyboard when enabled. Bare power buttons
-/// are retired from the main taskbar to prevent accidental shutdowns; power actions live in the Start menu with inline confirmation.
-pub(crate) fn power_keys() -> Vec<i32> {
-    if opt(Opt::Keyboard) != 0 { vec![KEYB] } else { Vec::new() }
-}
-
 /// Hibernate's glyph, shared by Start's power row: the clock (Segoe Fluent's power ring is half drawn).
 pub(crate) fn hibernate_glyph() -> &'static str {
     "\u{E823}"
@@ -91,7 +85,7 @@ pub(crate) fn should_ask_power(confirm_on: bool) -> bool {
 }
 
 pub(crate) fn power_confirm() -> bool {
-    opt(Opt::NoPowerConfirm) == 0
+    true
 }
 
 /// Topbar, Win+X and the secondary power menus share the same modal prompt.

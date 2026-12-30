@@ -29,9 +29,8 @@ pub(super) unsafe fn place(hwnd: HWND) {
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = hwnd;
     // the reserved strip: the bar itself plus the dock's gap under it
-    // the dock reserves nothing: maximized windows take the whole screen and the dock floats over them, unless "Windows stop
-    // above the floating dock" is on (#1604)
-    let over = dock() && opt(Opt::DockSpace) == 0;
+    // the dock reserves nothing: maximized windows take the whole screen and the dock floats over them
+    let over = dock();
     let strip = workarea::strip(bar_h(), dock_gap(), i18n::style::autohide() || over);
     if vert() {
         let left = i18n::style::side() == i18n::style::Side::Left;

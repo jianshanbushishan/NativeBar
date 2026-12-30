@@ -131,7 +131,7 @@ pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
 
 /// Adjusts `LANG_TIMER` between fast (80 ms) and idle (500 ms) cadences without re-arming when unchanged.
 pub(crate) unsafe fn poll_language(bar: HWND) {
-    let chinese = opt(Opt::NoLang) == 0 && request_label();
+    let chinese = request_label();
     sync_poll_rate(bar, chinese);
 }
 
@@ -184,7 +184,7 @@ pub(crate) unsafe fn stop() {
 
 pub(crate) unsafe fn refresh_lang() {
     LAST_TRANSITION.set(now_ms());
-    let chinese = opt(Opt::NoLang) == 0 && request_label();
+    let chinese = request_label();
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() { sync_poll_rate(bar, chinese); }
 }
@@ -217,7 +217,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
     };
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
-    sync_poll_rate(bar, opt(Opt::NoLang) == 0 && is_chinese(layout));
+    sync_poll_rate(bar, is_chinese(layout));
     let source = (result.0, result.1);
     if source != (target as isize, layout as isize) {
         refresh_lang();

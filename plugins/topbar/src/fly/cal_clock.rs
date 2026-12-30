@@ -3,8 +3,8 @@
 
 use super::*;
 
-pub(super) const PAD: i32 = 10;
-pub(super) const CARD_GAP: i32 = 6;
+pub(super) const PAD: i32 = 12;
+pub(super) const CARD_GAP: i32 = 10;
 pub(super) const CARD_L: i32 = PAD;
 pub(super) const CARD_R: i32 = CAL_W - PAD;
 pub(super) const CAL_GRID_LEFT: i32 = 21;
@@ -13,9 +13,9 @@ pub(super) const CAL_CELL_W: i32 = 46;
 pub(super) const CAL_CELL_H: i32 = 36;
 pub(super) const CAL_ROW_H: i32 = 38;
 pub(super) const CAL_HDR_H: i32 = 58;
-pub(super) const TODO_ROWS: usize = 3;
-pub(super) const TODO_ROW_H: i32 = 28;
-pub(super) const POMO_H: i32 = 62;
+pub(super) const CD_COLS: usize = 2;
+pub(super) const CD_ROWS: usize = 2;
+pub(super) const CD_ROW_H: i32 = 44;
 
 /// Whether the Notifications card is shown above the calendar.
 pub(super) fn cal_show_notifs(hide_opt: bool) -> bool { !hide_opt }
@@ -31,13 +31,14 @@ pub(super) fn logical_room() -> i32 {
     (room as f32 / s).floor() as i32
 }
 
-/// Vertical layout of the calendar flyout's 3 stacked Fluent cards (logical px).
+/// Vertical layout of the calendar flyout's 3 stacked frosted cards (logical px):
+/// Notifications + Lunar Calendar + Countdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CalMetrics {
     pub(super) show_notifs: bool,
     pub(super) notif_collapsed: bool,
     pub(super) notif_rows: usize,
-    pub(super) todo_vis_rows: usize,
+    pub(super) cd_vis_rows: usize,
     pub(super) notif_y: i32,
     pub(super) notif_h: i32,
     pub(super) cal_y: i32,
@@ -46,13 +47,10 @@ pub(super) struct CalMetrics {
     pub(super) cal_sel_h: i32,
     pub(super) cal_h: i32,
     pub(super) bottom_y: i32,
-    pub(super) todo_input_y: i32,
-    pub(super) rem_bar_y: i32,
-    pub(super) rem_bar_h: i32,
-    pub(super) todo_list_y: i32,
-    pub(super) todo_list_h: i32,
-    pub(super) pomo_y: i32,
-    pub(super) pomo_h: i32,
+    pub(super) cd_form_y: i32,
+    pub(super) cd_form_h: i32,
+    pub(super) cd_list_y: i32,
+    pub(super) cd_list_h: i32,
     pub(super) bottom_h: i32,
     pub(super) total_h: i32,
 }
@@ -64,8 +62,8 @@ fn build_metrics(
     note_count: usize,
     reading_note: bool,
     show_sel_strip: bool,
-    rem_open: bool,
-    todo_vis_rows: usize,
+    cd_form_open: bool,
+    cd_vis_rows: usize,
 ) -> CalMetrics {
     let notif_y = PAD;
     let notif_h = if !show_notifs {
@@ -87,21 +85,19 @@ fn build_metrics(
     let cal_h = 112 + 6 * CAL_ROW_H + if cal_sel_h > 0 { cal_sel_h + 8 } else { 6 };
 
     let bottom_y = cal_y + cal_h + CARD_GAP;
-    let todo_input_y = bottom_y + 32;
-    let rem_bar_y = todo_input_y + 32;
-    let rem_bar_h = if rem_open { 28 } else { 0 };
-    let todo_list_y = rem_bar_y + if rem_bar_h > 0 { rem_bar_h + 4 } else { 0 };
-    let todo_list_h = TODO_ROW_H * todo_vis_rows.max(1) as i32;
-    let pomo_y = todo_list_y + todo_list_h + 6;
-    let pomo_h = POMO_H;
-    let bottom_h = (pomo_y + pomo_h + 6) - bottom_y;
+    let cd_form_y = bottom_y + 34;
+    let cd_form_h = if cd_form_open { 58 } else { 0 };
+    let cd_list_y = cd_form_y + if cd_form_h > 0 { cd_form_h + 4 } else { 0 };
+    let vis = cd_vis_rows.max(1);
+    let cd_list_h = CD_ROW_H * vis as i32;
+    let bottom_h = (cd_list_y + cd_list_h + 8) - bottom_y;
     let total_h = bottom_y + bottom_h + PAD;
 
     CalMetrics {
         show_notifs,
         notif_collapsed,
         notif_rows,
-        todo_vis_rows: todo_vis_rows.max(1),
+        cd_vis_rows: vis,
         notif_y,
         notif_h,
         cal_y,
@@ -110,13 +106,10 @@ fn build_metrics(
         cal_sel_h,
         cal_h,
         bottom_y,
-        todo_input_y,
-        rem_bar_y,
-        rem_bar_h,
-        todo_list_y,
-        todo_list_h,
-        pomo_y,
-        pomo_h,
+        cd_form_y,
+        cd_form_h,
+        cd_list_y,
+        cd_list_h,
         bottom_h,
         total_h,
     }
@@ -129,8 +122,8 @@ pub(super) fn cal_metrics_for(
     note_count: usize,
     reading_note: bool,
     show_sel_strip: bool,
-    rem_open: bool,
-    todo_rows: usize,
+    cd_form_open: bool,
+    cd_rows: usize,
     avail_h: i32,
 ) -> CalMetrics {
     let show_notifs = cal_show_notifs(hide_notifs);
@@ -141,38 +134,35 @@ pub(super) fn cal_metrics_for(
     } else {
         note_count.min(crate::notif::ROWS)
     };
-    let mut todo_vis_rows = todo_rows.clamp(1, TODO_ROWS);
+    let mut cd_vis_rows = cd_rows.clamp(1, CD_ROWS);
 
-    // Gracefully reduce visible scrollable rows when monitor height is tight (e.g. 1080p @ 150% DPI).
-    let mut m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, rem_open, todo_vis_rows);
-    while m.total_h > avail_h && (notif_rows > 1 || todo_vis_rows > 1) {
+    // Gracefully reduce visible rows when monitor height is tight (e.g. 1080p @ 150% DPI).
+    let mut m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, cd_form_open, cd_vis_rows);
+    while m.total_h > avail_h && (notif_rows > 1 || cd_vis_rows > 1) {
         if notif_rows > 1 && !reading_note {
             notif_rows -= 1;
-        } else if todo_vis_rows > 1 {
-            todo_vis_rows -= 1;
+        } else if cd_vis_rows > 1 {
+            cd_vis_rows -= 1;
         } else {
             break;
         }
-        m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, rem_open, todo_vis_rows);
+        m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, cd_form_open, cd_vis_rows);
     }
     m
 }
 
 pub(super) fn cal_metrics_with_count(show_notifs: bool, note_count: usize) -> CalMetrics {
     let today = local_ymd();
-    let picked = pick_day();
-    let has_tag = crate::lunar::from_solar(picked.0, picked.1, picked.2)
-        .is_some_and(|l| l.badge_tag().is_some());
-    let show_sel = picked != today || has_tag;
-    let todo_rows = crate::todo::list_for(picked, cal_todo_input::show_all()).len();
+    let cd_items = crate::countdown::entries(today, CD_COLS * CD_ROWS).len().max(1);
+    let cd_rows = cd_items.div_ceil(CD_COLS).clamp(1, CD_ROWS);
     cal_metrics_for(
         !show_notifs,
         cal_todo_input::notif_collapsed(),
         note_count,
         READING.get().is_some(),
-        show_sel,
-        cal_todo_input::rem_open(),
-        todo_rows,
+        true,
+        cal_cd_input::open(),
+        cd_rows,
         logical_room(),
     )
 }
@@ -223,17 +213,17 @@ mod tests {
 
     #[test]
     fn calendar_metrics_stack_and_adapt_to_tight_room() {
-        let empty = cal_metrics_for(false, false, 0, false, false, false, 1, 960);
+        let empty = cal_metrics_for(false, false, 0, false, false, false, 3, 960);
         assert!(empty.notif_y < empty.cal_y);
         assert!(empty.cal_y + empty.cal_h < empty.bottom_y);
-        assert!(empty.todo_list_y < empty.pomo_y);
+        assert!(empty.bottom_y < empty.cd_list_y);
         assert_eq!(empty.notif_h, 62);
 
-        let collapsed = cal_metrics_for(false, true, 3, false, false, false, 1, 960);
+        let collapsed = cal_metrics_for(false, true, 3, false, false, false, 3, 960);
         assert_eq!(collapsed.notif_h, 36);
         assert!(collapsed.total_h < empty.total_h);
 
-        let hidden = cal_metrics_for(true, false, 3, false, false, false, 1, 960);
+        let hidden = cal_metrics_for(true, false, 3, false, false, false, 3, 960);
         assert_eq!(hidden.notif_h, 0);
         assert_eq!(hidden.cal_y, PAD);
         assert!(hidden.total_h < collapsed.total_h);
@@ -241,7 +231,7 @@ mod tests {
         // At 150% DPI on 1080p (~653 logical px room), rows adapt cleanly to fit without clipping.
         let tight = cal_metrics_for(false, false, 3, false, false, false, 3, 653);
         assert!(tight.total_h <= 653, "tight total_h {} exceeded 653", tight.total_h);
-        assert!(tight.notif_rows >= 1 && tight.todo_vis_rows >= 1);
+        assert!(tight.notif_rows >= 1 && tight.cd_vis_rows >= 1);
     }
 
     #[test]

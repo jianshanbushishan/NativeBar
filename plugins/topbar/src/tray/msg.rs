@@ -83,6 +83,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
     }
     let (mut changed, mut tip_changed, mut said) = (false, None, None);
     let mut frame = None;
+    let mut supplied_icon = false;
     let ok = TAPPS.with_borrow_mut(|t| {
         // A GUID icon is identified by its GUID alone: H.NotifyIcon (Wave Link) sends modify, set version and delete
         // with hWnd = 0 and uID = 0. Without a GUID, window and id identify the icon.
@@ -163,6 +164,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                             changed = true;
                         }
                         tray_icon::IconFrame::Show => {
+                            supplied_icon = x.icon.is_null();
                             if !x.icon.is_null() {
                                 icon_contrast::destroy_tray_icon(x.icon);
                             }
@@ -198,7 +200,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
             _ => true,
         }
     });
-    if let Some(note) = said.filter(|_| opt(Opt::NoToasts) == 0) {
+    if let Some(note) = said {
         shared::spawn(move || {
             if notif::welcome() {
                 notif::FRESH.lock().unwrap().push(note);
@@ -206,6 +208,9 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
             }
         });
     }
+    // Some owners add the row first and supply its image in a later MODIFY.
+    // Keep ordinary animation frames on the cheap bar-only repaint path.
+    if frame.is_some() && (supplied_icon || tip_changed.is_some()) { settings::tray_changed(); }
     if changed || tip_changed.is_some() || op == 4 { hover::refresh(tip_changed); }
     (ok, changed, frame)
 }

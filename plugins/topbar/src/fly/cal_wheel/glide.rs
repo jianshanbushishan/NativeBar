@@ -34,7 +34,7 @@ pub(in crate::fly) fn step() -> Glide {
     let to = top_week(month) as f64;
     let (pos, now) = (POS.get(), Instant::now());
     let old = SHOWN.replace(month);
-    if pos.is_nan() || !winrust_common::motion::enabled() || crate::opt(Opt::CalJump) != 0 {
+    if pos.is_nan() || !winrust_common::motion::enabled() {
         POS.set(to);
         AT.set(None);
         WAS.set(((0, 0), None));

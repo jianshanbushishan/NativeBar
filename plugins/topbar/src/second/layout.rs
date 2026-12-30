@@ -32,6 +32,7 @@ impl Side {
         Side { tray, clock, icons: if tray { icons } else { 0 }, clock_w: if clock { clock_w.max(0) } else { 0 }, cell: cell.max(1), widgets_w: 0 }
     }
 
+    #[cfg(test)]
     pub(super) fn with_widgets(self, widgets_w: i32) -> Side {
         Side { widgets_w: widgets_w.max(0), ..self }
     }
@@ -125,8 +126,7 @@ pub(super) fn right(hwnd: HWND) -> (Side, Vec<usize>) {
     let shown = if tray { icons(hwnd) } else { Vec::new() };
     let clock = crate::opt(crate::Opt::SecondNoClock) == 0;
     let clock_len = if !clock { 0 } else if vert() { vertical::clock_h() } else { clock_w() };
-    let widgets = if crate::opt(crate::Opt::SecondNoWidgets) == 0 { crate::widgets::width() } else { 0 };
-    (Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)).with_widgets(widgets), shown)
+    (Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)), shown)
 }
 
 /// Tray icon `slot` of `side`, `size` px square, on a bar whose client area is `client`.

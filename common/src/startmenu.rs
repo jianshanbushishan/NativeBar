@@ -13,19 +13,56 @@ pub enum StartLayout {
     Grid,
 }
 
+pub const MIN_PIN_COLS: u8 = 3;
+pub const MAX_PIN_COLS: u8 = 6;
+pub const MIN_PIN_ROWS: u8 = 1;
+pub const MAX_PIN_ROWS: u8 = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartPrefs {
     pub layout: StartLayout,
     pub group_by_initial: bool,
+    pub pin_cols: u8,
+    pub pin_rows: u8,
+    pub show_weather: bool,
+    pub show_poetry: bool,
+    pub show_pomo: bool,
+    pub show_todo: bool,
+    pub show_media: bool,
+    pub show_note: bool,
+    pub weather_city: u8,
 }
 
 impl Default for StartPrefs {
-    fn default() -> Self { Self { layout: StartLayout::List, group_by_initial: true } }
+    fn default() -> Self {
+        Self {
+            layout: StartLayout::List,
+            group_by_initial: true,
+            pin_cols: 4,
+            pin_rows: 2,
+            show_weather: true,
+            show_poetry: true,
+            show_pomo: true,
+            show_todo: true,
+            show_media: false,
+            show_note: false,
+            weather_city: 0,
+        }
+    }
 }
 
 impl StartPrefs {
-    pub fn toggle_list(&mut self) { self.layout = if self.layout == StartLayout::List { StartLayout::Grid } else { StartLayout::List }; }
-    pub fn toggle_group(&mut self) { self.group_by_initial = !self.group_by_initial; }
+    pub fn cols(self) -> usize { self.pin_cols.clamp(MIN_PIN_COLS, MAX_PIN_COLS) as usize }
+    pub fn rows(self) -> usize { self.pin_rows.clamp(MIN_PIN_ROWS, MAX_PIN_ROWS) as usize }
+    pub fn pins_per_page(self) -> usize { self.cols() * self.rows() }
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v {
+        "0" | "false" => Some(false),
+        "1" | "true" => Some(true),
+        _ => None,
+    }
 }
 
 /// Parses the small `key=value` file. Missing or malformed fields keep their defaults; unknown keys are ignored so a
@@ -35,11 +72,19 @@ pub fn parse(text: &str) -> StartPrefs {
     for line in text.lines() {
         let Some((key, value)) = line.trim().split_once('=') else { continue };
         let value = value.trim();
-        match (key.trim(), value) {
-            ("layout", "grid") => p.layout = StartLayout::Grid,
-            ("layout", "list") => p.layout = StartLayout::List,
-            ("group_by_initial", "0" | "false") => p.group_by_initial = false,
-            ("group_by_initial", "1" | "true") => p.group_by_initial = true,
+        match key.trim() {
+            "layout" if value == "grid" => p.layout = StartLayout::Grid,
+            "layout" if value == "list" => p.layout = StartLayout::List,
+            "group_by_initial" => if let Some(b) = parse_bool(value) { p.group_by_initial = b; },
+            "pin_cols" => if let Ok(v) = value.parse::<u8>() { p.pin_cols = v.clamp(MIN_PIN_COLS, MAX_PIN_COLS); },
+            "pin_rows" => if let Ok(v) = value.parse::<u8>() { p.pin_rows = v.clamp(MIN_PIN_ROWS, MAX_PIN_ROWS); },
+            "show_weather" => if let Some(b) = parse_bool(value) { p.show_weather = b; },
+            "show_poetry" => if let Some(b) = parse_bool(value) { p.show_poetry = b; },
+            "show_pomo" => if let Some(b) = parse_bool(value) { p.show_pomo = b; },
+            "show_todo" => if let Some(b) = parse_bool(value) { p.show_todo = b; },
+            "show_media" => if let Some(b) = parse_bool(value) { p.show_media = b; },
+            "show_note" => if let Some(b) = parse_bool(value) { p.show_note = b; },
+            "weather_city" => if let Ok(v) = value.parse::<u8>() { p.weather_city = v.min(15); },
             _ => {}
         }
     }
@@ -47,7 +92,20 @@ pub fn parse(text: &str) -> StartPrefs {
 }
 
 pub fn encode(p: StartPrefs) -> String {
-    format!("version=1\nlayout={}\ngroup_by_initial={}\n", if p.layout == StartLayout::Grid { "grid" } else { "list" }, u8::from(p.group_by_initial))
+    format!(
+        "version=2\nlayout={}\ngroup_by_initial={}\npin_cols={}\npin_rows={}\nshow_weather={}\nshow_poetry={}\nshow_pomo={}\nshow_todo={}\nshow_media={}\nshow_note={}\nweather_city={}\n",
+        if p.layout == StartLayout::Grid { "grid" } else { "list" },
+        u8::from(p.group_by_initial),
+        p.pin_cols.clamp(MIN_PIN_COLS, MAX_PIN_COLS),
+        p.pin_rows.clamp(MIN_PIN_ROWS, MAX_PIN_ROWS),
+        u8::from(p.show_weather),
+        u8::from(p.show_poetry),
+        u8::from(p.show_pomo),
+        u8::from(p.show_todo),
+        u8::from(p.show_media),
+        u8::from(p.show_note),
+        p.weather_city.min(15),
+    )
 }
 
 fn roaming() -> Option<PathBuf> {
@@ -116,6 +174,9 @@ mod tests {
         let p = StartPrefs::default();
         assert_eq!(p.layout, StartLayout::List);
         assert!(p.group_by_initial);
+        assert_eq!((p.pin_cols, p.pin_rows, p.pins_per_page()), (4, 2, 8));
+        assert!(p.show_weather && p.show_poetry && p.show_pomo && p.show_todo);
+        assert!(!p.show_media && !p.show_note);
         assert_eq!(parse(""), p);
         assert_eq!(parse("version=1\ngarbage\nlayout=sideways\n"), p);
     }
@@ -124,22 +185,17 @@ mod tests {
     fn encode_parse_round_trip_all_combinations_and_aliases() {
         for layout in [StartLayout::List, StartLayout::Grid] {
             for group in [false, true] {
-                let p = StartPrefs { layout, group_by_initial: group };
+                let p = StartPrefs {
+                    layout, group_by_initial: group, pin_cols: 5, pin_rows: 3,
+                    show_weather: false, show_poetry: true, show_pomo: false,
+                    show_todo: true, show_media: true, show_note: true, weather_city: 2,
+                };
                 assert_eq!(parse(&encode(p)), p);
             }
         }
-        assert_eq!(parse("layout=grid\ngroup_by_initial=false\n"), StartPrefs { layout: StartLayout::Grid, group_by_initial: false });
-        assert_eq!(parse("layout=list\ngroup_by_initial=true\nfuture=value\n"), StartPrefs { layout: StartLayout::List, group_by_initial: true });
-    }
-
-    #[test]
-    fn toggles_are_independent() {
-        let mut p = StartPrefs::default();
-        p.toggle_group();
-        assert_eq!(p, StartPrefs { layout: StartLayout::List, group_by_initial: false });
-        p.toggle_list();
-        assert_eq!(p, StartPrefs { layout: StartLayout::Grid, group_by_initial: false });
-        p.toggle_list();
-        assert_eq!(p.layout, StartLayout::List);
+        assert_eq!(parse("layout=grid\ngroup_by_initial=false\n"), StartPrefs { layout: StartLayout::Grid, group_by_initial: false, ..StartPrefs::default() });
+        assert_eq!(parse("layout=list\ngroup_by_initial=true\nfuture=value\n"), StartPrefs { layout: StartLayout::List, group_by_initial: true, ..StartPrefs::default() });
+        let clamped = parse("pin_cols=99\npin_rows=0\nweather_city=99\n");
+        assert_eq!((clamped.pin_cols, clamped.pin_rows, clamped.weather_city), (MAX_PIN_COLS, MIN_PIN_ROWS, 15));
     }
 }

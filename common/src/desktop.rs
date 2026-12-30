@@ -49,7 +49,7 @@ pub fn toggle() {
 }
 
 /// Run on this thread and report (windows minimized, windows brought back), or (0, 0) if queued.
-pub fn toggle_report() -> (usize, usize) {
+fn toggle_report() -> (usize, usize) {
     press(&HIDDEN, |st| all_press(st, &mut Live), toggle)
 }
 
@@ -141,7 +141,7 @@ pub fn toggle_primary() {
 }
 
 /// Like `toggle_report`, only on the primary monitor.
-pub fn toggle_primary_report() -> (usize, usize) {
+fn toggle_primary_report() -> (usize, usize) {
     press(&PRIMARY, |st| primary_press(st, &mut Live), toggle_primary)
 }
 
@@ -233,22 +233,12 @@ fn primary_marker() -> Option<PathBuf> {
 }
 
 /// True when the Show desktop shortcut works on the primary monitor only.
-pub fn primary_only() -> bool {
+fn primary_only() -> bool {
     primary_marker().is_some_and(|f| marked(&f))
-}
-
-pub fn set_primary_only(on: bool) {
-    if let Some(f) = primary_marker() {
-        mark(&f, on);
-    }
 }
 
 fn marked(f: &Path) -> bool {
     f.exists()
-}
-
-fn mark(f: &Path, on: bool) {
-    let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
 }
 
 /// What the Show desktop shortcut runs: every monitor, or the primary one only.
@@ -325,15 +315,11 @@ mod tests {
         std::fs::create_dir(&dir).unwrap(); // fails if it already exists: never reuse or clear someone else's directory
         let f = dir.join("winrust-desktop-primary.txt");
         assert!(!super::marked(&f)); // every monitor by default
-        super::mark(&f, true);
+        std::fs::write(&f, "1").unwrap();
         assert!(super::marked(&f));
-        super::mark(&f, true); // again: still on
-        assert!(super::marked(&f));
-        super::mark(&f, false);
+        std::fs::remove_file(&f).unwrap();
         assert!(!super::marked(&f));
-        super::mark(&f, false); // nothing to remove: still off
-        assert!(!super::marked(&f));
-        std::fs::remove_dir(&dir).unwrap(); // mark(false) removed the marker, so only the empty directory is left
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// A fake window: on the primary monitor (its restore spot when minimized), an app window the toggles may touch,

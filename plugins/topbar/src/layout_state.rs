@@ -3,8 +3,6 @@
 
 use super::*;
 
-pub(crate) const SW_CLIP_TIMER: usize = 9;
-
 
 pub(crate) struct WorkFit {
     pub(crate) mon: HMONITOR,
@@ -33,18 +31,14 @@ pub(crate) const META_TTL: u64 = 4000;
 pub(crate) struct Layout {
     pub(crate) gear_x: i32,  // Style/Bar settings gear: far left normally, or right of Start when start_left is on
     pub(crate) start_x: i32, // Start (Windows) button: far left corner when start_left is on, or in the main group
-    pub(crate) x0: i32,      // first slot of the main group: Task View, Recycle Bin, then Start (unless start_left) and apps
+    pub(crate) x0: i32,      // first slot of the main group: Task View, then Start (unless start_left) and apps
     pub(crate) bw: i32,
     pub(crate) gap: i32,
-    pub(crate) power: (i32, i32),
     pub(crate) apps: (i32, i32),
     pub(crate) sys: (i32, i32),
-    pub(crate) lead: i32, // how many slots the row gives to Task View / Recycle Bin
-    pub(crate) wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
-    pub(crate) pomo: (i32, i32), // live Pomodoro countdown pill between system/power and clock
-    pub(crate) todo: (i32, i32), // live To-Do progress pill left of Pomodoro/clock
+    pub(crate) lead: i32, // how many slots the row gives to Task View
     pub(crate) clock: (i32, i32),
-    pub(crate) showdesk_x: i32, // the corner stays at the edge even when a player sits after the clock
+    pub(crate) showdesk_x: i32, // the corner stays at the edge
     pub(crate) btn_x: Vec<i32>,
     pub(crate) btn_w: Vec<i32>,
     pub(crate) edge: bool, // the row starts at the bar's start end: the first button sits next to the screen edge
@@ -65,10 +59,9 @@ impl Layout {
         self.btn_w.get(i as usize).copied().unwrap_or(self.bw)
     }
 
-    /// Where a lead button (search, Task View) starts; None when it is hidden.
+    /// Where a lead button (Task View) starts; None when it is hidden.
     pub(crate) fn lead_pos(&self, key: i32) -> Option<i32> {
-        let first = opt(Opt::StartFirst) != 0 && !i18n::style::start_left();
-        lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + (i as i32 + first as i32) * (self.bw + self.gap))
+        lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + i as i32 * (self.bw + self.gap))
     }
 }
 
@@ -200,13 +193,9 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { crate::barmon::top() } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
-        TRASH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
-        POMO => (l.pomo.0 + l.pomo.1) / 2,
-        TODO_PILL => (l.todo.0 + l.todo.1) / 2,
+        TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.showdesk_x + sc(3),
-        KEYB => l.power.0 + sc(16),
-        CPU_METER => l.wid.0 + widgets::meter_width() / 2,
         LANG => l.sys.0 + sc(lang_slot()) / 2,
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) / 2,
         VOL_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) / 2,
@@ -237,7 +226,7 @@ pub(crate) unsafe fn appbar_new(hwnd: HWND) {
 pub(crate) const ATTENTION_CHANGED: u32 = WM_APP + 38;
 
 pub(crate) fn attention_mode() -> attention::Mode {
-    if quiet::on() { attention::Mode::Off } else { attention::Mode::from_opt(opt(Opt::Attention)) }
+    if quiet::on() { attention::Mode::Off } else { attention::Mode::Steady }
 }
 
 pub(crate) fn flash_phase() -> bool { attention_mode().lit(FLASH_ON.get()) }

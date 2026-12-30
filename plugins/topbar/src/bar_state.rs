@@ -10,9 +10,6 @@ pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const BAR_H: i32 = 48;
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 pub(crate) const NONE: i32 = -1;
-pub(crate) const POMO: i32 = -20;
-pub(crate) const TODO_PILL: i32 = -21;
-pub(crate) const TRASH: i32 = -40;
 pub(crate) const TASKVIEW: i32 = -14;
 pub(crate) const CLOCK: i32 = -4;
 pub(crate) const LANG: i32 = -6;
@@ -34,8 +31,6 @@ pub(crate) unsafe fn register_bar_msgs(hwnd: HWND) {
     ChangeWindowMessageFilterEx(hwnd, SANDBOX_STOP_MSG.get(), MSGFLT_ALLOW, null_mut());
 }
 pub(crate) const GEAR_X: (i32, i32) = (6, 36);
-pub(crate) const CPU_METER: i32 = -18;
-pub(crate) const KEYB: i32 = -17;
 // The right group: language label, then one pill with wifi, volume and (on a laptop) battery with percentage.
 pub(crate) const SYS_LANG: i32 = 42;
 pub(crate) const SYS_WIFI: i32 = 32;
@@ -49,11 +44,8 @@ pub(crate) const CLOCK_MIN: i32 = 72;
 pub(crate) const SYS_GRP: i32 = -11;
 pub(crate) const START_CHANGED: u32 = WM_APP + 22;
 pub(crate) const WIN_START: u32 = WM_APP + 10;
-pub(crate) const ALT_TAB: u32 = WM_APP + 11;
 pub(crate) const WIN_TAB: u32 = WM_APP + 90;
 pub(crate) const BAR_TOGGLE: u32 = WM_APP + 91;
-pub(crate) const ALT_UP: u32 = WM_APP + 12;
-pub(crate) static SWITCHING: AtomicBool = AtomicBool::new(false);
 pub(crate) static HOT_TASKVIEW: AtomicBool = AtomicBool::new(false);
 pub(crate) static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 pub(crate) static DESK_HIDE: AtomicBool = AtomicBool::new(false);
@@ -69,8 +61,6 @@ pub(crate) const DESKTOP_CHANGED: u32 = WM_APP + 31;
 pub(crate) const BRIGHTNESS_SET: u32 = WM_APP + 32;
 pub(crate) const NEXT_LANG: u32 = WM_APP + 16;
 pub(crate) const FLASH_TIMER: usize = 47;
-pub(crate) const DIM_TIMER: usize = 49;
-pub(crate) const DIM_CHANGED: u32 = WM_APP + 28;
 pub(crate) const LANG_TIMER: usize = 10;
 pub(crate) const LANG_READY: u32 = WM_APP + 21;
 pub(crate) const HDR_DONE: u32 = WM_APP + 45;
@@ -159,6 +149,6 @@ fn named_bar_timers_do_not_reuse_a_number_of_bar_timer() {
     let used: Vec<usize> = include_str!("bar_timer.rs").split("wp == ").skip(1)
         .filter_map(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).collect();
     assert!(used.contains(&45));
-    let named = [HOST_TIMER, FLASH_TIMER, DIM_TIMER, LANG_TIMER, UNLOCK_TIMER, tray::hover::TIMER, EJECT_TIMER];
+    let named = [HOST_TIMER, FLASH_TIMER, LANG_TIMER, UNLOCK_TIMER, tray::hover::TIMER, EJECT_TIMER];
     for (i, t) in named.iter().enumerate() { assert!(!used.contains(t) && !named[..i].contains(t), "{t}"); }
 }

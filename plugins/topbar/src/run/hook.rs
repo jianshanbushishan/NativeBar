@@ -7,7 +7,7 @@ use super::hook_match::{
 };
 use super::hook_shortcuts::handle_shortcuts;
 use super::synth::{
-    dispatch_touchpad_gesture, mask_injected_win_release, note_suppress, queue_alt_up, queue_enter_switch, queue_mask,
+    dispatch_touchpad_gesture, mask_injected_win_release, note_suppress, queue_mask,
     queue_release, remote_win, should_probe_win, track_alt_key, track_win_key,
 };
 
@@ -19,16 +19,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         if !down0 && k.flags & LLKHF_INJECTED == 0 && matches!(k.vkCode as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) {
             crate::lang::shift_released();
         }
-        if k.vkCode == VK_F1 as u32 {
-            let modified = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&v| GetAsyncKeyState(v as i32) < 0);
-            if suppress_help(w == WM_KEYDOWN as usize, modified, HELP_ENABLED.load(Relaxed), BLOCK_F1.load(Relaxed)) {
-                return 1;
-            }
-        }
         // without explorer nobody handles the volume keys (injected events are skipped below, so take them before that check)
         if !EXPLORER_UP.load(Relaxed) {
             // let through, a key nobody took comes back as a shell APPCOMMAND and still changes the volume (`handle_appcommand`)
-            if let Some(v) = volume_key(k.vkCode, opt(Opt::NoVolKeys) != 0) {
+            if let Some(v) = volume_key(k.vkCode, false) {
                 if down0 {
                     crate::popups::request_vol_osd();
                     PostMessageW(BAR.load(Relaxed) as HWND, VOLKEY, v, 0);
@@ -76,9 +70,9 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             let win_bit = match k.vkCode as u16 { VK_LWIN => 1, VK_RWIN => 2, _ => 0 };
-            // Let remote desktop / VM clients handle Win, Win+<key>, and Alt+Tab themselves (#771). A lone Win the client does
+            // Let remote desktop / VM clients handle Win and Win+<key> themselves (#771). A lone Win the client does
             // not take opens our Start instead of Windows' own.
-            if REMOTE_FG.load(Relaxed) && !SWITCHING.load(Relaxed) {
+            if REMOTE_FG.load(Relaxed) {
                 // A press swallowed locally can end here. Leaving its bit set would swallow later keys, even Scroll Lock.
                 if !down0 && win_bit != 0 {
                     SWALLOWED_WIN.fetch_and(!win_bit, Relaxed);
@@ -97,45 +91,6 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             let down = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
-            let bar = BAR.load(Relaxed) as HWND;
-            // Alt+Tab: our own switcher. Without explorer Windows only flips to the next window blindly, and a fullscreen
-            // game often takes the focus straight back.
-            if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(VK_CONTROL as i32) >= 0 {
-                if down {
-                    SWITCHING.store(true, Relaxed);
-                    PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
-                }
-                return 1;
-            }
-            if SWITCHING.load(Relaxed) {
-                let vk = k.vkCode as u16;
-                if vk == VK_ESCAPE && down {
-                    SWITCHING.store(false, Relaxed);
-                    PostMessageW(bar, ALT_UP, 1, 0);
-                    return 1;
-                }
-                // the switcher owns these keys while open (they must not reach the app behind it, #92)
-                if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE | VK_RETURN) {
-                    if down {
-                        match vk {
-                            VK_LEFT | VK_RIGHT => { PostMessageW(bar, ALT_TAB, (vk == VK_LEFT) as WPARAM, 0); }
-                            VK_UP | VK_DOWN => { PostMessageW(bar, ALT_TAB, (vk == VK_UP) as WPARAM, 1); }
-                            VK_DELETE => { PostMessageW(bar, ALT_UP, 2, 0); }
-                            _ => {
-                                // Enter: mask Alt before switching so SendInput runs before an elevated target takes focus (#2952)
-                                SWITCHING.store(false, Relaxed);
-                                queue_enter_switch(bar);
-                            }
-                        }
-                    }
-                    return 1;
-                }
-                if matches!(k.vkCode as u16, VK_LMENU | VK_RMENU | VK_MENU) && !down {
-                    SWITCHING.store(false, Relaxed);
-                    // Swallow the real Alt release only when kb-synth queues [0xE8, Alt-up] before ALT_UP (#2952).
-                    if queue_alt_up(k.vkCode as u16, bar) { return 1; }
-                }
-            }
             if down && k.vkCode == VK_ESCAPE as u32 && held_mods(k) == 0 {
                 let fly = crate::fly::active_hwnd();
                 if !fly.is_null() && GetForegroundWindow() != fly && PostMessageW(fly, WM_KEYDOWN, VK_ESCAPE as usize, 0) != 0 { SWALLOWED_KEYS.with_borrow_mut(|keys| if !keys.contains(&k.vkCode) { keys.push(k.vkCode); }); return 1; }

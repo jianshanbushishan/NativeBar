@@ -9,96 +9,16 @@ mod dialog;
 mod close;
 mod paint;
 
-pub(crate) use actions::{power_keys, hibernate_glyph, power_confirm, power_question, power_verb, power_cancel, ask_power, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
+pub(crate) use actions::{hibernate_glyph, power_confirm, power_question, power_verb, power_cancel, ask_power, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
 pub(crate) use close::{close_bar, close_bar_confirmed};
 pub(crate) use dialog::confirm;
-pub(crate) use paint::{paint_power, symbol_font, lead_keys, paint_lead};
+pub(crate) use paint::{symbol_font, lead_keys, paint_lead};
 #[cfg(test)]
 use close::{CloseEnv, CloseOutcome, SavedProc, close_bar_with};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn taskbar_icon_sizes_reach_every_button_and_tray() {
-        // Settings are cached process-wide. Exercise the real drawing path without
-        // overwriting any user preference or racing other tests.
-        const CHILD: &str = "WINRUST_ICON_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let profile = std::env::temp_dir().join(format!("winrust-icon-test-{}", std::process::id()));
-            let result = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "power::tests::taskbar_icon_sizes_reach_every_button_and_tray", "--nocapture"])
-                .env(CHILD, "1").env("APPDATA", &profile).env("ProgramData", &profile)
-                .env("WINRUST_STYLE", "win11-light").output().unwrap();
-            let _ = std::fs::remove_dir_all(&profile);
-            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
-                "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
-            return;
-        }
-        let set = |k: Opt, v| opt_vals()[k as usize].store(v, Relaxed);
-        set(Opt::RecycleBin, 1);
-        set(Opt::NavigationIconPx, 24);
-        set(Opt::TrayIconPx, 22);
-        let client = RECT { left: 0, top: 0, right: 512, bottom: 56 };
-        let width = |r: RECT| r.right - r.left;
-        let tray = [width(tray::main_icon_bounds(client, 48)), width(tray::overflow_icon_bounds(0, 1))];
-        unsafe {
-            use windows_sys::Win32::Graphics::Gdi::GetPixel;
-            let screen = GetDC(null_mut());
-            let dc = CreateCompatibleDC(screen);
-            let bitmap = CreateCompatibleBitmap(screen, 512, 56);
-            ReleaseDC(null_mut(), screen);
-            assert!(!bitmap.is_null() && !dc.is_null());
-            let old = SelectObject(dc, bitmap);
-            let mut l = layout(1920);
-            l.power = (304, 400);
-            l.x0 = 80;
-            l.bw = 48;
-            l.gap = 4;
-            let cell = |x, w| RECT { left: x, right: x + w, top: 4, bottom: 52 };
-            let f = bar_fonts()[2];
-            let prev = SelectObject(dc, f);
-            let draw = |px| {
-                set(Opt::NavigationIconPx, px);
-                fill(dc, client, pal().bg, 0);
-                paint_lead(dc, &l, NONE, f, cell);
-                paint_power(dc, &l, NONE, f, cell);
-                let span = |r: RECT| {
-                    let bg = GetPixel(dc, r.left, 6);
-                    let mut cols = (r.left..r.right).filter(|&x| (6..50).any(|y| GetPixel(dc, x, y) != bg));
-                    let first = cols.next().expect("missing taskbar icon");
-                    cols.next_back().unwrap_or(first) - first + 1
-                };
-                [span(cell(l.gear_x, GEAR_X.1)),
-                    span(cell(l.lead_pos(TASKVIEW).unwrap(), l.bw)), span(cell(l.lead_pos(TRASH).unwrap(), l.bw))]
-            };
-            let auto = draw(0);
-            let fixed = draw(24);
-            let reset = draw(0);
-            SelectObject(dc, prev);
-            SelectObject(dc, old);
-            DeleteObject(bitmap);
-            DeleteDC(dc);
-            eprintln!("gear/task view/recycle bin: {auto:?} -> {fixed:?}, tray: {tray:?}");
-            assert_eq!(auto, reset);
-            assert!(fixed.into_iter().zip(auto).all(|(new, old)| new > old));
-            assert_eq!(tray, [22, 22]);
-            assert!(power_keys().iter().all(|&k| k == KEYB));
-
-            // Network, volume and battery stand next to the tray icons and have their size, whatever "Icons" says.
-            assert_eq!(status_sc(16), 22);
-            set(Opt::TrayIconPx, 0);
-            assert_eq!(status_sc(16), 16);
-            set(Opt::TrayIconPx, 22);
-
-            // The flyout has its own scale (1 here), independently of a 150% bar.
-            SCALE.set(1.5);
-            assert_eq!(tray::tray_px(), 22);
-            assert_eq!(width(tray::main_icon_bounds(client, 48)), 33);
-            assert_eq!(width(tray::overflow_icon_bounds(0, 1)), 22);
-        }
-    }
 
     struct FakeCloseEnv {
         ready_seq: Vec<bool>,
@@ -219,15 +139,6 @@ mod tests {
             DestroyWindow(w);
             assert!(!seen_by_other);
         }
-    }
-
-    #[test]
-    fn power_keys_only_exposes_touch_keyboard() {
-        let prev = opt_vals()[Opt::Keyboard as usize].swap(0, Relaxed);
-        assert!(power_keys().is_empty());
-        opt_vals()[Opt::Keyboard as usize].store(1, Relaxed);
-        assert_eq!(power_keys(), [KEYB]);
-        opt_vals()[Opt::Keyboard as usize].store(prev, Relaxed);
     }
 
     #[test]

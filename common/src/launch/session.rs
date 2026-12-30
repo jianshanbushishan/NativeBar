@@ -56,30 +56,6 @@ pub(super) fn token_elevation(tok: windows_sys::Win32::Foundation::HANDLE) -> Op
     (ok != 0).then_some(elev.TokenIsElevated != 0)
 }
 
-/// True when this session has a non-elevated token to borrow (sihost.exe or Explorer not running elevated). With UAC
-/// turned off every process of an administrator is elevated, these included, so there is none to borrow.
-pub fn has_session_user_token() -> bool {
-    use windows_sys::Win32::{
-        Security::TOKEN_QUERY,
-        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
-    };
-    session_donors().into_iter().any(|pid| unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if p.is_null() {
-            return false;
-        }
-        let mut tok = std::ptr::null_mut();
-        let got = OpenProcessToken(p, TOKEN_QUERY, &mut tok) != 0;
-        CloseHandle(p);
-        if !got {
-            return false;
-        }
-        let elevation = token_elevation(tok);
-        CloseHandle(tok);
-        elevation == Some(false)
-    })
-}
-
 #[link(name = "userenv")]
 unsafe extern "system" {
     fn CreateEnvironmentBlock(env: *mut *mut core::ffi::c_void, token: windows_sys::Win32::Foundation::HANDLE, inherit: i32) -> i32;

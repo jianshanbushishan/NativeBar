@@ -174,86 +174,98 @@ const MCAPTION: i32 = 28;
 pub fn widen_next_menu(add: i32) {
     MENU_ADD.set((add, MENU_ADD.get().1));
 }
-/// What an item of the bar's menu is called (the same words the bar's settings page shows for it).
-pub(crate) fn bar_menu_label(i: crate::barmenu::Item, op: u8) -> String {
-    winrust_common::barmenu::label(i, op)
+/// Fixed taskbar right-click menu entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BarMenuItem {
+    TaskMgr,
+    BarSettings,
+    WinSettings,
+    Personalization,
+    Hardware,
+    Lock,
+    ShowDesktop,
+    CloseBar,
 }
 
-/// Whether an item of the bar's menu has something to stand for on this bar (the settings' editor asks the
-/// same, so its picture and the menu cannot disagree).
-pub(crate) fn available(i: crate::barmenu::Item) -> bool {
-    use crate::barmenu::Item as B;
-    match i {
-        B::QuickSettings => crate::opt(Opt::NoNet) != 0 && crate::opt(Opt::NoSound) != 0,
-        _ => true,
+impl BarMenuItem {
+    pub(super) const ALL: [Self; 8] = [
+        Self::TaskMgr,
+        Self::BarSettings,
+        Self::WinSettings,
+        Self::Personalization,
+        Self::Hardware,
+        Self::Lock,
+        Self::ShowDesktop,
+        Self::CloseBar,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::TaskMgr => t!("Диспетчер задач", "Task Manager", zh: "任务管理器", tw: "工作管理員", ja: "タスク マネージャー"),
+            Self::BarSettings => t!("Настройки панели", "Taskbar settings", zh: "任务栏设置", tw: "工作列設定", ja: "タスクバーの設定"),
+            Self::WinSettings => t!("Параметры Windows", "Windows Settings", zh: "Windows 设置", tw: "Windows 設定", ja: "Windows の設定"),
+            Self::Personalization => t!("Персонализация", "Personalization", zh: "个性化", tw: "個人化", ja: "個人用設定"),
+            Self::Hardware => t!("Безопасное извлечение устройств", "Safely Remove Hardware", zh: "安全删除硬件", tw: "安全地移除硬體", ja: "ハードウェアの安全な取り外し"),
+            Self::Lock => t!("Закрепить панель задач", "Lock the taskbar", zh: "锁定任务栏", tw: "鎖定工作列", ja: "タスクバーを固定する"),
+            Self::ShowDesktop => t!("Показать рабочий стол", "Show desktop", zh: "显示桌面", tw: "顯示桌面", ja: "デスクトップを表示"),
+            Self::CloseBar => t!("Закрыть панель", "Close taskbar", zh: "退出任务栏", tw: "結束工作列", ja: "タスクバーを閉じる"),
+        }
+    }
+
+    fn hint(self) -> String {
+        match self {
+            Self::WinSettings => {
+                let k = i18n::shortcuts::get(i18n::shortcuts::Action::ShellOpenSettings);
+                if k.is_none() { "Win+I".into() } else { k.format() }
+            }
+            Self::ShowDesktop => "Win+D".into(),
+            Self::TaskMgr => "Ctrl+Shift+Esc".into(),
+            _ => String::new(),
+        }
+    }
+
+    fn sep_before(self) -> bool {
+        matches!(self, Self::WinSettings | Self::Lock | Self::CloseBar)
     }
 }
 
-/// The keyboard hint of an item of the bar's menu, shown at its right end ("" = none).
-fn bar_menu_hint(i: crate::barmenu::Item) -> &'static str {
-    use crate::barmenu::Item as B;
-    match i {
-        B::QuickSettings => "Win+A",
-        B::WinSettings => "Win+I",
-        B::ShowDesktop => "Win+D",
-        B::TaskMgr => "Ctrl+Shift+Esc",
-        _ => "",
-    }
-}
-
-/// Right-click menu of an empty spot of the bar: the items the user chose, in the order they chose (barmenu.rs),
-/// with the dividers they put between them.
+/// Right-click menu of an empty spot of the bar.
 pub fn context_menu(x: i32) {
-    use crate::barmenu::Item as B;
-    let op = i18n::style::bar_opacity();
-    let mut items: Vec<MItem> = Vec::new();
-    let mut ids: Vec<Option<B>> = Vec::new();
-    for (i, sep) in crate::barmenu::shown(&crate::barmenu::order(), available) {
-        let mut it = MItem::new(bar_menu_label(i, op));
+    use BarMenuItem as B;
+    let ids = B::ALL;
+    let mut items: Vec<MItem> = Vec::with_capacity(ids.len());
+    for i in ids {
+        let mut it = MItem::new(i.label());
         if matches!(i, B::Lock) {
             it = it.on(crate::locked());
         }
-        if sep {
+        if i.sep_before() {
             it = it.sep();
         }
-        if crate::opt(Opt::NoMenuHints) == 0 {
-            if matches!(i, B::WinSettings) {
-                let k = i18n::shortcuts::get(i18n::shortcuts::Action::ShellOpenSettings);
-                it = if k.is_none() { it.hint(bar_menu_hint(i)) } else { it.hint(k.format()) };
-            } else if !bar_menu_hint(i).is_empty() {
-                it = it.hint(bar_menu_hint(i));
-            }
+        let hint = i.hint();
+        if !hint.is_empty() {
+            it = it.hint(hint);
         }
         if matches!(i, B::CloseBar) {
             it = it.danger();
         }
         items.push(it);
-        ids.push(Some(i));
     }
     let look = desktop::Look::load(&ids);
     widen_next_menu(48);
     show_menu(x, None, items, Some(look), move |i| unsafe {
-        let choice = ids.get(i).copied().flatten();
+        let Some(&choice) = ids.get(i) else { return };
         // The isolated preview can show the confirmation, but never perform a command.
-        if PREVIEW.load(Relaxed) && choice != Some(B::CloseBar) { return; }
+        if PREVIEW.load(Relaxed) && choice != B::CloseBar { return; }
         match choice {
-            None => {}
-            Some(B::ShowDesktop) => winrust_common::desktop::toggle(),
-            Some(B::TaskMgr) => open(&wide(&winrust_common::launch::system_program("taskmgr.exe"))),
-            Some(B::Lock) => crate::set_locked(!crate::locked()),
-            Some(B::BarSettings) => crate::open_bar_settings(),
-            Some(B::QuickSettings) => crate::fly::toggle(crate::fly::Kind::Quick),
-            Some(B::WinSettings) => open(&wide("ms-settings:")),
-            Some(B::Personalization) => open(&wide("ms-settings:personalization")),
-            // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
-            Some(B::Hardware) => _ = Command::new(winrust_common::launch::system_program("rundll32.exe")).args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
-            Some(B::Opacity) => {
-                let steps = i18n::style::OPACITIES;
-                let next = steps.iter().position(|&v| v == op).map_or(0, |k| (k + 1) % steps.len());
-                i18n::style::set_bar_opacity(steps[next]);
-                crate::settings::relook(false);
-            }
-            Some(B::CloseBar) => crate::close_bar(), // quits the bar, brings the Windows taskbar back
+            B::ShowDesktop => winrust_common::desktop::toggle(),
+            B::TaskMgr => open(&wide(&winrust_common::launch::system_program("taskmgr.exe"))),
+            B::Lock => crate::set_locked(!crate::locked()),
+            B::BarSettings => crate::open_bar_settings(),
+            B::WinSettings => open(&wide("ms-settings:")),
+            B::Personalization => open(&wide("ms-settings:personalization")),
+            B::Hardware => _ = Command::new(winrust_common::launch::system_program("rundll32.exe")).args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
+            B::CloseBar => crate::close_bar(),
         }
     });
 }
@@ -264,7 +276,7 @@ pub(crate) fn admin_label() -> &'static str {
 
 
 mod actions;
-pub(in crate::fly) use actions::{app_menu, app_menu_path, open_mixer, output_title, safe_admin_target};
+pub(in crate::fly) use actions::{app_menu_path, open_mixer, output_title};
 pub(crate) use actions::{output_menu, speaker_menu};
 #[cfg(test)]
 pub(in crate::fly) use actions::{output_items};

@@ -21,7 +21,7 @@ pub fn high_contrast() -> bool {
 /// On 1809 / LTSC 2019 (build 17763), ordinal 135 is `AllowDarkModeForApp(BOOL)`: passing `3` (`ForceLight`)
 /// evaluates as `TRUE` and turns dark menu text on in light themes (#2940). From 1903 (build 18362) onward,
 /// ordinal 135 is `SetPreferredAppMode(PreferredAppMode)` (`0` Default, `2` ForceDark, `3` ForceLight).
-pub fn uxtheme_mode(build: u32, light: bool, high_contrast: bool) -> Option<i32> {
+fn uxtheme_mode(build: u32, light: bool, high_contrast: bool) -> Option<i32> {
     if build >= WIN10_1903_BUILD {
         Some(if high_contrast { 0 } else if light { 3 } else { 2 })
     } else if build >= WIN10_1809_BUILD {
@@ -33,7 +33,7 @@ pub fn uxtheme_mode(build: u32, light: bool, high_contrast: bool) -> Option<i32>
 
 /// Applies the light or dark popup menu theme for this process (uxtheme's unnamed exports 135 and 136).
 /// Missing or pre-1809 Windows = stays light; high contrast = Windows' own colours.
-pub fn set_menu_theme(light: bool) {
+fn set_menu_theme(light: bool) {
     let Some(mode) = uxtheme_mode(crate::windows_build(), light, high_contrast()) else { return };
     type SetMode = extern "system" fn(i32) -> i32; // AllowDarkModeForApp (1809) / SetPreferredAppMode (1903+)
     type Flush = extern "system" fn(); // FlushMenuThemes

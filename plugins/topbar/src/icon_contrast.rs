@@ -64,6 +64,31 @@ fn adapt(pixels: &mut [u32], bg: u32, text: u32, allow_badge: bool) -> bool {
     true
 }
 
+/// Studio keeps the image after the tray owner can replace or destroy its HICON.
+/// Rendering over black and white also recovers transparency for legacy mask icons.
+pub(crate) unsafe fn tray_pixels(icon: HICON, scratch: &mut crate::surface::Surface) -> Option<Box<[u32]>> {
+    if icon.is_null() { return None; }
+    let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
+    if !scratch.resize(null_mut(), size, size * 2, true) { return None; }
+    let dc = scratch.dc;
+    for (y, bg) in [(0, BLACKNESS), (size, WHITENESS)] {
+        if PatBlt(dc, 0, y, size, size, bg) == 0 ||
+            DrawIconEx(dc, 0, y, icon, size, size, 0, null_mut(), DI_NORMAL) == 0 {
+            return None;
+        }
+    }
+    GdiFlush();
+    let count = (size * size) as usize;
+    let (black, white) = std::slice::from_raw_parts_mut(scratch.bits, count * 2).split_at_mut(count);
+    for (p, &w) in black.iter_mut().zip(white.iter()) {
+        let alpha = 255 - (w & 255).saturating_sub(*p & 255);
+        *p = (alpha << 24) | (*p & 0x00ff_ffff);
+    }
+    if black.iter().all(|p| *p == 0) { return None; }
+    adapt(black, pal().bg, pal().text, true);
+    Some(black.into())
+}
+
 unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32, allow_badge: bool) -> Variant {
     let dc = CreateCompatibleDC(null_mut());
     if dc.is_null() { return Variant(null_mut()); }
@@ -109,7 +134,6 @@ pub(super) fn clear_cache() {
 }
 
 unsafe fn preferred(icon: HICON, size: i32, allow_badge: bool) -> HICON {
-    if opt(Opt::NoIconContrast) != 0 { return icon; }
     let p = pal();
     let alt = ICONS.with_borrow_mut(|cache| {
         let key = (icon as usize, size, p.bg, p.text, allow_badge);

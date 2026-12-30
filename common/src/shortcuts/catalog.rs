@@ -8,8 +8,6 @@ pub enum Tool {
     Topbar,
 }
 
-pub const TOOLS: [Tool; 1] = [Tool::Topbar];
-
 pub(crate) fn program_file(rel: &str) -> PathBuf {
     PathBuf::from(crate::launch::program_files_dir()).join(rel)
 }
@@ -23,32 +21,7 @@ fn user_bin(exe: &str) -> bool {
 }
 
 impl Tool {
-    pub fn id(self) -> &'static str {
-        match self {
-            Tool::Topbar => "topbar",
-        }
-    }
-    pub fn from_id(s: &str) -> Option<Tool> {
-        TOOLS.into_iter().find(|t| t.id().eq_ignore_ascii_case(s.trim()))
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Tool::Topbar => t!("Панель и рабочий стол (topbar)", "Bar and desktop (topbar)", ar: "الشريط وسطح المكتب (topbar)", ja: "バーとデスクトップ (topbar)", pt: "Barra e área de trabalho (topbar)", zh: "任务栏与桌面 (topbar)", es: "Barra y escritorio (topbar)", tw: "工作列與桌面 (topbar)", uk: "Панель і робочий стіл (topbar)", fr: "Barre et bureau (topbar)", de: "Leiste und Desktop (topbar)", tr: "Çubuk ve masaüstü (topbar)", pl: "Pasek i pulpit (topbar)"),
-        }
-    }
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Tool::Topbar => "\u{E700}",
-        }
-    }
-    /// COLORREF, the same as the installer's tiles.
-    pub fn color(self) -> u32 {
-        let c = |r: u32, g: u32, b: u32| r | g << 8 | b << 16;
-        match self {
-            Tool::Topbar => c(94, 92, 230),
-        }
-    }
-    pub fn is_installed(self) -> bool {
+    fn is_installed(self) -> bool {
         match self {
             Tool::Topbar => pf(r"topbar\topbar.exe") || user_bin("topbar.exe") || !crate::proc::pids("topbar.exe").is_empty(),
         }

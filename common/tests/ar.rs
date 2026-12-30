@@ -39,11 +39,10 @@ fn isolated_switch() {
         assert_eq!(Action::BarRun.label(), label);
         assert_eq!(Action::BarRun.id(), "topbar.run");
         if want == Lang::Ar {
-            assert_eq!(tables::extra("Text file", "Text file"), "ملف نصي");
-            assert_eq!(tables::extra("Media file", "Media file"), "ملف وسائط");
-            assert_eq!(tables::extra("WinRust Notepad", "WinRust Notepad"), "مفكرة WinRust");
-            assert_eq!(tables::extra("File search", "File search"), "بحث الملفات");
-            assert_eq!(tables::start_name("WinRust Notepad"), "مفكرة WinRust");
+            assert_eq!(tables::extra("Task Manager", "Task Manager"), "إدارة المهام");
+            assert_eq!(tables::extra("File Explorer", "File Explorer"), "مستكشف الملفات");
+            assert_eq!(tables::extra("Settings", "Settings"), "الإعدادات");
+            assert_eq!(tables::extra("Shut down", "Shut down"), "إيقاف التشغيل");
         }
     }
 }

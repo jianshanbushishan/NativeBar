@@ -6,7 +6,6 @@ use super::*;
 pub(super) fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick => (360, sl_top() + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
-        Kind::Volume => draw::volume_size(),
         Kind::Cal => (CAL_W, active_cal_metrics().total_h),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Bt => (360, bt_rows().2),

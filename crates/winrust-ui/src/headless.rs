@@ -253,7 +253,7 @@ mod tests {
     use crate::widgets::{
         ButtonKind, StageZoneSpec, draw_button, draw_card_shell, draw_day_night_pair_row,
         draw_hotkey_recorder_row_ex, draw_live_bar_stage, draw_search_input, draw_segmented_row,
-        draw_sidebar_tab_badge, draw_slider_row, draw_switch_row, draw_tray_rule_row,
+        draw_sidebar_tab_badge, draw_slider_row, draw_switch_row, draw_tray_row,
     };
 
     #[test]
@@ -318,7 +318,7 @@ mod tests {
                     );
                     draw_switch_row(ctx, 120, rows.next(m.px(44)), "Sync Windows Apps & Shell", "Updates AppsUseLightTheme", true, 1.0);
                     draw_slider_row(ctx, 130, 131, 132, rows.next(m.px(44)), "Bar Opacity", "Translucent acrylic blur", "85%", 0.85);
-                    draw_tray_rule_row(ctx, 140, rows.next(m.px(44)), "Windows Security", "SecurityHealthSystray.exe", 1, ["Bar", "Drawer", "Hide"]);
+                    draw_tray_row(ctx, 140, rows.next(m.px(44)), "Windows Security", "SecurityHealthSystray.exe", None, 1, ["Bar", "Drawer", "Hide"], true);
                     draw_hotkey_recorder_row_ex(ctx, 150, 151, 152, 153, rows.next(m.px(44)), "Toggle AutoDark", "Win + Shift + D", false, None, ["Reset", "Take", "Swap"], true);
 
                     let btn_row = col.next(m.px(34));

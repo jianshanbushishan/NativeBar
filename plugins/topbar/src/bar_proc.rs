@@ -8,7 +8,6 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         return 0;
     }
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { drop_target::bar_press(msg == WM_LBUTTONDOWN); }
-    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN) { here::pressed(hwnd); }
     if winrust_common::startmenu::is_changed_message(msg) { fly::start_preferences_changed(); settings::invalidate(); return 0; }
     if msg == i18n::shortcuts::msg() {
         i18n::shortcuts::reload();
@@ -35,7 +34,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         if BAR.load(Relaxed) != 0 { relook(true); }
         i18n::style::broadcast();
         fly::invalidate();
-        for popup in [SWWND.get(), thumbs::PVWND.get(), TIPWND.get(), TRAYFLY.get()] {
+        for popup in [thumbs::PVWND.get(), TIPWND.get(), TRAYFLY.get()] {
             if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
         }
     }
@@ -106,38 +105,31 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         EXPLORER_GONE => explorer_gone(hwnd),
         CLOSE_HOST => if wp == 0 { release_host(hwnd); } else { restore_host(); },
         ATTENTION_CHANGED => sync_attention(hwnd),
-        DIM_CHANGED => dim::sync(hwnd),
         LANG_READY if wp == 1 => refresh_lang(),
         LANG_READY => lang_ready(hwnd),
         START_CHANGED => {
             fs_update(hwnd);
-            dim::wake(hwnd);
             if fly::is_open(fly::Kind::Start) {
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
         WIN_START => {
             fly::toggle(fly::Kind::Start);
-            dim::wake(hwnd);
         }
-        ALT_TAB => { dim::wake(hwnd); alt_tab(wp == 1, lp == 1); }
         WIN_TAB => {
-            toggle_task_grid();
-            dim::wake(hwnd);
+            keys(&[VK_LWIN, VK_TAB]);
         }
         BAR_TOGGLE => toggle_bar_reveal(hwnd),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
         WIN_PANEL => match wp {
-            0x41 => { fly::toggle(fly::Kind::Quick); dim::wake(hwnd); }
-            0x4E => { fly::toggle(fly::Kind::Cal); dim::wake(hwnd); }
+            0x41 => fly::toggle(fly::Kind::Quick),
+            0x4E => fly::toggle(fly::Kind::Cal),
             0x50 => fly::project(),
             _ => {}
         },
         NEXT_LANG => next_lang(hwnd, wp == 1),
         HDR_DONE => quick::hdr_notice(hwnd, wp),
-        ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
-        ALT_UP => alt_done(wp == 1),
         VOLUME_READ => handle_volume_read(hwnd),
         BRIGHTNESS_READ => popups::brightness_osd_read(hwnd, wp, lp),
         DESKTOP_CHANGED => popups::show_desktop_osd(hwnd),
@@ -155,7 +147,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             popups::show_vol_osd(hwnd);
             InvalidateRect(hwnd, null(), 0);
-            if fly::is_open(fly::Kind::Volume) { fly::invalidate(); }
+            if fly::is_open(fly::Kind::Quick) { fly::invalidate(); }
         }
         WM_DROPFILES => on_drop(hwnd, wp as HDROP),
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -202,8 +194,6 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_DESTROY => {
             icon_service::shutdown();
             KillTimer(hwnd, 1);
-            dim::shutdown(hwnd);
-            outside_click::shutdown();
             lang::stop();
             desk_icons::reset();
             popups::stop_desktop_watch();
@@ -232,11 +222,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
 
 unsafe fn reload_bar_opts(hwnd: HWND) {
     let rd = |f: &str| std::fs::read_to_string(options::appdata_file(f)).ok().and_then(|s| s.trim().parse::<u32>().ok());
-    let mut next = OPTS.map(|(o, f)| if matches!(o, Opt::StartGrid) { 0 } else { rd(f).unwrap_or(0) });
-    next[Opt::Attention as usize] = attention::Mode::from_opt(next[Opt::Attention as usize]) as u32;
+    let next = OPTS.map(|(_, f)| rd(f).unwrap_or(0));
     let options = OPTS.iter().filter_map(|&(o, _)| {
         let n = next[o as usize];
-        (o != Opt::StartGrid && opt(o) != n).then_some((o, n))
+        (opt(o) != n).then_some((o, n))
     }).collect();
     let user_files = vec!["bar-clock.txt", "topbar-bar-monitor.txt", "topbar-primary-only.txt"];
     settings::apply_settings(hwnd, &i18n::profile::Applied { options, user_files, ..Default::default() });

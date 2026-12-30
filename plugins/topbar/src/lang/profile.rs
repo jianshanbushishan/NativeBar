@@ -5,7 +5,7 @@ use super::layouts::lang_short_of;
 use super::worker::LANG_LABEL;
 use windows_sys::Win32::System::SystemServices::LANG_CHINESE;
 use windows::Win32::UI::TextServices::*;
-use windows_core::GUID;
+use windows::core::GUID;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Profile {

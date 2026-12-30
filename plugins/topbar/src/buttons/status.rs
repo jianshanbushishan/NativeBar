@@ -123,7 +123,7 @@ pub(crate) fn refresh_status() {
     unsafe {
         refresh_battery(ticks.clone().any(|t| should_poll_power_overlay(t, true, false)));
         let fly_open = fly::any_open();
-        if ticks.clone().any(|t| should_poll_volume(t, opt(Opt::NoSound) != 0, fly_open)) {
+        if ticks.clone().any(|t| should_poll_volume(t, false, fly_open)) {
             poll_volume();
         }
         let up = !find_other("Shell_TrayWnd").is_null();
@@ -140,7 +140,7 @@ pub(crate) fn refresh_status() {
             announce();
         }
         if ticks.clone().any(|t| t % 4 == 1) {
-            let pop = !up && opt(Opt::NoToasts) == 0; // Explorer shows the pop-ups itself when it is there (#223)
+            let pop = !up; // Explorer shows the pop-ups itself when it is there (#223)
             if pop {
                 notif::poll(pop);
             }
@@ -150,7 +150,7 @@ pub(crate) fn refresh_status() {
         if TAPPS.with_borrow(|icons| ticks.clone().any(|t| announce_due(t, icons.len()))) {
             announce();
         }
-        if ticks.clone().any(|t| should_poll_wifi(t, opt(Opt::NoNet) != 0, fly_open)) { read_wifi() } else { show_wifi() }
+        if ticks.clone().any(|t| should_poll_wifi(t, false, fly_open)) { read_wifi() } else { show_wifi() }
     }
     unsafe {
         // icons of apps that died without NIM_DELETE

@@ -145,10 +145,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             items.push((fly::MItem::new(t!("На следующий монитор", "Move to the next monitor", ar: "نقل إلى الشاشة التالية", ja: "次のモニターへ移動", pt: "Mover para o próximo monitor", zh: "移到下一个显示器", es: "Mover al siguiente monitor", de: "Auf den nächsten Monitor", fr: "Déplacer vers l’écran suivant", tr: "Sonraki ekrana taşı", tw: "移至下一個顯示器", uk: "На наступний монітор", pl: "Przenieś na następny monitor")), A::Monitor));
         }
         let close = fly::MItem::new(if wins.len() > 1 { t!("Закрыть все окна", "Close all windows", ar: "إغلاق كل النوافذ", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口", es: "Cerrar todas las ventanas", de: "Alle Fenster schließen", fr: "Fermer toutes les fenêtres", tr: "Tüm pencereleri kapat", tw: "關閉所有視窗", uk: "Закрити всі вікна", cs: "Zavřít všechna okna", ko: "모든 창 닫기", pl: "Zamknij wszystkie okna") } else { t!("Закрыть окно", "Close window", ar: "إغلاق النافذة", ja: "ウィンドウを閉じる", pt: "Fechar janela", zh: "关闭窗口", es: "Cerrar ventana", de: "Fenster schließen", fr: "Fermer la fenêtre", tr: "Pencereyi kapat", tw: "關閉視窗", uk: "Закрити вікно", cs: "Zavřít okno", ko: "창 닫기", pl: "Zamknij okno") }).hint("Alt+F4");
-        let close = if opt(Opt::NoKill) == 0 {
-            items.push((fly::MItem::new(t!("Завершить процесс", "End process", ar: "إنهاء العملية", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程", es: "Finalizar proceso", de: "Prozess beenden", fr: "Terminer le processus", tr: "İşlemi sonlandır", tw: "結束處理程序", uk: "Завершити процес", cs: "Ukončit proces", ko: "프로세스 종료", pl: "Zakończ proces")).danger().sep(), A::Kill));
-            close
-        } else { close.sep() };
+        items.push((fly::MItem::new(t!("Завершить процесс", "End process", ar: "إنهاء العملية", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程", es: "Finalizar proceso", de: "Prozess beenden", fr: "Terminer le processus", tr: "İşlemi sonlandır", tw: "結束處理程序", uk: "Завершити процес", cs: "Ukončit proces", ko: "프로세스 종료", pl: "Zakończ proces")).danger().sep(), A::Kill));
         items.push((close, A::Close));
     }
     let acts: Vec<A> = items.iter().map(|x| x.1).collect();
@@ -165,7 +162,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         let _keep_icons = &held_icons;
         match acts.get(i).copied() {
             Some(A::Win(w)) => {
-                here::bring_here(w);
+                bring(w);
             }
             Some(A::Open) => {
                 open(&wide(&launch));
@@ -260,7 +257,6 @@ mod drag_hook;
 mod monitor;
 
 pub(crate) use drag_hook::drag_watch;
-pub(crate) use monitor::send_to;
 use monitor::next_monitor;
 #[cfg(test)]
 pub(crate) use monitor::{same_spot, next_spot};

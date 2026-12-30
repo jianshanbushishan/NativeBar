@@ -46,13 +46,6 @@ pub fn list() -> Vec<(u32, String)> {
     v
 }
 
-/// PID to parent PID in a single process snapshot.
-pub fn parent_ids() -> std::collections::HashMap<u32, u32> {
-    let mut ids = std::collections::HashMap::new();
-    each(|p| { ids.insert(p.th32ProcessID, p.th32ParentProcessID); });
-    ids
-}
-
 /// Exe file name of one process (`SearchHost.exe`), without a snapshot of all of them. None when it cannot be opened.
 pub fn exe_name(pid: u32) -> Option<String> {
     exe_path(pid).map(|path| path.rsplit('\\').next().unwrap_or("").to_string())
@@ -71,16 +64,6 @@ pub fn exe_path(pid: u32) -> Option<String> {
         CloseHandle(h);
         ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
-}
-
-/// Ends every process started from the exe at `path`. By path, not by name: `taskkill /im wiztree.exe` also ends the real
-/// WizTree (its 32-bit exe is WizTree.exe), and names are no proof of anything. Returns how many were ended.
-pub fn kill_exe(path: &std::path::Path) -> usize {
-    let want = path.to_string_lossy().to_lowercase();
-    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return 0 };
-    let hits: Vec<u32> = pids(&name).into_iter().filter(|&p| exe_path(p).is_some_and(|e| e.to_lowercase() == want)).collect();
-    hits.iter().for_each(|&p| kill(p));
-    hits.len()
 }
 
 /// Pids of the processes with this exe name (case-insensitive, e.g. `explorer.exe`).
@@ -138,7 +121,7 @@ pub fn kill(pid: u32) {
 }
 
 /// The executable token of a command line (unquoted) and the rest, trimmed.
-pub fn split_exe(c: &str) -> Option<(&str, &str)> {
+fn split_exe(c: &str) -> Option<(&str, &str)> {
     let c = c.trim();
     if let Some(stripped) = c.strip_prefix('"') {
         stripped.find('"').map(|i| (&stripped[..i], stripped[i + 1..].trim()))
@@ -166,44 +149,6 @@ fn is_shell_args(rest: &str) -> bool {
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay while their window is open.
 fn is_shell_cmdline(c: &str) -> bool {
     split_exe(c).is_some_and(|(exe, rest)| is_explorer(exe) && is_shell_args(rest))
-}
-
-/// An explorer.exe that is not the shell: a folder window (a path, `/e,`, `/select,`) or the COM host a folder open starts
-/// (`/factory,{...} -Embedding`). Windows starts one process per such command, and the process outlives its window when
-/// the window is closed from outside (#1957).
-fn is_folder_host_cmdline(c: &str) -> bool {
-    split_exe(c).is_some_and(|(exe, rest)| is_explorer(exe) && !is_shell_args(rest))
-}
-
-/// Whether `path` is the real Windows `explorer.exe` under the Windows directory.
-fn is_windows_explorer_path(path: &str) -> bool {
-    let root = crate::launch::windows_dir();
-    path.eq_ignore_ascii_case(&format!(r"{}\explorer.exe", root.trim_end_matches('\\')))
-}
-
-/// Whether `pid` is such a folder host: the real `%SystemRoot%\explorer.exe` whose command line is not the shell's.
-pub fn is_folder_host(pid: u32) -> bool {
-    exe_path(pid).is_some_and(|p| is_windows_explorer_path(&p)) && cmdline(pid).is_some_and(|c| is_folder_host_cmdline(&c))
-}
-
-/// Verifies `pid` is a Windows folder host and terminates it using the same process handle (no PID-reuse race).
-pub fn kill_folder_host(pid: u32) -> bool {
-    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
-    unsafe {
-        let h = OpenProcess(0x0411, 0, pid); // TERMINATE | QUERY_INFORMATION | VM_READ
-        if h.is_null() {
-            return false;
-        }
-        let (mut b, mut n) = ([0u16; 520], 520u32);
-        let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0
-            && is_windows_explorer_path(&String::from_utf16_lossy(&b[..n as usize]))
-            && cmdline_handle(h).is_some_and(|c| is_folder_host_cmdline(&c));
-        if ok {
-            TerminateProcess(h, 1);
-        }
-        CloseHandle(h);
-        ok
-    }
 }
 
 /// Pids of the explorer.exe processes that are a shell.
@@ -273,7 +218,7 @@ pub fn start_shell_explorer() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_folder_host_cmdline, is_shell_cmdline};
+    use super::is_shell_cmdline;
 
     #[test]
     fn only_a_bare_explorer_is_the_shell() {
@@ -290,20 +235,6 @@ mod tests {
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Users\a.txt"));
         assert!(!is_shell_cmdline(r#"C:\Windows\explorer.exe /select,"C:\Users\a b.txt""#));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
-    }
-
-    #[test]
-    fn folder_hosts_are_explorer_processes_that_are_not_the_shell() {
-        // the COM host an app's folder open or explore verb starts, and folder windows started with a path
-        assert!(is_folder_host_cmdline(r"C:\Windows\explorer.exe /factory,{75dff2b7-6936-4c06-a8bb-676a7b00b24b} -Embedding"));
-        assert!(is_folder_host_cmdline(r#""C:\Windows\explorer.exe" /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"#));
-        assert!(is_folder_host_cmdline(r"C:\Windows\explorer.exe C:\Users"));
-        assert!(is_folder_host_cmdline(r"C:\Windows\explorer.exe /e,C:\Users"));
-        assert!(is_folder_host_cmdline(r"C:\Windows\explorer.exe /select,C:\Users\a.txt"));
-        assert!(!is_folder_host_cmdline(r"C:\Windows\explorer.exe"));
-        assert!(!is_folder_host_cmdline(r"C:\Windows\explorer.exe /NoUACCheck"));
-        assert!(!is_folder_host_cmdline(r"C:\Program Files\Not Explorer\myexplorer.exe C:\Users"));
-        assert!(!is_folder_host_cmdline(r"C:\Windows\notepad.exe C:\Users"));
     }
 
     #[test]

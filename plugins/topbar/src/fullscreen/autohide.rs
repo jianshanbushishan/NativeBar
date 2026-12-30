@@ -188,7 +188,6 @@ pub(crate) unsafe fn pointer_over_secondary_popup(bar: HWND, mon: windows_sys::W
 
 pub(crate) unsafe fn primary_keep_open(pt: POINT, pointer_over_bar: bool) -> KeepOpen {
     let hmon = crate::barmon::hmon();
-    let sw = SWWND.get();
     KeepOpen {
         pointer_over_bar,
         pointer_over_popup: pointer_over_primary_popup(pt),
@@ -196,7 +195,7 @@ pub(crate) unsafe fn primary_keep_open(pt: POINT, pointer_over_bar: bool) -> Kee
         tray_overflow_open: popups::tray_flyout_on_primary(),
         tray_menu_open: BAR_P.get() > 0.0 && classic_menu_on(hmon),
         preview_open: thumbs::preview_open_on_primary(),
-        switcher_open: SWITCHING.load(Relaxed) || (!sw.is_null() && IsWindowVisible(sw) != 0),
+        switcher_open: false,
         settings_open: settings::is_open(),
         dragging: BUTTON_DRAG.with_borrow(|d| d.is_some()) || TRAY_DRAG.with_borrow(|d| d.is_some()),
     }

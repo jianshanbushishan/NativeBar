@@ -72,29 +72,23 @@ fn an_emoji_is_typed_in_two_halves() {
 pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind) -> LRESULT {
     match msg {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            if k == Kind::Cal && cal_todo_input::handle_escape() {
+            if k == Kind::Cal && cal_cd_input::handle_escape() {
                 refresh_calendar();
             } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
-                close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
+                close_pin_group(hw, false); // Esc closes the floating folder overlay
+            } else if k == Kind::Start && start_bento::theme_open() {
+                start_bento::set_theme_open(false); // Esc closes the 12-theme picker
+            } else if k == Kind::Start && cal_todo_input::handle_escape() {
+                resize_state_panel(hw, Kind::Start);
+            } else if k == Kind::Start && start_bento::note_focused() {
+                start_bento::set_note_focused(false);
             } else if k == Kind::Start && asks_power() {
                 CONFIRM.set(-1); // cancels the power question
                 OVER.set(None);
-            } else if k == Kind::Start && start_letters_active() {
-                close_start_letters(); // Esc closes the letter grid without closing Start
             } else if CTX.with_borrow(|c| c.is_some()) {
                 CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
                 PASS.set(None);
-            } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
-                QUERY.set(String::new()); // Esc clears the search first, the next one closes
-                ime::reset_query_caret();
-                QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-                SCROLL.set(0);
-                SCROLL_Y.set(0);
-                reset_rail_scroll();
-                reset_start_wheel();
-                SEL.set(0);
-                CHOSEN.set(false);
             } else {
                 close();
                 return 0;
@@ -102,18 +96,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             InvalidateRect(hw, null(), 0);
             repaint_bar();
         }
-        WM_KEYDOWN if k == Kind::Cal && !cal_todo_input::focused() && cal_keys::press(hw, wp as u16) => {}
-        WM_KEYDOWN if k == Kind::Volume => {
-            if let Some(delta) = draw::volume_key_delta(wp as u16) {
-                add_volume(delta);
-                InvalidateRect(hw, null(), 0);
-                repaint_bar();
-            } else if wp as u16 == VK_SPACE {
-                toggle_mute();
-                InvalidateRect(hw, null(), 0);
-                repaint_bar();
-            }
-        }
+        WM_KEYDOWN if k == Kind::Cal && !cal_cd_input::focused() && cal_keys::press(hw, wp as u16) => {}
         WM_KEYDOWN if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) => {
             if handle_group_rename_key(hw, wp) {
                 InvalidateRect(hw, null(), 0);
@@ -124,34 +107,22 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 InvalidateRect(hw, null(), 0);
             }
         }
-        WM_KEYDOWN if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() && QUERY.with_borrow(|q| !q.is_empty())
-            && matches!(wp as u16, VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_DELETE) => {
-            if ime::composing() {
-                return DefWindowProcW(hw, msg, wp, lp);
-            }
-            if ime::query_key(wp as u16, GetKeyState(VK_SHIFT as i32) < 0) {
-                CHOSEN.set(false);
-                query_changed(hw);
-            }
-            InvalidateRect(hw, null(), 0);
-        }
-        WM_KEYDOWN if k == Kind::Start && !start_letters_active()
-            && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
-            if move_start_sel(size(Kind::Start).0, wp) {
-                InvalidateRect(hw, null(), 0);
-            }
-        }
         WM_KEYDOWN if k == Kind::Menu && menu_keys::menu_key(wp as u16) => _ = InvalidateRect(hw, null(), 0),
         WM_KEYDOWN if panel_keys::has(k) && panel_keys::key(k, wp as u16) => _ = InvalidateRect(hw, null(), 0),
         WM_CHAR => {
             let Some(c) = typed_char(wp as u16) else { return 0 };
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
-            } else if k == Kind::Cal && cal_todo_input::focused() {
-                cal_todo_input::handle_char(hw, c);
+            } else if k == Kind::Cal && cal_cd_input::focused() {
+                cal_cd_input::handle_char(hw, c);
                 refresh_calendar();
             } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
                 handle_group_rename_char(hw, c);
+            } else if k == Kind::Start && cal_todo_input::focused() {
+                cal_todo_input::handle_char(hw, c);
+                resize_state_panel(hw, Kind::Start);
+            } else if k == Kind::Start && start_bento::note_focused() {
+                start_bento::handle_note_char(hw, c);
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {
                 PASS.with(|pass| {
                     NETS.with(|nets| {
@@ -182,35 +153,12 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             } else if k == Kind::Start {
                 if c == 13 {
                     if asks_power() {
-                        CONFIRM.set(-1); // nothing behind it starts, and nothing is switched off by accident
+                        CONFIRM.set(-1);
                         OVER.set(None);
-                    } else if start_letters_active() {
-                        close_start_letters(); // Enter closes the letter grid without launching an app behind it
                     } else if OPEN_PIN_GROUP.get().is_some() {
                         if activate_pin_group_sel() {
                             return 0;
                         }
-                    } else if activate_start_sel(size(Kind::Start).0) {
-                        return 0;
-                    }
-                } else if c == 22 {
-                    // Ctrl+V: the search field is owner-drawn, so no EDIT control ever receives WM_PASTE
-                    let mut clip = None;
-                    for _ in 0..3 {
-                        clip = unsafe { crate::shared::get_clip_text_capped(hw, 256) };
-                        if clip.is_some() { break }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    if let Some(clip) = clip {
-                        if ime::query_paste(&clip) {
-                            CHOSEN.set(false);
-                            query_changed(hw);
-                        }
-                    }
-                } else {
-                    if ime::query_char(c) {
-                        CHOSEN.set(false);
-                        query_changed(hw);
                     }
                 }
             }

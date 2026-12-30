@@ -10,18 +10,13 @@ use crate::{
 use std::{
     collections::HashMap,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
 pub mod bar_options;
 mod workspace;
 pub use workspace::{Applied, ConfigPatch, InstallProfile, prepare_trial, trial_option_path};
-
-pub use crate::custom_presets::{
-    CustomPreset, delete_custom_preset, is_default_sensitive_tray_key, is_tray_key_sensitive,
-    list_custom_presets, reload_tray_privacy, save_custom_preset, toggle_tray_key_sensitive,
-};
 
 /// Curated commercial workspace presets selectable from Setup and WinRust Studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,18 +122,18 @@ impl WorkspacePreset {
                 ja: "アイコン幅に自動収縮 · ウィンドウ重なり時のみ隠す"
             ),
             Self::DevTopbar => t!(
-                "Сверху (значки стола смещаются) · CPU/RAM/GPU/Сеть",
-                "Top edge (desktop icon avoidance) · CPU/RAM/GPU/Net",
-                zh: "顶部常驻·桌面图标避让·CPU波形/内存/GPU/网速",
-                tw: "頂部常駐·桌面圖示避讓·CPU波形/記憶體/GPU/網速",
-                ja: "上端配置 (デスクトップアイコン自動回避) · CPU/RAM/GPU/通信速度"
+                "Сверху (значки стола смещаются) · компактные кнопки",
+                "Top edge (desktop icon avoidance) · never combine",
+                zh: "顶部常驻 · 桌面图标自动避让 · 窗口不合并",
+                tw: "頂部常駐 · 桌面圖示自動避讓 · 視窗不合併",
+                ja: "上端配置 (デスクトップアイコン自動回避)"
             ),
             Self::OledStealth => t!(
-                "Плоская тёмная панель · автозатемнение OLED в простое",
-                "Pure flat dark · Idle auto-dimming burn-in guard",
-                zh: "纯黑无边框扁平态 · 空闲自动降亮防烧屏",
-                tw: "純黑無邊框扁平態 · 閒置自動降亮防烙印",
-                ja: "フラット純黒 · アイドル時 OLED 減光保護"
+                "Тёмная панель · умное автоскрытие",
+                "Minimal dark bar · smart auto-hide",
+                zh: "极简深色外观 · 被窗口遮挡时自动隐藏",
+                tw: "極簡深色外觀 · 被視窗遮擋時自動隱藏",
+                ja: "ミニマルダーク · スマート自動非表示"
             ),
         }
     }
@@ -289,15 +284,8 @@ fn apply_tray_rules_batch<'a>(
     changed
 }
 
-pub fn set_tray_rules_batch<'a>(
-    entries: impl IntoIterator<Item = (&'a str, Option<TrayRule>)>,
-) -> io::Result<()> {
-    let patch = entries.into_iter().fold(ConfigPatch::default(), |p, (k, r)| p.tray_rule(k, r));
-    patch.commit_tray()
-}
-
 pub fn set_tray_rule(key: &str, rule: Option<TrayRule>) -> io::Result<()> {
-    set_tray_rules_batch([(key, rule)])
+    ConfigPatch::default().tray_rule(key, rule).commit_tray()
 }
 
 /// Missing numeric options mean default only within the exporting version's coverage.
@@ -323,7 +311,6 @@ pub struct ProfileSnapshot {
     pub align_left: bool,
     pub start_left: bool,
     pub tray_all: bool,
-    pub alttab_per_monitor: bool,
     pub autodark: AutoDarkConfig,
     /// Taskbar-owned extended key-value options (`topbar` `Opt` names -> `u32`).
     pub bar_opts: Vec<(String, u32)>,
@@ -349,7 +336,6 @@ impl Default for ProfileSnapshot {
             align_left: !crate::win11(),
             start_left: false,
             tray_all: false,
-            alttab_per_monitor: false,
             autodark: AutoDarkConfig::default(),
             bar_opts: Vec::new(),
             tray_rules: Vec::new(),
@@ -389,7 +375,6 @@ impl ProfileSnapshot {
             align_left: style::align_left(),
             start_left: style::start_left(),
             tray_all: style::tray_all(),
-            alttab_per_monitor: style::alttab_per_monitor(),
             autodark: autodark::config(),
             bar_opts: opts,
             tray_rules: tray_vec,
@@ -437,14 +422,8 @@ impl ProfileSnapshot {
                 snap.floating = false;
                 snap.bar_size = 0;
                 snap.align_left = true;
-                snap.alttab_per_monitor = true;
                 snap.bar_opts = vec![
-                    ("CompactStats".into(), 1),
-                    ("CpuWidget".into(), 2),
-                    ("GpuWidget".into(), 1),
                     ("IndicatorStyle".into(), 2),
-                    ("MemWidget".into(), 1),
-                    ("NetWidget".into(), 1),
                     ("NeverCombine".into(), 1),
                     ("Spacing".into(), 1),
                 ];
@@ -458,9 +437,6 @@ impl ProfileSnapshot {
                 snap.bar_size = 0;
                 snap.start_left = true;
                 snap.bar_opts = vec![
-                    ("CpuWidget".into(), 1),
-                    ("DimIdle".into(), 1),
-                    ("FlatBar".into(), 1),
                     ("IndicatorStyle".into(), 1),
                 ];
             }
@@ -491,7 +467,6 @@ impl ProfileSnapshot {
         s.push_str(&format!("align_left={}\n", u8::from(self.align_left)));
         s.push_str(&format!("start_left={}\n", u8::from(self.start_left)));
         s.push_str(&format!("tray_all={}\n", u8::from(self.tray_all)));
-        s.push_str(&format!("alttab_per_monitor={}\n", u8::from(self.alttab_per_monitor)));
         s.push_str(&format!("autodark.mode={}\n", self.autodark.mode.name()));
         s.push_str(&format!("autodark.schedule={}\n", self.autodark.schedule_kind.name()));
         s.push_str(&format!("autodark.light_mins={}\n", self.autodark.light_mins.min(1439)));
@@ -574,7 +549,6 @@ impl ProfileSnapshot {
                 "align_left" => snap.align_left = v == "1",
                 "start_left" => snap.start_left = v == "1",
                 "tray_all" => snap.tray_all = v == "1",
-                "alttab_per_monitor" => snap.alttab_per_monitor = v == "1",
                 "autodark.mode" => snap.autodark.mode = AutoDarkMode::parse(v),
                 "autodark.schedule" => snap.autodark.schedule_kind = ScheduleKind::parse(v),
                 "autodark.light_mins" => snap.autodark.light_mins = v.parse::<u16>().unwrap_or(420).min(1439),
@@ -619,29 +593,6 @@ impl ProfileSnapshot {
         let bytes = b64url_decode(&payload).ok_or_else(bad)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| bad())?;
         Self::decode(text)
-    }
-
-    /// Compatibility entry points for callers that only own the shared settings.
-    /// Studio uses ConfigPatch directly so the numeric options join the same commit.
-    pub fn apply_shared(&self) -> io::Result<()> {
-        ConfigPatch::shared(self, false).commit().map(|_| ())
-    }
-
-    pub fn restore_shared(&self) -> io::Result<()> {
-        self.apply_shared()
-    }
-
-    pub fn apply_preset_style(&self) -> io::Result<()> {
-        ConfigPatch::shared(self, true).commit().map(|_| ())
-    }
-
-    pub fn write_to_path(&self, path: &Path) -> io::Result<()> {
-        style::write_atomic_bytes(path, self.encode().as_bytes())
-    }
-
-    pub fn read_from_path(path: &Path) -> io::Result<Self> {
-        let text = std::fs::read_to_string(path)?;
-        Self::decode(&text)
     }
 }
 

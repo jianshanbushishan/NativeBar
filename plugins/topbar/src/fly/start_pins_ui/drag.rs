@@ -9,17 +9,10 @@ pub(in crate::fly) fn drag_crossed(down: (i32, i32), cur: (i32, i32)) -> bool {
     dx * dx + dy * dy >= lim * lim
 }
 
-pub(super) fn top_drop_hit(pin_layout: &crate::start_pins::PinLayout, w: i32, from: usize, pt: (i32, i32)) -> Option<(usize, crate::start_pins::DropAction, RECT)> {
-    if pt.1 < sc(list_y()) || pt.1 >= sc(start_vp_bottom()) {
-        return None;
-    }
+pub(super) fn top_drop_hit(pin_layout: &crate::start_pins::PinLayout, b: &start_bento::BentoLayout, from: usize, pt: (i32, i32)) -> Option<(usize, crate::start_pins::DropAction, RECT)> {
     let dragged_is_group = matches!(pin_layout.items.get(from), Some(crate::start_pins::StartItem::Group { .. }));
-    let sy = SCROLL_Y.get();
-    let cw = super::layout::pin_column_width(w);
-    let pin_top = START_HEADER_H;
-    for idx in 0..pin_layout.items.len() {
-        let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
-        let rc = start_node_rect(12 + c * cw, pin_top + row * PIN_H, 12 + (c + 1) * cw, pin_top + (row + 1) * PIN_H, sy);
+    for &(idx, lrc) in &b.pin_tiles {
+        let rc = start_bento::to_phys(lrc);
         if pt_in_rect(rc, pt.0, pt.1) {
             let action = crate::start_pins::classify_drop(dragged_is_group, from, idx, pt.0 - rc.left, rc.right - rc.left);
             return Some((idx, action, rc));
@@ -117,33 +110,32 @@ pub(in crate::fly) fn sync_start_after_pin_change(empty_now: bool) {
             unsafe { close_pin_group(FH.get(), false) };
         }
     }
-    clamp_start_scroll(size(Kind::Start).0);
 }
 
 pub(in crate::fly) unsafe fn live_pin_drag(d: &mut PinDrag) {
     let (w, h) = size(Kind::Start);
     match d.src {
         PinDragSrc::Top(from) => {
+            let b = start_bento::bento_compute();
             let mut layout = lock_pins();
-            let Some((_, crate::start_pins::DropAction::Reorder(to), _)) = top_drop_hit(&layout, w, from, d.cur) else {
+            let Some((_, crate::start_pins::DropAction::Reorder(to), _)) = top_drop_hit(&layout, &b, from, d.cur) else {
                 return;
             };
             if to == from {
                 return;
             }
             let now = std::time::Instant::now();
-            let sy = SCROLL_Y.get();
-            let cw = super::layout::pin_column_width(w);
-            let slot_xy = |idx: usize| -> (i32, i32) {
-                let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
-                let rc = start_node_rect(12 + c * cw, START_HEADER_H + row * PIN_H, 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * PIN_H, sy);
-                (rc.left, rc.top)
+            let slot_xy = |idx: usize| -> Option<(i32, i32)> {
+                b.pin_tiles.iter().find(|&&(i, _)| i == idx).map(|&(_, lrc)| {
+                    let rc = start_bento::to_phys(lrc);
+                    (rc.left, rc.top)
+                })
             };
-            let old_pos: Vec<(String, f32, f32)> = layout.items.iter().enumerate().map(|(i, item)| {
+            let old_pos: Vec<(String, f32, f32)> = layout.items.iter().enumerate().filter_map(|(i, item)| {
+                let (bx, by) = slot_xy(i)?;
                 let key = pin_item_glide_key(item);
-                let (bx, by) = slot_xy(i);
                 let (gx, gy) = tile_glide_current(&key, now);
-                (key, bx as f32 + gx, by as f32 + gy)
+                Some((key, bx as f32 + gx, by as f32 + gy))
             }).collect();
             if !layout.reorder_top(from, to) {
                 return;
@@ -153,9 +145,9 @@ pub(in crate::fly) unsafe fn live_pin_drag(d: &mut PinDrag) {
             PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             seed_tile_glide(
                 &old_pos,
-                layout.items.iter().enumerate().filter(|&(i, _)| i != to).map(|(i, item)| {
-                    let (nx, ny) = slot_xy(i);
-                    (pin_item_glide_key(item), nx, ny)
+                layout.items.iter().enumerate().filter(|&(i, _)| i != to).filter_map(|(i, item)| {
+                    let (nx, ny) = slot_xy(i)?;
+                    Some((pin_item_glide_key(item), nx, ny))
                 }),
                 now,
             );
@@ -218,12 +210,13 @@ pub(in crate::fly) unsafe fn live_pin_drag(d: &mut PinDrag) {
     }
 }
 
-pub(in crate::fly) fn pin_drop_preview(w: i32, d: PinDrag) -> Option<(usize, crate::start_pins::DropAction, RECT)> {
+pub(in crate::fly) fn pin_drop_preview(_w: i32, d: PinDrag) -> Option<(usize, crate::start_pins::DropAction, RECT)> {
     let PinDragSrc::Top(from) = d.src else { return None };
     if !d.active {
         return None;
     }
+    let b = start_bento::bento_compute();
     let layout = lock_pins();
-    top_drop_hit(&layout, w, from, d.cur)
+    top_drop_hit(&layout, &b, from, d.cur)
 }
 

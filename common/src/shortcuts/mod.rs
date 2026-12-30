@@ -19,12 +19,11 @@ mod store;
 #[cfg(test)]
 pub(crate) use catalog::{pf, program_file};
 pub use catalog::{
-    ALL, Action, TOOLS, Table, Tool, conflict_for, defaults, format_table, parse_table,
+    ALL, Action, Table, conflict_for, defaults, format_table, parse_table,
 };
 pub(crate) use store::{SaveLock, lock_save, publish};
 pub use store::{
-    allow_broadcast, cached, cached_table, current_mods, file, get, msg, reload, reset_all,
-    reset_tool, set, set_batch, snapshot,
+    allow_broadcast, cached, cached_table, current_mods, file, get, msg, reload, snapshot,
 };
 
 /// RegisterHotKey modifier bits.
@@ -172,7 +171,6 @@ impl Shortcut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::store::write_atomic;
     const A: u32 = MOD_ALT;
     const C: u32 = MOD_CONTROL;
     const S: u32 = MOD_SHIFT;
@@ -230,57 +228,5 @@ mod tests {
             assert_eq!(conflict_for(a, a.default(), &t, false), None, "{}", a.id());
         }
         assert_eq!(conflict_for(Action::BarToggle, sc(W | A, 0x42), &t, false), Some(Action::BarHdr));
-    }
-
-    #[test]
-    fn write_atomic_handles_bare_and_nested_paths() {
-        let base = std::env::temp_dir().join(format!("winrust-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let nested = base.join("sub").join("shortcuts.txt");
-        write_atomic(&nested, "topbar.toggle = Ctrl+Shift+T\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "topbar.toggle = Ctrl+Shift+T\n");
-        write_atomic(&nested, "topbar.toggle = Win+Alt+T\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "topbar.toggle = Win+Alt+T\n");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn set_keeps_a_binding_written_since_the_cache() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let f = std::env::temp_dir().join(format!("winrust-shortcuts-set-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let _ = std::fs::remove_file(&f);
-        unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
-        super::store::reload();
-        std::fs::write(&f, "topbar.hdr = none\n").unwrap();
-        super::store::set(Action::BarToggle, sc(C | S, 0x54)).unwrap();
-        let t = parse_table(&std::fs::read_to_string(&f).unwrap());
-        assert_eq!(t[Action::BarHdr as usize], NONE, "the other editor's change must survive");
-        assert_eq!(t[Action::BarToggle as usize], sc(C | S, 0x54));
-        unsafe { std::env::remove_var("WINRUST_SHORTCUTS") };
-        let _ = std::fs::remove_file(&f);
-    }
-
-    #[test]
-    fn concurrent_sets_from_two_threads_keep_both_bindings() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let f = std::env::temp_dir().join(format!("winrust-shortcuts-concurrent-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let _ = std::fs::remove_file(&f);
-        unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
-        super::store::reload();
-        let (a, b) = (Action::BarRun, Action::BarHdr);
-        let mut handles = Vec::new();
-        for action in [a, b] {
-            handles.push(std::thread::spawn(move || super::store::set(action, NONE)));
-        }
-        for h in handles {
-            h.join().unwrap().unwrap();
-        }
-        let t = parse_table(&std::fs::read_to_string(&f).unwrap());
-        assert_eq!(t[a as usize], NONE, "first writer's binding must survive");
-        assert_eq!(t[b as usize], NONE, "second writer's binding must survive");
-        unsafe { std::env::remove_var("WINRUST_SHORTCUTS") };
-        let _ = std::fs::remove_file(&f);
     }
 }

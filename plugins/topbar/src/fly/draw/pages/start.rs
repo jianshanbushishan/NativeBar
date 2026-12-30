@@ -1,367 +1,402 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+//! Redesigned Start Menu painter matching the V2 frosted glass design:
+//! Two-zone architectural shell (Left editorial stage + Right luminous cabin),
+//! borderless Pinned Apps grid, Bento widget cards, ultra-clean footer with circular portrait
+//! + swatch pill + borderless dark/settings icons + power controls, and authentic 12-theme picker.
 
 use super::*;
-use super::start_tiles::{tile_inset, subtle_hover, draw_stack_on_outline, draw_pin_tile, draw_tile_label, draw_list_row_text, draw_drag_ghost, draw_start_footer};
-use super::start_rail::draw_start_letter_rail;
+use super::start_bento_widgets::{
+    paint_media_card, paint_note_card, paint_poetry_card, paint_pomo_card, paint_todo_card,
+    paint_weather_card,
+};
+use super::start_tiles::{draw_drag_ghost, draw_pin_tile, draw_stack_on_outline, tile_inset};
+use crate::fly::start_bento::{BentoLayout, bento_compute, to_phys};
+
 #[allow(clippy::too_many_arguments)]
-pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
-    let card = card();
-    let icons = start_icon_sizes();
+pub(in crate::fly::draw) unsafe fn paint_start(
+    dc: HDC,
+    _k: Kind,
+    w: i32,
+    h: i32,
+    f_txt: HFONT,
+    f_small: HFONT,
+    f_glyph: HFONT,
+    f_glyph_sm: HFONT,
+    f_semi: HFONT,
+    f_title: HFONT,
+    f_label: HFONT,
+    f_hero: HFONT,
+    f_big: HFONT,
+    f_tiny: HFONT,
+    f_serif: HFONT,
+    f_seal: HFONT,
+) {
+    let b = bento_compute();
+    let gt = glass_tokens();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-    let q = QUERY.with_borrow(|q| q.clone());
-    if show_start_search() && RectVisible(dc, &r(0, 0, w, start_top())) != 0 {
-        // Search bar
-        surface(dc, r(20, 20, w - 20, 56), card, sc(36));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
-        SelectObject(dc, f_txt);
-        let field = r(64, 20, w - 64, 56);
-        if !ime::paint(dc, &q, field) {
-            text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Tippen, um Apps zu suchen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yazın", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм", ar: "اكتب للبحث في التطبيقات", pl: "Pisz, aby wyszukać aplikacje"), field, pal().dim, DT_LEFT);
-        }
-        let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
-        g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E765}", kr, if hot(ka) { icon_ink() } else { pal().dim }, DT_CENTER);
-        SelectObject(dc, f_txt);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
+        glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    };
+
+    // Clip body area above the footer so tight monitors never draw over footer controls
+    let body_clip = SaveDC(dc);
+    IntersectClipRect(dc, 0, 0, sc(w), sc(b.footer_y));
+
+    // Architectural two-zone split: subtle luminous Right Cabin with 1px hairline divider
+    if b.cabin_x > 0 {
+        let cabin_rc = RECT { left: sc(b.cabin_x), top: 0, right: sc(w), bottom: sc(b.footer_y) };
+        fill(dc, cabin_rc, gt.cabin_bg, 0);
+        fill(dc, RECT { left: sc(b.cabin_x), top: 0, right: sc(b.cabin_x) + 1, bottom: sc(b.footer_y) }, gt.divider, 0);
+        // Restore top specular catchlight across the right cabin edge
+        draw_top_catchlight(dc, sc(b.cabin_x) + sc(8), sc(w) - sc(20), 1, gt.shell_spec_argb);
     }
-    let vp_top = list_y();
-    let vp_bot = start_vp_bottom();
-    let hov = subtle_hover();
-    if start_letters_active() {
-        let saved = SaveDC(dc);
-        IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
-        paint_start_letters(dc, w, over, hov, f_title, f_semi, f_txt);
-        RestoreDC(dc, saved);
-        if RectVisible(dc, &r(0, vp_bot, w, h)) != 0 { draw_start_footer(dc, w, h, f_glyph, f_small, over); }
+
+    // Left stage: Editorial Weather + Museum Poetry + Precision Pomodoro
+    paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny);
+    paint_poetry_card(dc, &b, &gt, &g, f_serif, f_big, f_tiny, f_seal, f_glyph_sm);
+    paint_pomo_card(dc, &b, &gt, &g, f_txt, f_semi, f_tiny);
+
+    // Right cabin: Open Pinned Apps grid (no heavy enclosing card border!)
+    let apps = apps_arc();
+    let active_drag = PIN_DRAG.get().filter(|d| d.active);
+    let pin_items = lock_pins().items.clone();
+    warm_pin_names(&pin_items);
+    paint_pins_section(dc, &b, &gt, &pin_items, &apps, active_drag, &g, over, f_txt, f_small, f_semi, f_title, f_tiny);
+
+    // Right cabin: Today's To-Do + Optional Media + Optional Scratchpad
+    paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph_sm);
+    paint_media_card(dc, &b, &gt, &g, f_small, f_semi, f_glyph);
+    paint_note_card(dc, &b, &gt, &g, f_small, f_semi, f_tiny);
+
+    RestoreDC(dc, body_clip);
+
+    // Footer: Circular Portrait + Name | Swatch Pill · Moon/Sun · Gear ... Power Icons
+    draw_bento_footer(dc, &b, &gt, w, h, f_glyph, f_small, f_semi, f_tiny, over);
+
+    // Floating upward 12-theme MyMusic picker popover
+    if b.theme_pop.is_some() {
+        paint_theme_popover(dc, &b, &gt, over, f_semi, f_tiny);
+    }
+
+    // Floating Pinned Folder overlay (independent layer — never shifts layout underneath)
+    let icons = start_icon_sizes();
+    paint_open_group(dc, w, h, &apps, gt.card_bg, f_small, f_txt, f_title, icons.pin, active_drag);
+
+    // Drag ghost on top of everything
+    if let Some(d) = active_drag {
+        draw_drag_ghost(dc, d, &pin_items, &apps, gt.card_bg, f_small, f_txt, icons.pin);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_pins_section(
+    dc: HDC,
+    b: &BentoLayout,
+    gt: &GlassTokens,
+    pin_items: &[crate::start_pins::StartItem],
+    apps: &[AppEntry],
+    active_drag: Option<PinDrag>,
+    g: &dyn Fn(Act, RECT, u32, u32, i32),
+    over: Option<Act>,
+    f_txt: HFONT,
+    f_small: HFONT,
+    f_semi: HFONT,
+    f_title: HFONT,
+    f_tiny: HFONT,
+) {
+    let c = b.pins_card;
+    let base_bg = if b.cabin_x > 0 { gt.cabin_bg } else { gt.shell_top };
+
+    // Clean open header directly on the Right Cabin: "已固定" + understated neutral pill + pagination
+    SelectObject(dc, f_title);
+    let title = t!("Закреплённые", "Pinned", zh: "已固定", tw: "已釘選", ja: "ピン留め済み");
+    let (tw_px, _) = winrust_common::dwrite::measure_text(dc, title, 0, DT_SINGLELINE | DT_NOPREFIX);
+    let tw_log = ((tw_px as f32) / SCALE.get().max(0.5)).ceil() as i32;
+    text(dc, title, r(c.left + 2, c.top + 2, c.left + 8 + tw_log, c.top + 24), gt.ink, DT_LEFT);
+
+    let cnt_l = (c.left + 2 + tw_log + 8).min(c.right - 120);
+    let cnt_rc = r(cnt_l, c.top + 4, cnt_l + 28, c.top + 22);
+    draw_bordered_pill(dc, cnt_rc, gt.pill_bg, gt.card_border, cnt_rc.bottom - cnt_rc.top);
+    SelectObject(dc, f_tiny);
+    text(dc, &b.pin_total.to_string(), cnt_rc, gt.sec, DT_CENTER);
+
+    if b.pin_pages > 1 {
+        for &(dot, p_idx) in &b.pin_dots {
+            let active = p_idx == b.pin_page;
+            let cx = (dot.left + dot.right) / 2;
+            let cy = (dot.top + dot.bottom) / 2;
+            let dw = if active { 14 } else { 6 };
+            let dr = r(cx - dw / 2, cy - 3, cx + dw - dw / 2, cy + 3);
+            fill(dc, dr, if active { gt.accent } else { gt.rail }, dr.bottom - dr.top);
+        }
+        SelectObject(dc, f_semi);
+        if let Some(prev) = b.pin_prev {
+            let prc = to_phys(prev);
+            g(Act::StartPinPage(-1), prc, base_bg, gt.hover_shell, sc(12));
+            let col = if b.pin_page > 0 { gt.sec } else { mix(gt.sec, base_bg, 0.52) };
+            text(dc, "‹", prc, col, DT_CENTER);
+        }
+        if let Some(next) = b.pin_next {
+            let nrc = to_phys(next);
+            g(Act::StartPinPage(1), nrc, base_bg, gt.hover_shell, sc(12));
+            let col = if b.pin_page + 1 < b.pin_pages { gt.sec } else { mix(gt.sec, base_bg, 0.52) };
+            text(dc, "›", nrc, col, DT_CENTER);
+        }
+    }
+
+    if b.pin_tiles.is_empty() {
+        SelectObject(dc, f_small);
+        text(
+            dc,
+            t!(
+                "Перетащите приложение на кнопку «Пуск» или на панель, чтобы закрепить",
+                "Drag an app or shortcut onto Start to pin it here",
+                zh: "将应用或快捷方式拖到“开始”按钮或面板上即可固定",
+                tw: "將應用程式或捷徑拖曳到「開始」按鈕或面板上即可釘選"
+            ),
+            r(c.left + 12, c.top + 44, c.right - 12, c.bottom - 12),
+            gt.sec,
+            DT_CENTER,
+        );
         return;
     }
 
-    let active_drag = PIN_DRAG.get().filter(|d| d.active);
+    let icon_px = bento_pin_icon_px(b.pin_rows);
     let drag_on = active_drag.is_some();
-    let sy = SCROLL_Y.get();
-    let layout = start_layout(w);
-    let pin_items = lock_pins().items.clone();
-    let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
-    warm_pin_names(&pin_items);
-    let apps = layout.apps.as_slice();
-    let chosen = CHOSEN.get();
-    let saved = SaveDC(dc);
-    IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
-
-    if layout.pin_count == 0 && layout.app_count == 0 {
-        if q.is_empty() {
-            text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有", es: "Todavía no hay nada aquí", de: "Hier ist noch nichts", fr: "Rien pour le moment", tr: "Şimdilik burada bir şey yok", tw: "這裡還沒有任何項目", uk: "Тут поки порожньо", ar: "لا شيء هنا بعد", pl: "Na razie nic tu nie ma"), r(24, vp_top + START_HEADER_H, w - 24, vp_top + START_HEADER_H + 30), pal().text, DT_LEFT);
-            text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükleyin", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增", uk: "Перетягніть програму або файл на кнопку «Пуск», щоб додати", ar: "اسحب تطبيقًا أو ملفًا إلى زر ابدأ لإضافته", pl: "Przeciągnij aplikację lub plik na przycisk Start, aby je dodać"), r(24, vp_top + START_HEADER_H + 30, w - 24, vp_top + START_HEADER_H + 58), pal().dim, DT_LEFT);
-            text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」", uk: "Або знайдіть програму та клацніть її правою кнопкою → Додати до Пуску", ar: "أو ابحث عن تطبيق وانقر عليه بزر الفأرة الأيمن ← إضافة إلى ابدأ", pl: "Albo wyszukaj aplikację i kliknij ją prawym przyciskiem → Dodaj do menu Start"), r(24, vp_top + START_HEADER_H + 58, w - 24, vp_top + START_HEADER_H + 86), pal().dim, DT_LEFT);
-        } else {
-            text(dc, t!("Приложения не найдены", "No apps found", ar: "لم يتم العثور على تطبيقات", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式", uk: "Програми не знайдено", pl: "Nie znaleziono aplikacji"), r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
-        }
-    }
-
+    let drop_preview = active_drag.and_then(|d| pin_drop_preview(b.w, d));
     let now = std::time::Instant::now();
-    for (node_idx, node) in layout.visible_nodes(sy) {
-        match node {
-            StartNode::SectionHeader { text: heading, top, bottom } => {
-                let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
-                if RectVisible(dc, &rc) != 0 {
-                    SelectObject(dc, f_semi);
-                    text(dc, heading, rc, pal().text, DT_LEFT);
-                    SelectObject(dc, f_txt);
-                }
-            }
-            StartNode::LetterHeader { label, top, bottom } => {
-                let row_rc = start_node_rect(12, *top, w - 12, *bottom, sy);
-                if RectVisible(dc, &row_rc) != 0 {
-                    let is_hot = !drag_on && over == Some(Act::LetterHeader(node_idx));
-                    row_glow(dc, 5_000_000 + node_idx as i32, is_hot, row_rc, pal().bg, hov, sc(6));
-                    SelectObject(dc, f_label);
-                    text(dc, label, start_node_rect(24, *top, w - 24, *bottom, sy), pal().text, DT_LEFT);
-                    SelectObject(dc, f_txt);
-                }
-            }
-            StartNode::PinTile { idx, left, top, right, bottom } => {
-                if active_drag.is_some_and(|d| d.src == PinDragSrc::Top(*idx)) {
-                    continue;
-                }
-                let Some(item) = pin_items.get(*idx) else { continue };
-                let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
-                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
-                let rc = RECT { left: rc.left + gx, top: rc.top + gy, right: rc.right + gx, bottom: rc.bottom + gy };
-                if RectVisible(dc, &rc) == 0 {
-                    continue; // scrolled away, or not part of this frame
-                }
-                let box_rc = tile_inset(rc);
-                let pulse = match item {
-                    crate::start_pins::StartItem::App(path) => JUST.with_borrow(|j| {
-                        let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
-                        if winrust_common::motion::enabled() && age < 1.0 && !j.0.is_empty() && path.eq_ignore_ascii_case(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
-                    }),
-                    _ => 0.0,
-                };
-                let sel = chosen && *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
-                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
-                if pulse > 0.0 || sel {
-                    BUSY.set(BUSY.get() || pulse > 0.0);
-                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
-                }
-                let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                row_glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                draw_pin_tile(dc, rc, item, apps, card, f_small, f_txt, icons.pin);
-            }
-            StartNode::AppRow { idx, left, top, right, bottom, tile } => {
-                // The layout is in unscaled list coordinates. Skip distant rows before
-                // querying GDI and prefetch the next screen in either scroll direction.
-                let height = vp_bot - vp_top;
-                if *bottom <= sy || *top >= sy + height {
-                    if *bottom > sy - height && *top < sy + height * 2
-                        && let Some(app) = layout.app(*idx).filter(|a| !a.is_group) {
-                        let recent = layout.horizontal_recent && *idx < layout.recent_count;
-                        prefetch_missing(&app.path, if recent { icons.recent } else if *tile { icons.pin } else { icons.list });
-                    }
-                    continue;
-                }
-                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
-                if RectVisible(dc, &rc) == 0 {
-                    continue; // scrolled away, or not part of this frame
-                }
-                let Some(app) = layout.app(*idx) else { continue };
-                let box_rc = if *tile { tile_inset(rc) } else { rc };
-                let pulse = JUST.with_borrow(|j| {
-                    let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
-                    if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
-                });
-                let sel = chosen && (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
-                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
-                if pulse > 0.0 || sel {
-                    BUSY.set(BUSY.get() || pulse > 0.0);
-                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
-                }
-                let is_hot = !drag_on && over == Some(Act::App(*idx));
-                row_glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                if sel && !*tile {
-                    fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
-                }
-                let recent = layout.horizontal_recent && *idx < layout.recent_count;
-                let icon_size = if recent { icons.recent.min((rc.right - rc.left - sc(8)).max(1)) } else if *tile { icons.pin } else { icons.list };
-                let folder = app.path_str.strip_prefix(GROUP);
-                if folder.is_some() {
-                    SelectObject(dc, f_glyph);
-                    let at = if *tile { RECT { top: rc.top + sc(10), bottom: rc.top + sc(10) + icon_size, ..rc } } else { RECT { left: rc.left + sc(10), right: rc.left + sc(38), ..rc } };
-                    text(dc, if folder == Some(lock_open_group().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, at, pal().accent, DT_CENTER);
-                    SelectObject(dc, f_txt);
-                } else {
-                    let held = cached_icon(&app.path, icon_size);
-                    let ic = held.handle();
-                    if !ic.is_null() {
-                        let (ix, iy) = if *tile { ((rc.left + rc.right - icon_size) / 2, rc.top + sc(if recent { 7 } else { 10 })) } else { (rc.left + sc(12), (rc.top + rc.bottom - icon_size) / 2) };
-                        DrawIconEx(dc, ix, iy, ic, icon_size, icon_size, 0, null_mut(), DI_NORMAL);
-                    }
-                }
-                if *tile {
-                    SelectObject(dc, f_small);
-                    let inset = sc(if recent { 6 } else { 4 }).min((rc.right - rc.left) / 4);
-                    let label_rc = RECT { left: rc.left + inset, top: rc.top + sc(if recent { 11 } else { 14 }) + icon_size, right: rc.right - inset, bottom: rc.bottom - sc(4) };
-                    if recent { text(dc, &app.name, label_rc, pal().text, DT_CENTER); } else { draw_tile_label(dc, &app.name, label_rc); }
-                    SelectObject(dc, f_txt);
-                    continue;
-                }
-                let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ar: "تطبيق", ja: "アプリ", pt: "App", ar: "تطبيق", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式", uk: "Програма", de: "App", pl: "Aplikacja") } else { "" };
-                draw_list_row_text(dc, rc, rc.left + sc(46), &app.name, kind, f_txt, f_small);
-            }
+
+    for &(abs_idx, lrc) in &b.pin_tiles {
+        if active_drag.is_some_and(|d| d.src == PinDragSrc::Top(abs_idx)) {
+            continue;
         }
+        let Some(item) = pin_items.get(abs_idx) else { continue };
+        let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
+        let prc = to_phys(lrc);
+        let rc = RECT { left: prc.left + gx, top: prc.top + gy, right: prc.right + gx, bottom: prc.bottom + gy };
+        let box_rc = tile_inset(rc);
+        let is_hot = !drag_on && over == Some(Act::PinItem(abs_idx));
+        row_glow(dc, 2_000_000 + abs_idx as i32, is_hot, box_rc, base_bg, gt.hover_shell, sc(20));
+        if is_hot {
+            let stroke_rc = RECT { left: box_rc.left, top: box_rc.top, right: box_rc.right - 1, bottom: box_rc.bottom - 1 };
+            fill_outline_alpha(dc, stroke_rc, 0, argb(gt.card_border, 220), 1.0, sc(20));
+        }
+        draw_pin_tile(dc, rc, item, apps, base_bg, f_small, f_txt, icon_px);
     }
 
-    if let Some((target, crate::start_pins::DropAction::StackOn(_), target_rc)) = drop_preview {
-        if active_drag.is_some_and(|d| d.src != PinDragSrc::Top(target)) {
-            draw_stack_on_outline(dc, target_rc);
-        }
+    if let Some((_, crate::start_pins::DropAction::StackOn(_), target_rc)) = drop_preview {
+        draw_stack_on_outline(dc, target_rc);
     }
-
-    RestoreDC(dc, saved);
-    draw_start_letter_rail(dc, w, &layout, sy, vp_top, vp_bot, card, f_txt, f_semi, f_small, over);
-    if RectVisible(dc, &r(0, vp_bot, w, h)) != 0 {
-        draw_start_footer(dc, w, h, f_glyph, f_small, over);
-    }
-
-    if q.is_empty() {
-        paint_open_group(dc, w, h, apps, card, f_small, f_txt, f_title, icons.pin, active_drag);
-        if let Some(d) = active_drag {
-            draw_drag_ghost(dc, d, &pin_items, apps, card, f_small, f_txt, icons.pin);
-        }
-    }
-    note_start_paint(layout);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsStr;
-    use std::io::{ErrorKind, Read};
-    use std::path::PathBuf;
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    struct TempDirGuard(PathBuf);
-    impl TempDirGuard {
-        fn create(prefix: &str) -> Self {
-            let pid = std::process::id();
-            for attempt in 0..100u32 {
-                let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{attempt}"));
-                match std::fs::create_dir(&path) {
-                    Ok(()) => return Self(path),
-                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                    Err(err) => panic!("failed to create temp dir {}: {err}", path.display()),
-                }
+/// Draws the signature MyMusic 3-dot swatch (`[ink, rail, accent]`, exact V2 `swatchHTML`)
+/// with crisp ring cutouts and an optional checkmark inside the accent dot when selected.
+unsafe fn draw_three_dots(dc: HDC, left: i32, cy: i32, dots: [u32; 3], ring_col: u32, checked: bool, check_col: u32) {
+    let d = sc(11).max(9);
+    let step = (d * 58 / 100).max(5);
+    let ring_pad = (SCALE.get() * 1.0).max(1.0);
+    let mut g: *mut GpGraphics = null_mut();
+    let use_gdip = GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null();
+    if use_gdip {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    }
+    for (idx, col) in dots.iter().enumerate() {
+        let x = left + idx as i32 * step;
+        let rc = RECT { left: x, top: cy - d / 2, right: x + d, bottom: cy - d / 2 + d };
+        if use_gdip {
+            let mut rbr: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(argb(ring_col, 255), &mut rbr) == 0 && !rbr.is_null() {
+                GdipFillEllipse(g, rbr as *mut GpBrush, rc.left as f32 - ring_pad, rc.top as f32 - ring_pad, d as f32 + ring_pad * 2.0, d as f32 + ring_pad * 2.0);
+                GdipDeleteBrush(rbr as *mut GpBrush);
             }
-            panic!("exhausted temp dir attempts for prefix {prefix}");
-        }
-    }
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct MemoryDc {
-        dc: HDC,
-        bmp: HBITMAP,
-        old_bmp: HGDIOBJ,
-        old_font: HGDIOBJ,
-        font: HFONT,
-    }
-    impl MemoryDc {
-        unsafe fn new(w: i32, h: i32) -> Self {
-            let screen = GetDC(null_mut());
-            assert!(!screen.is_null(), "GetDC(NULL) returned null");
-            let dc = CreateCompatibleDC(screen);
-            let bmp = CreateCompatibleBitmap(screen, w, h);
-            ReleaseDC(null_mut(), screen);
-            assert!(!dc.is_null() && !bmp.is_null(), "failed to create memory DC/bitmap");
-            let old_bmp = SelectObject(dc, bmp as _);
-            assert!(!old_bmp.is_null(), "SelectObject(bitmap) failed");
-            let font = GetStockObject(DEFAULT_GUI_FONT) as HFONT;
-            assert!(!font.is_null(), "GetStockObject(DEFAULT_GUI_FONT) returned null");
-            let old_font = SelectObject(dc, font as _);
-            assert!(!old_font.is_null(), "SelectObject(font) failed");
-            Self { dc, bmp, old_bmp, old_font, font }
-        }
-    }
-    impl Drop for MemoryDc {
-        fn drop(&mut self) {
-            unsafe {
-                SelectObject(self.dc, self.old_font);
-                SelectObject(self.dc, self.old_bmp);
-                DeleteObject(self.bmp as _);
-                DeleteDC(self.dc);
+            let mut fbr: *mut GpSolidFill = null_mut();
+            if GdipCreateSolidFill(argb(*col, 255), &mut fbr) == 0 && !fbr.is_null() {
+                GdipFillEllipse(g, fbr as *mut GpBrush, rc.left as f32, rc.top as f32, d as f32, d as f32);
+                GdipDeleteBrush(fbr as *mut GpBrush);
             }
+        } else {
+            fill(dc, inset(rc, -1), ring_col, d + 2);
+            fill(dc, rc, *col, d);
         }
     }
-
-    #[test]
-    fn paint_start_with_active_letter_grid_does_not_deadlock() {
-        const CHILD: &str = "WINRUST_LETTER_GRID_PAINT_TEST_CHILD";
-        if std::env::var_os(CHILD).as_deref() != Some(OsStr::new("1")) {
-            let profile = TempDirGuard::create("winrust-letter-grid-paint");
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "fly::draw::pages::start::tests::paint_start_with_active_letter_grid_does_not_deadlock",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("APPDATA", &profile.0)
-                .env("WINRUST_STYLE", "win11-light")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-
-            let mut out_pipe = child.stdout.take().unwrap();
-            let mut err_pipe = child.stderr.take().unwrap();
-            let out_reader = std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = out_pipe.read_to_end(&mut buf);
-                buf
-            });
-            let err_reader = std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = err_pipe.read_to_end(&mut buf);
-                buf
-            });
-
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let mut status = None;
-            while Instant::now() < deadline {
-                if let Some(exit) = child.try_wait().unwrap() {
-                    status = Some(exit);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            let timed_out = status.is_none();
-            if timed_out {
-                if let Err(err) = child.kill() {
-                    if child.try_wait().unwrap().is_none() {
-                        panic!("failed to terminate timed-out child test: {err}");
-                    }
-                }
-            }
-            let status = status.unwrap_or_else(|| child.wait().unwrap());
-            let stdout = String::from_utf8_lossy(&out_reader.join().unwrap()).into_owned();
-            let stderr = String::from_utf8_lossy(&err_reader.join().unwrap()).into_owned();
-            assert!(!timed_out, "child test timed out after 30s\n{stdout}\n{stderr}");
-            assert!(
-                status.success() && stdout.contains("1 passed"),
-                "child test failed ({status})\n{stdout}\n{stderr}",
-            );
-            return;
+    if checked && use_gdip {
+        let ax = (left + 2 * step) as f32;
+        let ay = (cy - d / 2) as f32;
+        let df = d as f32;
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(argb(check_col, 255), (df * 0.16).max(1.4), UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            GdipDrawLine(g, pen, ax + df * 0.27, ay + df * 0.52, ax + df * 0.44, ay + df * 0.69);
+            GdipDrawLine(g, pen, ax + df * 0.44, ay + df * 0.69, ax + df * 0.74, ay + df * 0.34);
+            GdipDeletePen(pen);
         }
+    }
+    if use_gdip {
+        GdipDeleteGraphics(g);
+    }
+}
 
-        assert_eq!(
-            style(),
-            i18n::style::Style::Win11Light,
-            "isolated child must use default Windows style"
-        );
-        let prefs = crate::start_prefs::current();
-        assert!(
-            prefs.group_by_initial,
-            "isolated child must use default grouped Start preferences"
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_bento_footer(
+    dc: HDC,
+    b: &BentoLayout,
+    gt: &GlassTokens,
+    w: i32,
+    h: i32,
+    f_glyph: HFONT,
+    f_small: HFONT,
+    f_semi: HFONT,
+    f_tiny: HFONT,
+    over: Option<Act>,
+) {
+    let fy = b.footer_y;
+    let foot_bg = gt.footer_bg;
+    fill(dc, RECT { left: 0, top: sc(fy), right: sc(w), bottom: sc(h) }, foot_bg, 0);
+    // Clean full-width hairline divider at footer top
+    fill(dc, RECT { left: 0, top: sc(fy), right: sc(w), bottom: sc(fy) + 1 }, gt.divider, 0);
+
+    // Circular User Portrait + Username
+    crate::user_avatar::draw_avatar(dc, to_phys(b.avatar_rc));
+    SelectObject(dc, f_semi);
+    text(dc, crate::user_avatar::display_name(), to_phys(b.user_rc), gt.ink, DT_LEFT);
+
+    // Vertical hairline divider & 3 sleek relocated controls (exact V2 footer!)
+    if !asks_power() {
+        fill(dc, r(b.divider_x, fy + 18, b.divider_x + 1, fy + 34), gt.divider, 0);
+
+        // 1) 配色: compact glass pill with 3 overlapping dots [ink, rail, accent] + theme name
+        let t_rc = to_phys(b.theme_btn);
+        let t_open = crate::fly::start_bento::theme_open();
+        let t_bg = if t_open { gt.pill_accent_bg } else { gt.card_bg };
+        let t_border = if t_open { gt.pill_accent_border } else { gt.card_border };
+        draw_bordered_pill(dc, t_rc, t_bg, t_border, sc(18));
+        glow(dc, 1_500_001, over == Some(Act::StartThemeToggle), inset(t_rc, 1), t_bg, gt.hover_card, sc(16));
+        let active_preset = winrust_common::style::active_preset();
+        let active_dots = active_preset
+            .map_or([gt.ink, gt.rail, gt.accent], |pr| [pr.ink, pr.rail, pr.accent]);
+        let theme_lbl = active_preset.map_or_else(|| t!("Цвета", "Themes", zh: "配色", tw: "配色"), |pr| pr.title());
+        draw_three_dots(dc, t_rc.left + sc(9), (t_rc.top + t_rc.bottom) / 2, active_dots, t_bg, false, gt.on_accent);
+        SelectObject(dc, f_tiny);
+        text(
+            dc,
+            theme_lbl,
+            RECT { left: t_rc.left + sc(38), right: t_rc.right - sc(7), ..t_rc },
+            if t_open { gt.accent } else { gt.sec },
+            DT_CENTER,
         );
 
-        let (tx, rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || unsafe {
-            let mut token = 0;
-            let mut startup: GdiplusStartupInput = zeroed();
-            startup.GdiplusVersion = 1;
-            assert_eq!(GdiplusStartup(&mut token, &startup, null_mut()), 0);
+        // 2) 深浅主题: borderless minimal Moon (in Light) / Sun (in Dark) icon button
+        let ld_rc = to_phys(b.light_dark_btn);
+        let ld_hot = over == Some(Act::StartLightDark);
+        glow(dc, 1_500_002, ld_hot, ld_rc, foot_bg, gt.hover_shell, sc(16));
+        SelectObject(dc, f_glyph);
+        // Show Moon in light mode (click -> dark) and Sun in dark mode (click -> light), matching V2
+        let glyph = if gt.dark { "\u{E706}" } else { "\u{E708}" };
+        text(dc, glyph, ld_rc, if ld_hot { gt.ink } else { gt.sec }, DT_CENTER);
 
-            SCALE.set(1.0);
-            BAR_ROOM.set(640);
-            QUERY.set(String::new());
-            QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-            OPEN_PIN_GROUP.set(None);
-            FILTER_CACHE.set(None);
-            toggle_start_letters();
-            assert!(start_letters_active(), "letter grid must be active to exercise paint_start_letters");
+        // 3) 设置: borderless minimal Gear icon button
+        let st_rc = to_phys(b.settings_btn);
+        let st_hot = over == Some(Act::StartOpenSettings);
+        glow(dc, 1_500_003, st_hot, st_rc, foot_bg, gt.hover_shell, sc(16));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E713}", st_rc, if st_hot { gt.ink } else { gt.sec }, DT_CENTER);
+    }
 
-            let surface = MemoryDc::new(560, 640);
-            let f = surface.font;
-            paint_start(surface.dc, Kind::Start, 560, 640, f, f, f, f, f, f);
-            close_start_letters();
-            let _ = tx.send(());
-        });
-
-        match rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(()) => worker.join().unwrap(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("paint_start timed out while painting active letter grid (possible re-entrant APPS lock)");
-                std::process::exit(2);
+    // Right side: minimalist monochrome Power buttons + optional confirm prompt
+    for (rc, a) in power_rects(w, h) {
+        let key = rc.top * 4096 + rc.left + 1_000_000;
+        let is_hot = over == Some(a);
+        match a {
+            Act::Power(pw) => {
+                glow(dc, key, is_hot, rc, foot_bg, gt.hover_shell, sc(16));
+                SelectObject(dc, f_glyph);
+                text(dc, power_face(pw).0, rc, if is_hot { gt.ink } else { gt.sec }, DT_CENTER);
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => worker.join().unwrap(),
+            Act::PowerGo(pw) => {
+                let rest = mix(foot_bg, BAD, 0.78);
+                fill(dc, rc, rest, sc(16));
+                glow(dc, key, is_hot, rc, rest, BAD, sc(16));
+                SelectObject(dc, f_small);
+                text(dc, crate::power_verb(pw), rc, rgb(255, 255, 255), DT_CENTER);
+            }
+            Act::PowerNo => {
+                let rest = gt.hover_shell;
+                draw_bordered_pill(dc, rc, rest, gt.card_border, sc(16));
+                glow(dc, key, is_hot, inset(rc, 1), rest, gt.hover_card, sc(14));
+                SelectObject(dc, f_small);
+                text(dc, crate::power_cancel(), rc, gt.ink, DT_CENTER);
+            }
+            _ => {}
         }
+    }
+
+    // Power hover or confirm prompt in middle gap
+    let note = NOTE.with_borrow(|n| n.clone());
+    let prompt = if let Some(Act::Power(pw)) = over {
+        Some(power_face(pw).1.to_string())
+    } else if asks_power() {
+        Some(crate::power_question(CONFIRM.get() as u8).to_string())
+    } else if !note.is_empty() {
+        Some(note)
+    } else {
+        None
+    };
+    if let Some(msg) = prompt {
+        let n = power_order().len() as i32;
+        let left_edge = if asks_power() { b.divider_x + 8 } else { b.settings_btn.right + 10 };
+        let right_edge = if asks_power() { w - 262 } else { w - 22 - 44 * n };
+        if right_edge > left_edge + 12 {
+            SelectObject(dc, f_tiny);
+            text(dc, &msg, r(left_edge, fy + 10, right_edge, fy + 42), if asks_power() { gt.ink } else { gt.sec }, DT_RIGHT);
+        }
+    }
+}
+
+unsafe fn paint_theme_popover(
+    dc: HDC,
+    b: &BentoLayout,
+    gt: &GlassTokens,
+    over: Option<Act>,
+    f_semi: HFONT,
+    f_tiny: HFONT,
+) {
+    let Some(pop) = b.theme_pop else { return };
+    winrust_common::dwrite::flush_text_frame();
+    let prc = to_phys(pop);
+    // Feathered deep elevation shadow + frosted glass popover shell
+    draw_soft_shadow(dc, prc, sc(28), gt.dark, true);
+    draw_glass_card(dc, prc, gt.shell_top, gt.shell_bot, 90.0, gt.card_border, sc(28), gt);
+
+    SelectObject(dc, f_semi);
+    text(dc, t!("Светлые темы", "Light Themes", zh: "☀ 浅色主题（8 款）", tw: "☀ 淺色主題（8 款）"), r(pop.left + 14, pop.top + 10, pop.right - 14, pop.top + 28), gt.sec, DT_LEFT);
+    text(dc, t!("Тёмные темы", "Dark Themes", zh: "☾ 深色主题（4 款）", tw: "☾ 深色主題（4 款）"), r(pop.left + 14, pop.top + 108, pop.right - 14, pop.top + 126), gt.sec, DT_LEFT);
+
+    let active_idx = winrust_common::style::active_preset()
+        .and_then(|pr| winrust_common::style::preset_index(pr.id));
+    for &(irc, idx) in &b.theme_items {
+        let preset = winrust_common::style::COLOR_PRESETS[idx];
+        let selected = active_idx == Some(idx);
+        let hovered = over == Some(Act::StartThemePick(idx));
+        let rc = to_phys(irc);
+        // Each theme chip renders in ITS OWN curated palette (exact V2 `renderThemeCardHTML`)
+        let chip_bg = if selected {
+            preset.light
+        } else if hovered {
+            preset.hover
+        } else {
+            preset.top
+        };
+        let chip_border = if selected { preset.accent } else { preset.rail };
+        fill(dc, rc, chip_bg, sc(18));
+        let stroke_rc = RECT { left: rc.left, top: rc.top, right: rc.right - 1, bottom: rc.bottom - 1 };
+        fill_outline_alpha(dc, stroke_rc, 0, argb(chip_border, 255), if selected { 2.0 } else { 1.0 }, sc(18));
+        let ring = if preset.dark { preset.top } else { preset.paper };
+        let check_col = if preset.dark { preset.paper } else { rgb(255, 255, 255) };
+        draw_three_dots(dc, rc.left + sc(8), (rc.top + rc.bottom) / 2, [preset.ink, preset.rail, preset.accent], ring, selected, check_col);
+        SelectObject(dc, f_tiny);
+        text(dc, preset.title(), RECT { left: rc.left + sc(38), right: rc.right - sc(4), ..rc }, preset.ink, DT_LEFT);
     }
 }

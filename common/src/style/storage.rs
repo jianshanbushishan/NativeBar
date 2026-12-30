@@ -9,7 +9,7 @@ use std::{
 pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
-    "lang.txt", "icons.txt", "windows-looks.txt", "autodark.txt", "tray-all.txt", "alttab-monitor.txt",
+    "lang.txt", "icons.txt", "windows-looks.txt", "autodark.txt", "tray-all.txt",
     "ui-font.txt", "corners.txt",
 ];
 
@@ -164,14 +164,4 @@ pub(crate) fn replace_bytes_in(dir: &Path, name: &str, bytes: &[u8]) -> io::Resu
 
 pub(crate) fn write_file(name: &str, text: &str) -> io::Result<()> {
     write_file_in(data_dir().as_deref(), name, text)
-}
-
-pub(super) fn is_writable_in(dir: Option<&Path>, name: &str) -> bool {
-    let Some(path) = dir.map(|d| d.join(name)) else { return false };
-    !path.exists() || std::fs::OpenOptions::new().append(true).open(&path).is_ok()
-}
-
-/// True when `name` under %ProgramData%\WinRust does not exist yet or can be opened for writing.
-pub fn is_writable(name: &str) -> bool {
-    is_writable_in(data_dir().as_deref(), name)
 }

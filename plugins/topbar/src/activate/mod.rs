@@ -6,13 +6,10 @@ use super::*;
 // windows topbar itself minimized while maximized: they must come back maximized even if the placement flags lost it (#268)
 
 mod focus;
-pub(crate) mod here;
 mod launch;
-mod wheel;
 
-pub(crate) use focus::{force_fg, clear_toggle, toggle_window, minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
+pub(crate) use focus::{force_fg, clear_toggle, toggle_window, minimize, bring, bring_fast, click_group, key_input, tap_e8, masked_release};
 pub(crate) use launch::{close_window, direct_link_path, shift_click, launch_instance, open, activate_request, activate_here};
-pub(crate) use wheel::wheel_window;
 #[cfg(test)]
 use launch::{instance_click, direct_app, packaged, shortcut_target_id};
 

@@ -1,6 +1,6 @@
 //! UI, sans, and icon font selection.
-use super::{Cached, broadcast, data_dir, storage::write_file_in};
-use std::{io, path::{Path, PathBuf}};
+use super::Cached;
+use std::path::PathBuf;
 
 fn font_file(name: &str) -> bool {
     std::env::var_os("WINDIR").is_some_and(|w| PathBuf::from(w).join("Fonts").join(name).is_file())
@@ -13,7 +13,7 @@ pub(crate) fn parse_font_substitute(raw: &str) -> Option<&str> {
 }
 
 /// Custom system UI font configured by the user via `FontSubstitutes["Segoe UI"]`, if any.
-pub fn system_font_substitute() -> Option<&'static str> {
+fn system_font_substitute() -> Option<&'static str> {
     static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| {
         let raw = crate::reg::get_text(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes", "Segoe UI")?;
@@ -38,35 +38,6 @@ fn intern_face(face: &str) -> &'static str {
     let leaked: &'static str = Box::leak(face.to_string().into_boxed_str());
     list.push(leaked);
     leaked
-}
-
-pub(super) fn set_custom_ui_font_in(
-    dir: Option<&Path>,
-    font_cache: &Cached<Option<String>>,
-    face: &str,
-) -> Result<(), String> {
-    let clean = parse_font_substitute(face).map(str::to_string);
-    match &clean {
-        Some(name) => write_file_in(dir, "ui-font.txt", name).map_err(|e| e.to_string())?,
-        None => {
-            if let Some(p) = dir.map(|d| d.join("ui-font.txt")) {
-                match std::fs::remove_file(p) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
-        }
-    }
-    font_cache.store(clean);
-    Ok(())
-}
-
-/// Sets (or clears when empty) the custom UI font and broadcasts `msg()` for instant repaint.
-pub fn set_custom_ui_font(face: &str) -> Result<(), String> {
-    set_custom_ui_font_in(data_dir().as_deref(), &CUSTOM_FONT, face)?;
-    broadcast();
-    Ok(())
 }
 
 static WINDOWS_FACE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);

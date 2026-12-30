@@ -27,44 +27,12 @@ pub(super) fn wheel_notches(target: i32, wp: WPARAM) -> i32 {
     steps
 }
 
-/// Whether the wheel over `hot` changes the volume: anywhere the wheel has no other use, or over the sound icon only (#3244).
-pub(super) fn wheel_sets_volume(hot: i32, icon_only: bool) -> bool {
-    !icon_only || hot == VOL_I
-}
-
-#[cfg(test)]
-#[test]
-fn the_wheel_can_be_kept_to_the_sound_icon() {
-    for hot in [NONE, 0, 3, TAPP, TAPP + 1, WIFI_I, BAT_I, CLOCK] {
-        assert!(wheel_sets_volume(hot, false));
-        assert!(!wheel_sets_volume(hot, true));
-    }
-    assert!(wheel_sets_volume(VOL_I, false) && wheel_sets_volume(VOL_I, true));
-}
-
-/// How long the pointer rests on a button, in ms, until its previews or tip. By PreviewDelay: 0 normal, 1 short, 2 long.
-pub(super) fn hover_ms(delay: u32) -> u32 {
-    match delay {
-        1 => 200,
-        2 => 900,
-        _ => 450,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn hover_delay_is_unchanged_by_default_and_ordered() {
-    assert_eq!(hover_ms(0), 450);
-    assert_eq!(hover_ms(7), hover_ms(0));
-    assert!(hover_ms(1) < hover_ms(0) && hover_ms(0) < hover_ms(2));
-}
+/// How long the pointer rests on a button, in ms, until its previews or tip.
+pub(super) const HOVER_DELAY_MS: u32 = 450;
 
 pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     match msg {
         WM_MOUSEMOVE => {
-            if dim::amount(hwnd) > 0 {
-                dim::wake(BAR.load(Relaxed) as HWND);
-            }
             let x = (lp & 0xffff) as i16 as i32;
             let y = (lp >> 16) as i16 as i32;
             let dragging = BUTTON_DRAG.with_borrow(|d| d.as_ref().is_some_and(|d| d.moved));
@@ -89,7 +57,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 if (TAPP + 1..TAPP + 100).contains(&h) || matches!(h, TAPP | LANG | WIFI_I | VOL_I | BAT_I | CLOCK) {
                     tray::hover::primary(hwnd, h);
                 } else if h != NONE {
-                    SetTimer(hwnd, 2, hover_ms(opt(Opt::PreviewDelay)), None);
+                    SetTimer(hwnd, 2, HOVER_DELAY_MS, None);
                 }
                 InvalidateRect(hwnd, null(), 0);
             } else { tray::hover::moved(hwnd); }
@@ -104,13 +72,11 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         // the wheel on the Task View button goes through the virtual desktops (#367), with Explorer's own shortcuts
         WM_MOUSEWHEEL => {
             let desktops = HOT.get() == TASKVIEW && !find_other("Shell_TrayWnd").is_null();
-            // on an app's button it works the app's window (#1927), when chosen; a pin that is not running has none
-            let wins = if HOT.get() > 0 && opt(Opt::WheelWindow) != 0 { BTNS.with_borrow(|b| b.get(HOT.get() as usize).map(|b| b.wins.clone())).unwrap_or_default() } else { Vec::new() };
             let mut bar_rect: RECT = zeroed();
             GetWindowRect(hwnd, &mut bar_rect);
             let (wx, wy) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
             let target = bar_wheel::wheel_target(wx, wy, bar_rect, vert(), HOT.get() != VOL_I && opt(Opt::WheelBright) != 0);
-            let key = if desktops || !wins.is_empty() {
+            let key = if desktops {
                 HOT.get()
             } else if target == bar_wheel::WheelTarget::Brightness {
                 bar_wheel::WHEEL_BRIGHT_KEY
@@ -124,17 +90,11 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             if desktops {
                 return step_desktops(-steps as isize);
             }
-            if !wins.is_empty() {
-                hide_tip(hwnd);
-                thumbs::hide_preview();
-                return wheel_window(&wins, steps);
-            }
             if target == bar_wheel::WheelTarget::Brightness {
                 KillTimer(hwnd, 2);
                 bar_wheel::add_brightness(hwnd, steps);
                 return;
             }
-            if !wheel_sets_volume(HOT.get(), opt(Opt::WheelVolIcon) != 0) { return; }
             add_volume(2 * steps); // wheel anywhere else on the bar = volume
             press(VOL_I); // the speaker flashes so it is clear what the wheel changed
             KillTimer(hwnd, 2);

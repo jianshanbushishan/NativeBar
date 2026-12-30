@@ -1,9 +1,31 @@
 //! Follow Windows with a pair of saved looks or built-in styles.
-use super::{Style, Theme, themes};
+use super::{Style, parse_colors};
 use std::{
     io,
     sync::{LazyLock, Mutex},
 };
+
+#[derive(Clone, PartialEq, Debug)]
+struct SavedLook {
+    name: String,
+    style: Style,
+    colors: [u32; 8],
+    opacity: u8,
+}
+
+impl SavedLook {
+    fn parse(l: &str) -> Option<Self> {
+        let mut f = l.trim_end_matches('\r').splitn(4, '\t');
+        let name = f.next().filter(|n| !n.trim().is_empty())?.to_string();
+        let style = Style::parse(f.next()?);
+        let opacity = f.next()?.trim().parse::<u8>().ok()?.min(100);
+        Some(Self { name, style, colors: parse_colors(f.next().unwrap_or("")), opacity })
+    }
+}
+
+fn saved_looks() -> Vec<SavedLook> {
+    super::read_file("themes.txt").unwrap_or_default().trim_start_matches('\u{FEFF}').lines().filter_map(SavedLook::parse).collect()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowsLooks {
@@ -13,7 +35,8 @@ pub struct WindowsLooks {
 
 impl WindowsLooks {
     /// Saved look names cannot contain tabs (the delimiter in themes.txt).
-    pub fn builtin_key(style: Style) -> String {
+    #[cfg(test)]
+    fn builtin_key(style: Style) -> String {
         format!("\t{}", style.name())
     }
 
@@ -42,8 +65,8 @@ pub(super) struct Look {
     pub opacity: u8,
 }
 
-impl From<&Theme> for Look {
-    fn from(value: &Theme) -> Self {
+impl From<&SavedLook> for Look {
+    fn from(value: &SavedLook) -> Self {
         Self { style: value.style, colors: value.colors, opacity: value.opacity }
     }
 }
@@ -60,7 +83,7 @@ impl Selection {
             None // a process's existing preview override takes priority
         } else {
             let names = windows_looks();
-            if names.light.is_empty() || names.dark.is_empty() { None } else { find_pair(&names, &themes()) }
+            if names.light.is_empty() || names.dark.is_empty() { None } else { find_pair(&names, &saved_looks()) }
         };
         Self { light: pair.is_some() && windows_is_light(), pair }
     }
@@ -77,7 +100,7 @@ pub fn windows_looks() -> WindowsLooks {
     WindowsLooks::parse(&text)
 }
 
-fn find_pair(names: &WindowsLooks, themes: &[Theme]) -> Option<[Look; 2]> {
+fn find_pair(names: &WindowsLooks, themes: &[SavedLook]) -> Option<[Look; 2]> {
     let find = |name: &str| match WindowsLooks::builtin_style(name) {
         Some(style) => Some(Look { style, colors: [u32::MAX; 8], opacity: 100 }),
         None => themes.iter().find(|t| t.name == name).map(Look::from),
@@ -103,11 +126,6 @@ pub(super) fn reload() -> bool {
 
 /// Update the effective look on a Windows appearance notification: whether this program looks different now. No settings are written.
 pub fn refresh_windows_look() -> bool {
-    let shared = refresh_shared();
-    super::own::refresh().unwrap_or(shared)
-}
-
-fn refresh_shared() -> bool {
     let mut state = STATE.lock().unwrap();
     let before = state.active();
     if before.is_none() { return false; }
@@ -142,7 +160,7 @@ mod tests {
         let names = WindowsLooks::parse(&format!("light={day}\ndark={night}\n"));
         let pair = find_pair(&names, &[]).unwrap();
         assert!(pair[0].style == Style::Win11Light && pair[1].style == Style::Win11Dark);
-        let saved = Theme { name: "night".into(), style: Style::Dock, colors: [42; 8], opacity: 74 };
+        let saved = SavedLook { name: "night".into(), style: Style::Dock, colors: [42; 8], opacity: 74 };
         let mixed = WindowsLooks { dark: saved.name.clone(), ..names };
         let pair = find_pair(&mixed, &[saved]).unwrap();
         assert_eq!(pair[1].opacity, 74);
@@ -152,8 +170,8 @@ mod tests {
     #[test]
     fn switches_between_named_looks_and_requires_both_to_exist() {
         let themes = [
-            Theme { name: "Day = ivory".into(), style: Style::Win11Light, colors: [1; 8], opacity: 100 },
-            Theme { name: "Night = ink".into(), style: Style::Dock, colors: [2; 8], opacity: 85 },
+            SavedLook { name: "Day = ivory".into(), style: Style::Win11Light, colors: [1; 8], opacity: 100 },
+            SavedLook { name: "Night = ink".into(), style: Style::Dock, colors: [2; 8], opacity: 85 },
         ];
         let names = WindowsLooks::parse("light=Day = ivory\r\ndark=Night = ink\r\n");
         let pair = find_pair(&names, &themes).unwrap();

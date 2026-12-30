@@ -1,24 +1,7 @@
-use super::*;
-use super::layout::search_visible;
-
-#[test]
-fn grouped_keeps_leading_apps_out_of_open_folders() {
-    let keys = [
-        (Some("Tools"), None),
-        (Some("Solo"), None),
-        (Some("Tools"), None),
-        (None, Some("Tools")),
-        (Some("Tools"), None),
-        (None, None),
-    ];
-    assert_eq!(grouped(&keys, vec![5, 2], "Tools"), [5, 2, 1, 3, 0, 4]);
-    assert_eq!(grouped(&keys, vec![5, 2], ""), [5, 2, 1, 3]);
-    assert_eq!(grouped(&keys, vec![3], "Tools"), [3, 1, 5]);
-}
+use super::catalog::url_starts_app;
 
 #[test]
 fn a_game_launchers_url_is_an_app_and_a_web_link_is_not() {
-    use super::catalog::url_starts_app;
     let file = |url: &str| format!("[{{000214A0-0000-0000-C000-000000000046}}]\r\nProp3=19,0\r\n[InternetShortcut]\r\nIDList=\r\nURL={url}\r\nIconFile=C:\\game.ico\r\n");
     for url in ["steam://rungameid/4080220", "com.epicgames.launcher://apps/Fortnite?action=launch&silent=true", "uplay://launch/1/0"] {
         assert!(url_starts_app(&file(url)), "{url}");
@@ -28,98 +11,4 @@ fn a_game_launchers_url_is_an_app_and_a_web_link_is_not() {
     }
     assert!(!url_starts_app("URL=steam://rungameid/1")); // not in the shortcut's own section
     assert!(!url_starts_app("[InternetShortcut]\n[Other]\nURL=steam://rungameid/1"));
-}
-
-#[test]
-fn hidden_search_returns_for_typing_and_ime() {
-    assert!(search_visible(false, true, false));
-    assert!(!search_visible(true, true, false));
-    assert!(search_visible(true, false, false));
-    assert!(search_visible(true, true, true));
-}
-
-#[test]
-fn recent_path_match_folds_like_to_lowercase() {
-    // what Recent used to do: lower-case the whole path again on every layout
-    let old = |a: &AppEntry, p: &str| a.path_str.eq_ignore_ascii_case(p) || (!a.path_str.is_ascii() && a.path_str.to_lowercase() == p);
-    let paths = [r"C:\Apps\Notepad.LNK", r"C:\Программы\Блокнот.lnk", r"C:\программы\X.EXE", "C:\\\u{212A}elvin.exe", r"C:\ΟΔΟΣ.lnk", r"shell:AppsFolder\Microsoft.App!App"];
-    let mut wanted: Vec<String> = paths.iter().map(|p| p.to_lowercase()).collect();
-    wanted.extend([r"c:\программы\блокнот.lnk", r"C:\Программы\Блокнот.lnk", r"c:\οδοσ.lnk", ""].map(String::from));
-    for p in paths {
-        let app = AppEntry::new("x".into(), p.encode_utf16().collect(), false);
-        for w in &wanted {
-            assert_eq!(app.path_is(w), old(&app, w), "{p} vs {w}");
-        }
-        assert!(app.path_is(&p.to_lowercase()), "{p}");
-    }
-}
-
-#[cfg(test)]
-mod windows_recent_tests {
-    use super::filter::{push_windows_recent, select_windows_recent};
-
-    #[test]
-    fn explicit_launches_are_case_folded_most_recent_first_and_bounded() {
-        let mut history = vec![];
-        for i in 0..40 {
-            push_windows_recent(&mut history, &format!("App{i}.exe"));
-        }
-        push_windows_recent(&mut history, "APP20.EXE");
-        assert_eq!(&history[..3], &["app20.exe", "app39.exe", "app38.exe"]);
-        assert_eq!(history.len(), 32);
-        assert_eq!(history.iter().filter(|p| *p == "app20.exe").count(), 1);
-        history.clear();
-        assert!(select_windows_recent(&history, |_| Some(1)).is_empty());
-    }
-
-    #[test]
-    fn recent_limits_to_six_eligible_entries_and_keeps_all_unchanged() {
-        let history = (0..12).map(|i| i.to_string()).collect::<Vec<_>>();
-        let recent = select_windows_recent(&history, |p| {
-            p.parse::<usize>().ok().filter(|n| ![0, 2, 4].contains(n))
-        });
-        assert_eq!(recent, [1, 3, 5, 6, 7, 8]); // stale/grouped/pinned exclusions don't consume a slot
-        let all = (0..12).collect::<Vec<_>>();
-        let prefix_len = recent.len();
-        let combined = recent.into_iter().chain(all.iter().copied()).collect::<Vec<_>>();
-        assert_eq!(combined[prefix_len..], all);
-    }
-}
-
-
-#[cfg(test)]
-mod pinyin_tests {
-    use super::*;
-    use winrust_common::apps::score_pre;
-
-    fn has(name: &str, full: &str, ini: &str) -> bool {
-        pinyin_keys(name).iter().any(|(f, i)| f == full && i == ini)
-    }
-
-    #[test]
-    fn han_names_get_full_pinyin_and_initials() {
-        let keys = pinyin_keys("微信");
-        assert_eq!(keys[0], ("weixin".to_string(), "wx".to_string())); // the common reading comes first
-        assert!(keys.contains(&("weixin".to_string(), "wx".to_string())));
-        assert!(has("音乐", "yinyue", "yy"));
-        assert!(has("音乐", "yinle", "yl"));
-        assert!(has("重庆", "chongqing", "cq"));
-        assert!(has("银行", "yinhang", "yh"));
-        assert!(has("QQ音乐", "qqyinyue", "qqyy"));
-        assert!(has("WPS 文字", "wpswenzi", "wpswz"));
-    }
-
-    #[test]
-    fn names_without_han_get_no_pinyin_keys() {
-        assert!(pinyin_keys("Visual Studio Code").is_empty());
-        assert!(pinyin_keys("7-Zip").is_empty());
-    }
-
-    #[test]
-    fn pinyin_matches_by_score_pre() {
-        let (full, ini) = &pinyin_keys("微信")[0];
-        assert_eq!(score_pre(full, ini, "weixin", 6), Some(0));
-        assert_eq!(score_pre(full, ini, "wx", 2), Some(2));
-        assert_eq!(score_pre(full, ini, "xin", 3), Some(3));
-    }
 }

@@ -6,12 +6,10 @@
 //! Direct2D/DirectWrite is unavailable or fails.
 
 mod engine;
-mod glyphs;
 mod render;
 
 pub use engine::{PremultipliedGuard, premultiplied_scope};
-pub use glyphs::missing_glyphs;
-pub use render::{Run, begin_text_frame, draw_runs, finish_text_frame, flush_text_frame, draw_text, draw_text_batch, draw_text_clipped, measure_text};
+pub use render::{begin_text_frame, finish_text_frame, flush_text_frame, draw_text, draw_text_clipped, measure_text};
 
 /// Create a layout for a software canvas that owns its own Direct2D draw pass.
 /// Share the same font fallback, optical sizes, alignment and trimming as draw_text.
@@ -75,7 +73,7 @@ pub(crate) fn parse_flags(flags: u32) -> ParsedFlags {
 }
 
 /// Maps `Segoe UI Variable` to its Display optical sub-family at large sizes (`>= 24` px).
-pub fn optical_face(face: &str, px: i32) -> &str {
+fn optical_face(face: &str, px: i32) -> &str {
     if px >= 24 && (face == "Segoe UI Variable Text" || face == "Segoe UI Variable") {
         "Segoe UI Variable Display"
     } else {

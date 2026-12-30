@@ -14,11 +14,17 @@ pub fn init(hi: HINSTANCE) {
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() { close_with(false, winrust_common::motion::enabled()); }
 
+// A layered calendar needs its last bitmap throughout the short fade-out.
+thread_local! {
+    static CAL_FADE: RefCell<Option<crate::surface::Surface>> = const { RefCell::new(None) };
+    static GHOST_ALPHA: Cell<u8> = const { Cell::new(245) };
+}
+
 fn detach_active() -> HWND {
     unsafe { unfocused_unwatch() };
     let h = FH.replace(null_mut());
     reset_start_wheel();
-    unsafe { close_start_letters(); close_pin_group(h, true); cancel_pin_drag(true); }
+    unsafe { close_pin_group(h, true); cancel_pin_drag(true); }
     draw::release_canvas();
     START_HW.store(0, Release);
     match FLY.replace(None) {
@@ -33,8 +39,11 @@ fn detach_active() -> HWND {
 }
 
 pub(super) fn close_with(glass: bool, motion_enabled: bool) {
-    let h = detach_active();
     let fade = should_fade_out(glass, motion_enabled);
+    let prev_kind = FLY.get();
+    let calendar = (fade && prev_kind == Some(Kind::Cal)).then(draw::take_canvas);
+    let ghost_alpha = flyout_target_alpha(prev_kind);
+    let h = detach_active();
     if h.is_null() {
         if !fade { unsafe { kill_ghost() }; }
         return;
@@ -48,13 +57,14 @@ pub(super) fn close_with(glass: bool, motion_enabled: bool) {
         // closed mid-drag (it lost the focus with the button held): the release never comes here, so the slider (or the scrollbar)
         // would stay grabbed and the next click in a later flyout would end it (with the volume sound)
         DRAG.set(0);
-        start_bar::forget();
         if GetCapture() == h {
             ReleaseCapture();
         }
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
         if fade {
+            CAL_FADE.set(calendar);
+            GHOST_ALPHA.set(ghost_alpha);
             GHOST.set((h, now_ms(), FIN.get()));
             KillTimer(h, 1); KillTimer(h, 2); KillTimer(h, 6); KillTimer(h, RECLAIM_TIMER);
             winrust_common::frames::next(h, 3);
@@ -74,7 +84,6 @@ pub(super) fn detach_for_replace() -> HWND {
         kill_ghost();
         if h.is_null() || IsWindow(h) == 0 { return null_mut(); }
         DRAG.set(0);
-        start_bar::forget();
         if GetCapture() == h { ReleaseCapture(); }
         KillTimer(h, 1); KillTimer(h, 2); KillTimer(h, 3);
         REPLACING.set(h);
@@ -98,8 +107,14 @@ pub(crate) unsafe fn sweep_ghost() {
 }
 
 pub(super) unsafe fn kill_ghost() {
-    let (g, _, _) = GHOST.replace((null_mut(), 0, (0, 0)));
+    let g = GHOST.get().0;
+    forget_ghost();
     if !g.is_null() { DestroyWindow(g); }
+}
+
+pub(super) fn forget_ghost() {
+    GHOST.set((null_mut(), 0, (0, 0)));
+    CAL_FADE.take();
 }
 
 pub(super) fn opening_opacity(now: u64) -> f32 {
@@ -110,8 +125,78 @@ pub(super) fn opening_opacity(now: u64) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-fn fade_alpha(p: f32) -> u8 {
-    (p.clamp(0.0, 1.0) * 255.0).round() as u8
+pub(super) fn flyout_target_alpha(k: Option<Kind>) -> u8 {
+    if winrust_common::style::high_contrast() {
+        return 255;
+    }
+    let pct = match k {
+        Some(Kind::Start) => crate::start_opacity(),
+        Some(Kind::Cal) => crate::cal_opacity(),
+        _ => {
+            let bar = winrust_common::style::bar_opacity();
+            if bar < 100 { bar.clamp(76, 98) } else { 96 }
+        }
+    };
+    ((pct.clamp(crate::MIN_FLYOUT_OPACITY, 100) as f32 / 100.0) * 255.0).round() as u8
+}
+
+fn fade_alpha(k: Option<Kind>, p: f32) -> u8 {
+    (p.clamp(0.0, 1.0) * flyout_target_alpha(k) as f32).round() as u8
+}
+
+/// Applies updated Start/Calendar translucency live when the corresponding flyout is open.
+pub(crate) unsafe fn refresh_open_opacity() {
+    let hw = FH.get();
+    if hw.is_null() || IsWindow(hw) == 0 { return; }
+    let Some(k) = FLY.get() else { return };
+    if k == Kind::Cal {
+        InvalidateRect(hw, null(), 0);
+    } else if k == Kind::Start {
+        let p = opening_opacity(now_ms());
+        SetLayeredWindowAttributes(hw, 0, fade_alpha(Some(k), p), LWA_ALPHA);
+    }
+}
+
+unsafe fn calendar_layer(hw: HWND, dc: HDC, at: POINT, size: *const SIZE, alpha: u8) -> bool {
+    // The region supplies the rounded corners. GDI's unused alpha byte must be ignored.
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 };
+    UpdateLayeredWindow(hw, null_mut(), &at, size, dc, &POINT::default(), 0, &blend, ULW_ALPHA) != 0
+}
+
+/// Commit the bitmap and its anchored bounds in one operation. Moving the old bitmap
+/// with SetWindowPos first briefly shifts the whole month down when notifications clear.
+pub(super) unsafe fn present_calendar(hw: HWND, dc: HDC, current: RECT, next: RECT) -> bool {
+    let (x, y) = FIN.get();
+    let y = if FIN_TOP.get() { y } else { y + current.bottom - next.bottom };
+    let p = opening_opacity(now_ms());
+    let at = POINT { x, y: y + ((1.0 - p) * sc(14) as f32) as i32 };
+    let size = SIZE { cx: next.right, cy: next.bottom };
+    let alpha = fade_alpha(Some(Kind::Cal), p);
+    if !calendar_layer(hw, dc, at, &size, alpha) {
+        // Keep a conventional WM_PAINT path available if layered presentation fails.
+        SetLayeredWindowAttributes(hw, 0, alpha, LWA_ALPHA);
+        resize_state_panel(hw, Kind::Cal);
+        return false;
+    }
+    if (current.right, current.bottom) != (size.cx, size.cy) {
+        FIN.set((x, y));
+        apply_flyout_corners(hw, Kind::Cal, size.cx, size.cy, 0);
+        hover_calendar(hw);
+    }
+    true
+}
+
+unsafe fn move_and_fade(hw: HWND, x: i32, y: i32, alpha: u8) {
+    let calendar = if hw == GHOST.get().0 {
+        CAL_FADE.with_borrow(|s| s.as_ref().map(|s| s.dc))
+    } else {
+        (FLY.get() == Some(Kind::Cal)).then(draw::cached_canvas_dc)
+    };
+    if let Some(dc) = calendar {
+        if dc.is_null() || calendar_layer(hw, dc, POINT { x, y }, null(), alpha) { return; }
+    }
+    SetLayeredWindowAttributes(hw, 0, alpha, LWA_ALPHA);
+    SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
@@ -124,8 +209,7 @@ pub(super) unsafe fn anim_step(hw: HWND) {
             kill_ghost();
         } else if hw == FH.get() {
             let (x, y) = FIN.get();
-            SetLayeredWindowAttributes(hw, 0, 255, LWA_ALPHA);
-            SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            move_and_fade(hw, x, y, flyout_target_alpha(FLY.get()));
             KillTimer(hw, 3);
         } else {
             KillTimer(hw, 3);
@@ -135,8 +219,8 @@ pub(super) unsafe fn anim_step(hw: HWND) {
     if hw == g {
         let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
         let q = t * t;
-        SetLayeredWindowAttributes(hw, 0, fade_alpha(1.0 - q), LWA_ALPHA);
-        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let alpha = ((1.0 - q).clamp(0.0, 1.0) * GHOST_ALPHA.get() as f32).round() as u8;
+        move_and_fade(hw, gpos.0, gpos.1 + (q * sc(10) as f32) as i32, alpha);
         if t >= 1.0 {
             kill_ghost();
         } else {
@@ -144,9 +228,8 @@ pub(super) unsafe fn anim_step(hw: HWND) {
         }
     } else if hw == FH.get() {
         let p = opening_opacity(now);
-        SetLayeredWindowAttributes(hw, 0, fade_alpha(p), LWA_ALPHA);
         let (x, y) = FIN.get();
-        SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        move_and_fade(hw, x, y + ((1.0 - p) * sc(14) as f32) as i32, fade_alpha(FLY.get(), p));
         if now.saturating_sub(T0.get()) >= 220 {
             if is_open(Kind::Cal) { hover_calendar(hw); }
             KillTimer(hw, 3);
@@ -182,23 +265,9 @@ pub fn toggle_click(k: Kind) {
     toggle(k);
 }
 
-// Re-evaluate visibility after the flyout transition, even if the fullscreen poll is asleep.
-/// `--preview start` with OXID_PREVIEW_TYPE: Start as it is with `q` typed.
-pub(crate) unsafe fn preview_type(q: &str) {
-    close_start_letters();
-    QUERY.set(q.to_string());
-    ime::reset_query_caret();
-    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-    InvalidateRect(FH.get(), null(), 0);
-}
-
 pub(super) fn start_closed() {
     close_start_icons();
     crate::residency::after_burst();
-    FILTER_CACHE.set(None);
-    clear_start_layout();
-    QUERY.set(String::new());
-    ime::reset();
     start_changed();
 }
 

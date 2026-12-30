@@ -8,27 +8,16 @@ mod floating_bar_tests {
 
     #[test]
     fn floating_bar_is_gated_by_autohide_and_bottom_edge() {
-        assert!(super::floats(Style::Dock, Side::Bottom, false, false, false));
-        assert!(!super::floats(Style::Win11Dark, Side::Bottom, false, false, false));
-        assert!(!super::floats(Style::Dock, Side::Top, true, true, false));
-        assert!(super::floats(Style::Normal, Side::Bottom, false, true, false));
-        assert!(!super::floats(Style::Normal, Side::Bottom, true, false, false));
-        assert!(super::floats(Style::Normal, Side::Bottom, true, true, false));
-        assert!(super::floats(Style::Win11Light, Side::Bottom, true, true, false));
-        assert!(!super::floats(Style::Normal, Side::Top, true, true, false));
-        assert!(!super::floats(Style::Normal, Side::Left, true, true, false));
-        assert!(!super::floats(Style::Normal, Side::Right, true, true, false));
-    }
-
-    #[test]
-    fn the_floating_dock_option_floats_over_full_screen_windows() {
-        // the separate option floats the bar without auto-hide: windows keep the whole screen, the bar lies over them
-        assert!(super::floats(Style::Normal, Side::Bottom, false, false, true));
-        assert!(super::floats(Style::Win11Light, Side::Bottom, true, false, true));
-        // sides other than the bottom edge never float, with or without the option
-        assert!(!super::floats(Style::Normal, Side::Top, false, false, true));
-        assert!(!super::floats(Style::Normal, Side::Left, false, false, true));
-        assert!(!super::floats(Style::Normal, Side::Right, false, false, true));
+        assert!(super::floats(Style::Dock, Side::Bottom, false, false));
+        assert!(!super::floats(Style::Win11Dark, Side::Bottom, false, false));
+        assert!(!super::floats(Style::Dock, Side::Top, true, true));
+        assert!(super::floats(Style::Normal, Side::Bottom, false, true));
+        assert!(!super::floats(Style::Normal, Side::Bottom, true, false));
+        assert!(super::floats(Style::Normal, Side::Bottom, true, true));
+        assert!(super::floats(Style::Win11Light, Side::Bottom, true, true));
+        assert!(!super::floats(Style::Normal, Side::Top, true, true));
+        assert!(!super::floats(Style::Normal, Side::Left, true, true));
+        assert!(!super::floats(Style::Normal, Side::Right, true, true));
     }
 }
 
@@ -215,118 +204,6 @@ mod bar_tests {
     }
 
     #[test]
-    fn switcher_close_preserves_selection_until_the_window_closes() {
-        use crate::*;
-        use windows_sys::Win32::{
-            System::{StationsAndDesktops::*, Threading::{GetCurrentProcessId, GetCurrentThreadId}},
-            UI::{Accessibility::{SetWinEventHook, UnhookWinEvent}, Input::Ime::ImmDisableIME},
-        };
-
-        unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-            if msg == WM_CLOSE && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 { return 0; } // the app vetoes close
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
-
-        unsafe {
-            let original = GetThreadDesktop(GetCurrentThreadId());
-            let desk_name = wide(&format!("WinRustCloseTest-{}", std::process::id()));
-            let desk = CreateDesktopW(desk_name.as_ptr(), null(), null(), 0, DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS, null());
-            assert!(!desk.is_null());
-            assert_ne!(SetThreadDesktop(desk), 0);
-            ImmDisableIME(GetCurrentThreadId()); // avoid msctfmonitor!UninitLocalMsCtfMonitor deadlock on teardown
-            let hi = GetModuleHandleW(null());
-            let (switcher_class, app_class) = (wide("WinRustTestSwitcher"), wide("WinRustTestCloseApp"));
-            let classes: [(&[u16], WNDPROC); 2] = [(&switcher_class, Some(sw_proc)), (&app_class, Some(app_proc))];
-            for (class, proc) in classes {
-                RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() });
-            }
-            let sw = CreateWindowExW(WS_EX_NOACTIVATE, switcher_class.as_ptr(), null(), WS_POPUP, 0, 0, 240, 100, null_mut(), null_mut(), hi, null());
-            let app = || CreateWindowExW(0, app_class.as_ptr(), wide("Test app").as_ptr(), WS_POPUP | WS_VISIBLE | WS_MINIMIZEBOX, 30, 30, 200, 100, null_mut(), null_mut(), hi, null());
-            let [pointed, selected] = [app(), app()];
-            assert!([sw, pointed, selected].iter().all(|w| !w.is_null()));
-            ShowWindow(pointed, SW_SHOWMINNOACTIVE);
-            SWWND.set(sw);
-            SW_MON.set(RECT { left: 0, top: 0, right: 1920, bottom: 1080 });
-            SW.set((vec![pointed, selected], 1));
-            SW_CARDS.set((vec![
-                RECT { left: 10, top: 10, right: 100, bottom: 90 },
-                RECT { left: 110, top: 10, right: 200, bottom: 90 },
-            ], Vec::new()));
-            ShowWindow(sw, SW_SHOWNOACTIVATE);
-            crate::switcher_hover::reset(sw, None);
-
-            let opt = &opt_vals()[Opt::NoAltHover as usize];
-            let saved = opt.swap(1, Relaxed);
-            let first_card = (50 << 16) | 50;
-            SW_PT.set(Some(cursor()));
-            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
-            assert!(SW_HOVER.get().is_none(), "a card appearing under a still mouse must not pick it");
-            SW_PT.set(None);
-            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
-            assert_eq!(SW_HOVER.get(), Some(0));
-            assert_eq!(SW.with_borrow(|(_, i)| *i), 1);
-            SendMessageW(sw, WM_MOUSELEAVE, 0, 0);
-            assert!(SW_HOVER.get().is_none());
-            opt.store(0, Relaxed);
-            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
-            assert_eq!(SW.with_borrow(|(_, i)| *i), 1, "entering a card must not pick it at once");
-            SendMessageW(sw, WM_TIMER, switcher_hover::SW_HOVER_TIMER, 0);
-            assert_eq!(SW.with_borrow(|(_, i)| *i), 1, "the hover timer must wait its whole dwell");
-            thread::sleep(std::time::Duration::from_millis(switcher_hover::HOVER_DWELL_MS + 30));
-            SendMessageW(sw, WM_TIMER, switcher_hover::SW_HOVER_TIMER, 0);
-            assert_eq!(SW.with_borrow(|(_, i)| *i), 0, "hover picks a card after the 0.2 s dwell");
-            opt.store(1, Relaxed);
-            alt_tab(false, false);
-
-            let close = SW_CARDS.with_borrow(|(cards, _)| thumbs::close_rect(&cards[0]));
-            let at_close = ((close.top + 2) << 16 | (close.left + 2)) as isize;
-            let click_close = || {
-                SendMessageW(sw, WM_MOUSEMOVE, 0, at_close);
-                SendMessageW(sw, WM_LBUTTONDOWN, 0, at_close);
-                SendMessageW(sw, WM_LBUTTONUP, 0, at_close);
-            };
-            let dispatch_close = |target| {
-                let mut msg: MSG = zeroed();
-                assert_ne!(PeekMessageW(&mut msg, target, WM_CLOSE, WM_CLOSE, PM_REMOVE), 0);
-                DispatchMessageW(&msg);
-            };
-            click_close();
-            dispatch_close(pointed);
-            SW.with_borrow(|(wins, i)| assert_eq!((wins.as_slice(), *i), (&[pointed, selected][..], 1)));
-            assert_ne!(IsIconic(pointed), 0, "requesting close must not restore the other window");
-            wndproc(sw, ALT_UP, 2, 0); // Delete still requests close on the selected card.
-            dispatch_close(selected);
-            assert_ne!(IsWindowVisible(sw), 0);
-
-            let hook = SetWinEventHook(0x8001, 0x8003, null_mut(), Some(win_event), GetCurrentProcessId(), GetCurrentThreadId(), 0);
-            assert!(!hook.is_null());
-            SetWindowLongPtrW(pointed, GWLP_USERDATA, 1);
-            click_close();
-            dispatch_close(pointed);
-            assert_eq!(IsWindow(pointed), 0);
-            let start = std::time::Instant::now();
-            while SW.with_borrow(|(wins, _)| wins.len()) > 1 && start.elapsed().as_secs() < 2 {
-                let mut msg: MSG = zeroed();
-                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
-                thread::sleep(std::time::Duration::from_millis(10));
-            }
-            UnhookWinEvent(hook);
-            SW.with_borrow(|(wins, i)| assert_eq!((wins.as_slice(), *i), (&[selected][..], 0)));
-            assert_ne!(IsWindowVisible(sw), 0);
-
-            opt.store(saved, Relaxed);
-            alt_done(true);
-            DestroyWindow(sw);
-            DestroyWindow(selected);
-            SWWND.set(null_mut());
-            UnregisterClassW(app_class.as_ptr(), hi);
-            UnregisterClassW(switcher_class.as_ptr(), hi);
-            SetThreadDesktop(original); // best effort: fails while a system window (IME) is left on the thread, which ends here anyway
-            CloseDesktop(desk);
-        }
-    }
-
-    #[test]
     fn win_x_letters_sit_on_their_items() {
         let targets: Vec<&str> = super::WINX_TOOLS.iter().chain(super::WINX_POWER.iter()).map(|t| t.5).collect();
         assert_eq!(targets.len(), super::WINX_KEYS.len(), "an item without a letter (or a letter without an item)");
@@ -339,14 +216,6 @@ mod bar_tests {
         {
             assert_eq!(key(to), k, "{to}");
         }
-    }
-
-    #[test]
-    fn a_nudge_does_not_pick_an_alt_tab_card() {
-        assert!(super::nudged((500, 300), (500, 300), 10)); // the switcher appeared under a still pointer
-        assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
-        assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
-        assert!(!super::nudged((500, 300), (500, 280), 10));
     }
 
     #[test]
@@ -490,7 +359,6 @@ mod bar_tests {
     #[test]
     fn single_layout_indicator_has_a_compact_slot() {
         use crate::*;
-        set_opt(Opt::NoLang, 0); // these tests are about the label being there
         let saved = LANG_LABEL.replace("ENG".to_string());
         assert_eq!(lang_slot(), SYS_LANG);
         LANG_LABEL.set("中".to_string());
@@ -503,16 +371,11 @@ mod bar_tests {
     #[test]
     fn system_group_is_as_wide_as_it_draws() {
         use crate::*;
-        set_opt(Opt::NoLang, 0);
-        set_opt(Opt::NoNet, 0);
         BAT.set((-1, false)); // a desktop: no battery in the group
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END);
         BAT.set((-1, false));
-        set_opt(Opt::NoNet, 1);
-        assert_eq!(sys_w(), SYS_LANG + SYS_VOL + SYS_END);
-        set_opt(Opt::NoNet, 0);
     }
 
     #[test]
@@ -552,12 +415,11 @@ mod bar_tests {
 
     #[test]
     fn slots_follow_the_hidden_buttons_and_start() {
-        use crate::{TASKVIEW, TRASH, slot_key};
+        use crate::{TASKVIEW, slot_key};
         let row = |lead: &[i32], first, corner| (0..4).map(|i| slot_key(i, lead, first, corner)).collect::<Vec<_>>();
-        assert_eq!(row(&[TASKVIEW, TRASH], false, false), [TASKVIEW, TRASH, 0, 1]);
-        assert_eq!(row(&[TASKVIEW, TRASH], true, false), [0, TASKVIEW, TRASH, 1]);
-        assert_eq!(row(&[TASKVIEW, TRASH], true, true), [TASKVIEW, TRASH, 1, 2]); // Start in the corner
         assert_eq!(row(&[TASKVIEW], false, false), [TASKVIEW, 0, 1, 2]);
+        assert_eq!(row(&[TASKVIEW], true, false), [0, TASKVIEW, 1, 2]);
+        assert_eq!(row(&[TASKVIEW], true, true), [TASKVIEW, 1, 2, 3]); // Start in the corner
         assert_eq!(row(&[], true, false), [0, 1, 2, 3]);
         assert_eq!(row(&[], false, true), [1, 2, 3, 4]);
     }
@@ -836,36 +698,6 @@ mod opacity_tests {
         }
     }
 
-    #[test]
-    fn a_dimmed_frame_is_darker_and_keeps_its_alpha_in_both_modes() {
-        unsafe {
-            let class = wide("STATIC");
-            let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 40, 20, null_mut(), null_mut(), null_mut(), null());
-            assert!(!w.is_null());
-            let wdc = GetDC(w);
-            let dc = CreateCompatibleDC(wdc);
-            let (bmp, bits) = back_buffer(wdc, 40, 20, true);
-            let old = SelectObject(dc, bmp);
-            for per_pixel in [false, true] {
-                layer(w, per_pixel);
-                let frame = |dim| {
-                    std::slice::from_raw_parts_mut(bits, 40 * 20).fill(0xFFC8_6432);
-                    let bg = vec![0; 40 * 20];
-                    assert!(present(w, wdc, dc, bits, &bg, RECT { left: 0, top: 0, right: 40, bottom: 20 }, 255, per_pixel, dim));
-                    GdiFlush();
-                    *bits
-                };
-                assert_eq!(frame(0), 0xFFC8_6432);
-                assert_eq!(frame(127), 0xFF64_3219);
-            }
-            SelectObject(dc, old);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            ReleaseDC(w, wdc);
-            DestroyWindow(w);
-        }
-    }
-
     /// The window must keep getting WM_PAINT and take each mode in turn, or the bar would stay invisible.
     #[test]
     fn a_window_changes_between_both_layered_modes() {
@@ -883,7 +715,7 @@ mod opacity_tests {
                 let old = SelectObject(dc, bmp);
                 let mut bg = Vec::new();
                 background(bits, 40, 20, &mut bg);
-                assert!(present(w, wdc, dc, bits, &bg, RECT { left: 0, top: 0, right: 40, bottom: 20 }, 128, per_pixel, 0));
+                assert!(present(w, wdc, dc, bits, &bg, RECT { left: 0, top: 0, right: 40, bottom: 20 }, 128, per_pixel));
                 if per_pixel {
                     assert_eq!(GetLayeredWindowAttributes(w, null_mut(), null_mut(), null_mut()), 0);
                 } else {

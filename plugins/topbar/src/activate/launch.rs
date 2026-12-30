@@ -67,7 +67,6 @@ pub(crate) unsafe fn launch_instance(button: DragButton) {
     match button {
         DragButton::Pin(lnk) => {
             let path = wstr_of(&lnk);
-            here::expect(&path);
             // Read the actual link, not lnk_target's fallback to an icon path.
             let exe = direct_link_path(&lnk).filter(|p| direct_app(p)).unwrap_or_default();
             if exe.is_empty() && msix_app_id(&path).is_some_and(|id| activate_app(&id)) {
@@ -78,7 +77,6 @@ pub(crate) unsafe fn launch_instance(button: DragButton) {
         DragButton::Window(w) => {
             let w = w as HWND;
             let exe = exe_of(w);
-            here::expect(&exe);
             if std::path::Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")) {
                 i18n::launch::program("explorer.exe"); // Explorer's windows have no app id to activate (#880)
             } else if direct_app(&exe) && !is_host(&exe) {
@@ -157,7 +155,6 @@ pub(crate) unsafe fn open(path: &[u16]) {
     // the bar never takes the foreground (WS_EX_NOACTIVATE), so what it starts (via explorer / runas) may not come to the
     // front either; it did get the click, which lets it hand that right on (#207)
     AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
-    here::expect(&p);
     if [".lnk", ".appref-ms", ".url"].iter().any(|ext| p.to_lowercase().ends_with(ext)) {
         bump(&p);
     }

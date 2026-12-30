@@ -1,12 +1,9 @@
-//! Unit tests for thumbs layout, hold hysteresis, media matching, and snap-group geometry.
+//! Unit tests for thumbs layout, hold hysteresis, media matching, and partial card repaints.
 
 use super::*;
-use super::icons::{CARD_ICONS, CardIcon, card_icon, fit_thumbnail};
-use super::preview_state::{
-    HoldInput, HoldStep, PreviewHold, app_label, layout_pv_rects,
-    narrow_by_title, step_hold,
-};
-
+use super::icons::fit_thumbnail;
+use super::preview_draw::paint_pv_region;
+use super::preview_state::{HoldInput, HoldStep, PreviewHold, PvState, layout_pv_rects, narrow_by_title, step_hold};
 
 #[test]
 fn media_matching_only_reads_the_window_app_id_when_needed() {
@@ -24,23 +21,6 @@ fn native_frame_is_centered_and_can_hide_the_icon_underneath() {
     assert!(fit_thumbnail(area, SIZE { cx: 0, cy: 0 }).is_none());
     let small = fit_thumbnail(area, SIZE { cx: 20, cy: 20 }).unwrap();
     assert_eq!((small.left, small.top, small.right, small.bottom), (100, 68, 120, 88));
-}
-
-#[test]
-fn closing_a_popup_releases_its_icon_copies() {
-    unsafe {
-        use super::*;
-        let host = 1usize as HWND;
-        let icon = CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
-        assert!(!icon.is_null());
-        CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, vec![CardIcon { win: null_mut(), fallback: icon_service::Icon::fixture(icon) }]); });
-        assert_eq!(card_icon(host, 0).unwrap().handle(), icon);
-        unregister(host, &mut Vec::new());
-        assert!(card_icon(host, 0).is_none());
-        assert!(CARD_ICONS.with_borrow(|all| !all.contains_key(&(host as usize))));
-        let mut info: ICONINFO = zeroed();
-        assert_eq!(GetIconInfo(icon, &mut info), 0);
-    }
 }
 
 #[test]
@@ -106,30 +86,13 @@ fn pinned_preview_waits_for_release_then_dismisses_cleanly() {
 }
 
 #[test]
-fn layout_pv_rects_places_groups_above_windows_with_separator() {
-    use layout_pv_rects;
-    // 1 group card + 2 window cards: group centered on top row, separator between, 2 windows below.
-    let (rects, sep, tw, th) = layout_pv_rects(1, 2, 1000, 600, 220, 160, 160, 10, 10);
-    assert_eq!(rects.len(), 3);
-    let sep_y = sep.expect("divider expected when both groups and windows exist");
+fn layout_pv_rects_pads_cards_evenly() {
+    let (rects, tw, th) = layout_pv_rects(2, 1000, 600, 220, 160, 10, 10);
+    assert_eq!(rects.len(), 2);
     assert_eq!(tw, 470); // 10 + 220 + 10 + 220 + 10
-    assert_eq!(th, 350); // 10 + 160 + 10 + 160 + 10
-    assert!(rects[0].bottom <= sep_y && sep_y <= rects[1].top);
-    assert_eq!(rects[0].left, 125); // centered over 450px width
-    assert_eq!(rects[1].left, 10);
-    assert_eq!(rects[2].left, 240);
-    // No group cards: no separator.
-    let (only_wins, no_sep, _, _) = layout_pv_rects(0, 2, 1000, 600, 220, 160, 160, 10, 10);
-    assert_eq!(only_wins.len(), 2);
-    assert!(no_sep.is_none());
-}
-
-#[test]
-fn app_label_uses_window_title_for_generic_hosts() {
-    use app_label;
-    assert_eq!(app_label(r"c:\windows\system32\applicationframehost.exe", "Calculator"), "Calculator");
-    assert_eq!(app_label(r"c:\program files\code\code.exe", "main.rs - VS Code"), "Code");
-    assert_eq!(app_label("", "Untitled"), "Untitled");
+    assert_eq!(th, 180); // 10 + 160 + 10
+    assert_eq!(rects[0].left, 10);
+    assert_eq!(rects[1].left, 240);
 }
 
 #[test]
@@ -184,13 +147,8 @@ fn partial_card_repaint_is_pixel_identical_to_full_repaint() {
         }).collect();
         assert!(wins.iter().all(|w| !w.is_null()));
         let pad = sc(GAP) + sc(4);
-        let (mut rects, tw, th) = grid(wins.len(), 600, 400, 180, 110, sc(GAP));
-        for r in &mut rects {
-            *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad };
-        }
-        let (w, h) = (tw + 2 * pad, th + 2 * pad);
+        let (rects, w, h) = layout_pv_rects(wins.len(), 600, 400, 180, 110, sc(GAP), pad);
         let bounds = RECT { left: 0, top: 0, right: w, bottom: h };
-        let ids: Vec<Option<Thumbnail>> = (0..wins.len()).map(|_| None).collect();
         let make_dib = || -> (HDC, HBITMAP, HGDIOBJ, *mut u8) {
             let screen = GetDC(null_mut());
             let mut bits = null_mut();
@@ -216,42 +174,42 @@ fn partial_card_repaint_is_pixel_identical_to_full_repaint() {
         };
         let len = (w * h * 4) as usize;
         let card_pad = card_paint_pad();
+        let host = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP, -28000, -26000, w, h, null_mut(), null_mut(), hi, null());
+        assert!(!host.is_null());
+        let full = make_dib();
+        let partial = make_dib();
+        let mut state = PvState { wins: wins.clone(), rects: rects.clone(), sel: Some(0), ..PvState::default() };
 
-        for glass in [false, true] {
-            let host = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP, -28000, -26000, w, h, null_mut(), null_mut(), hi, null());
-            assert!(!host.is_null());
-            let full = make_dib();
-            let partial = make_dib();
+        // Exercise the real cached per-host Frame path across full + incremental partial paints.
+        paint_pv_region(host, partial.0, bounds, bounds, &state, |k, _| k == 0);
+        // Step 1: move hover from card 0 -> card 1, leave close box on card 0.
+        state.sel = Some(1);
+        let d1 = dirty_cards_rect(&rects, &[Some(0), Some(1)], card_pad, bounds).unwrap();
+        paint_pv_region(host, partial.0, bounds, d1, &state, |_, _| false);
+        // Step 2: change selection from card 1 -> card 2 and hover close box on card 2.
+        state.sel = Some(2);
+        let d2 = dirty_cards_rect(&rects, &[Some(1), Some(2)], card_pad, bounds).unwrap();
+        paint_pv_region(host, partial.0, bounds, d2, &state, |k, _| k == 2);
+        // Step 3: arbitrary mid-card clip cutting across card 3 and card 1 should not shift pixels.
+        let mid = RECT { left: rects[1].left + 20, top: rects[1].top + 10, right: rects[3].left + 90, bottom: rects[3].bottom - 15 };
+        paint_pv_region(host, partial.0, bounds, mid, &state, |k, _| k == 2);
+        preview_material::release(host);
+        DestroyWindow(host);
 
-            // Exercise the real cached per-host Frame path across full + incremental partial paints.
-            cards::paint_cards_region(host, partial.0, bounds, bounds, glass, &wins, &rects, &ids, Some(0), Some(0), &[], None, |k, _| k == 0);
-            // Step 1: move hover from card 0 -> card 1, leave close box on card 0.
-            let d1 = dirty_cards_rect(&rects, &[Some(0), Some(1)], card_pad, bounds).unwrap();
-            cards::paint_cards_region(host, partial.0, bounds, d1, glass, &wins, &rects, &ids, Some(0), Some(1), &[], None, |_, _| false);
-            // Step 2: change selection from card 0 -> card 2 and hover close box on card 1.
-            let d2 = dirty_cards_rect(&rects, &[Some(0), Some(2), Some(1)], card_pad, bounds).unwrap();
-            cards::paint_cards_region(host, partial.0, bounds, d2, glass, &wins, &rects, &ids, Some(2), Some(1), &[], None, |k, _| k == 1);
-            // Step 3: arbitrary mid-card clip cutting across card 3 and card 1 should not shift pixels.
-            let mid = RECT { left: rects[1].left + 20, top: rects[1].top + 10, right: rects[3].left + 90, bottom: rects[3].bottom - 15 };
-            cards::paint_cards_region(host, partial.0, bounds, mid, glass, &wins, &rects, &ids, Some(2), Some(1), &[], None, |k, _| k == 1);
-            preview_material::release(host);
-            DestroyWindow(host);
+        // Reference: single full repaint directly in the final state (sel=2, close-hot=2).
+        paint_pv_region(null_mut(), full.0, bounds, bounds, &state, |k, _| k == 2);
 
-            // Reference: single full repaint directly in the final state (sel=2, hover=1, close-hot=1).
-            cards::paint_cards_region(null_mut(), full.0, bounds, bounds, glass, &wins, &rects, &ids, Some(2), Some(1), &[], None, |k, _| k == 1);
-
-            GdiFlush();
-            let a = std::slice::from_raw_parts(full.3, len);
-            let b = std::slice::from_raw_parts(partial.3, len);
-            let first_diff = a.chunks_exact(4).zip(b.chunks_exact(4)).position(|(pa, pb)| pa != pb);
-            free_dib(full);
-            free_dib(partial);
-            assert!(
-                first_diff.is_none(),
-                "pixel mismatch for glass={glass} at pixel {:?}",
-                first_diff.map(|i| (i % w as usize, i / w as usize))
-            );
-        }
+        GdiFlush();
+        let a = std::slice::from_raw_parts(full.3, len);
+        let b = std::slice::from_raw_parts(partial.3, len);
+        let first_diff = a.chunks_exact(4).zip(b.chunks_exact(4)).position(|(pa, pb)| pa != pb);
+        free_dib(full);
+        free_dib(partial);
+        assert!(
+            first_diff.is_none(),
+            "pixel mismatch at pixel {:?}",
+            first_diff.map(|i| (i % w as usize, i / w as usize))
+        );
 
         for wnd in wins { DestroyWindow(wnd); }
     }

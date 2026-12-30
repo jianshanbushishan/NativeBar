@@ -39,6 +39,7 @@ struct Draft {
 
 thread_local! {
     static TODO_FOCUS: Cell<bool> = const { Cell::new(false) };
+    static TODO_ADD_OPEN: Cell<bool> = const { Cell::new(false) };
     static TODO_DRAFT: RefCell<Draft> = RefCell::default();
     static CAL_PREEDIT: RefCell<String> = const { RefCell::new(String::new()) };
     static TODO_REM_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -52,13 +53,30 @@ pub(super) fn reset_on_open() {
     TODO_FOCUS.set(false);
     if let Some(day) = TODO_DRAFT.with_borrow(|d| d.failed_day) {
         select(day);
+        TODO_ADD_OPEN.set(true);
     } else {
         TODO_DRAFT.set(Draft::default());
+        TODO_ADD_OPEN.set(false);
     }
     CAL_PREEDIT.set(String::new());
     TODO_REM_OPEN.set(false);
     TODO_EDIT_REM.set(None);
     TODO_SCROLL.set(0);
+}
+
+pub(super) fn add_open() -> bool {
+    TODO_ADD_OPEN.get() || TODO_FOCUS.get() || TODO_REM_OPEN.get() || !TODO_DRAFT.with_borrow(|d| d.text.is_empty())
+}
+
+pub(super) fn toggle_add_open() {
+    if add_open() {
+        TODO_ADD_OPEN.set(false);
+        set_focused(false);
+        TODO_REM_OPEN.set(false);
+    } else {
+        TODO_ADD_OPEN.set(true);
+        set_focused(true);
+    }
 }
 
 pub(super) fn focused() -> bool { TODO_FOCUS.get() }
@@ -166,6 +184,8 @@ fn submit_with(day: Day, save: impl FnOnce(Day, &str, Option<(u8, u8)>) -> Optio
         TODO_DRAFT.set(Draft::default());
         CAL_PREEDIT.set(String::new());
         TODO_REM_OPEN.set(false);
+        TODO_ADD_OPEN.set(false);
+        set_focused(false);
         TODO_SCROLL.set(0);
         true
     } else {
@@ -179,12 +199,13 @@ pub(super) fn handle_escape() -> bool {
     if close_rem_picker() {
         return true;
     }
-    if TODO_FOCUS.get() {
+    if TODO_FOCUS.get() || TODO_ADD_OPEN.get() {
         if !TODO_DRAFT.with_borrow(|d| d.text.is_empty()) {
             TODO_DRAFT.set(Draft::default());
             CAL_PREEDIT.set(String::new());
         } else {
             set_focused(false);
+            TODO_ADD_OPEN.set(false);
         }
         return true;
     }
@@ -246,11 +267,11 @@ pub(super) unsafe fn ime_message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_IME_SETCONTEXT => return Some(DefWindowProcW(hw, msg, wp, lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize))),
         WM_IME_STARTCOMPOSITION => {
             CAL_PREEDIT.set(String::new());
-            let cm = active_cal_metrics();
+            let b = start_bento::bento_compute();
             let ctx = ImmGetContext(hw);
             if !ctx.is_null() {
-                let pt = POINT { x: sc(32), y: sc(cm.todo_input_y + 24) };
-                let area = RECT { left: pt.x, top: sc(cm.todo_input_y), right: pt.x + 1, bottom: sc(cm.todo_input_y + 30) };
+                let pt = POINT { x: sc(b.todo_input.left + 8), y: sc(b.todo_input.bottom - 2) };
+                let area = start_bento::to_phys(b.todo_input);
                 ImmSetCompositionWindow(ctx, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: pt, rcArea: area });
                 ImmSetCandidateWindow(ctx, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: pt, rcArea: area });
                 ImmReleaseContext(hw, ctx);
@@ -275,7 +296,6 @@ pub(super) unsafe fn ime_message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_IME_ENDCOMPOSITION => CAL_PREEDIT.set(String::new()),
         _ => return None,
     }
-    refresh_calendar();
     InvalidateRect(hw, null(), 0);
     Some(0)
 }

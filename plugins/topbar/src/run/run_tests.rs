@@ -1,7 +1,7 @@
 use super::desktops::index_in;
 use super::hook_match::{alt_down_after, alt_recovery_mask, stuck_alt, touchpad_search_tap};
 use super::synth::{
-    PostMsg, SynthKey, arm_suppress, dispatch_alt_up, is_remote_desktop_window, remote_win, run_synth_cmd,
+    SynthKey, arm_suppress, is_remote_desktop_window, remote_win, run_synth_cmd,
     should_probe_win, stuck_win, win_down_after,
 };
 use std::sync::atomic::AtomicBool;
@@ -186,74 +186,6 @@ fn win_down_clears_on_release_and_win_l() {
     assert_eq!(win_down_after(0, b'L' as u32, true), 0);
     let both = win_down_after(m, VK_RWIN as u32, true);
     assert_eq!(win_down_after(both, VK_LWIN as u32, false), 2);
-}
-
-#[test]
-fn release_and_post_runs_masked_release_before_posting_alt_up() {
-    let post = PostMsg { hwnd: 0x1234, msg: super::ALT_UP, wp: 0, lp: 0 };
-    let events = std::cell::RefCell::new(Vec::new());
-    let ok = run_synth_cmd(
-        SynthKey::ReleaseAndPost { vk: VK_LMENU, extended: false, post },
-        |_| unreachable!(),
-        |vk, ext| { events.borrow_mut().push(format!("release:{vk}:{ext}")); true },
-        |p| { assert_eq!(p, post); events.borrow_mut().push("post".into()); },
-    );
-    assert!(ok);
-    assert_eq!(events.into_inner(), [format!("release:{VK_LMENU}:false"), "post".into()]);
-
-    // Even when masked_release fails (e.g. anti-cheat blocks SendInput), ALT_UP must still be posted.
-    let failed_events = std::cell::RefCell::new(Vec::new());
-    let ok = run_synth_cmd(
-        SynthKey::ReleaseAndPost { vk: VK_RMENU, extended: true, post },
-        |_| unreachable!(),
-        |vk, ext| { failed_events.borrow_mut().push(format!("release:{vk}:{ext}")); false },
-        |p| { assert_eq!(p, post); failed_events.borrow_mut().push("post".into()); },
-    );
-    assert!(!ok);
-    assert_eq!(failed_events.into_inner(), [format!("release:{VK_RMENU}:true"), "post".into()]);
-
-    // MaskAndPost (Enter while switching) also masks before posting and still posts on failure.
-    let mask_events = std::cell::RefCell::new(Vec::new());
-    let ok = run_synth_cmd(
-        SynthKey::MaskAndPost { tag: 0, post },
-        |tag| { mask_events.borrow_mut().push(format!("mask:{tag}")); false },
-        |_, _| unreachable!(),
-        |p| { assert_eq!(p, post); mask_events.borrow_mut().push("post".into()); },
-    );
-    assert!(!ok);
-    assert_eq!(mask_events.into_inner(), ["mask:0", "post"]);
-}
-
-#[test]
-fn alt_up_falls_back_to_hardware_release_and_immediate_post_when_blocked_or_unavailable() {
-    let post = PostMsg { hwnd: 0x5678, msg: super::ALT_UP, wp: 0, lp: 0 };
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-
-    // SENDINPUT_BLOCKED == true: do not swallow real Alt-up, post ALT_UP immediately, enqueue nothing.
-    let mut posted = Vec::new();
-    assert!(!dispatch_alt_up(Some(&tx), true, VK_LMENU, post, |p| posted.push(p)));
-    assert_eq!(posted, [post]);
-    assert!(rx.try_recv().is_err());
-
-    // Uninitialized worker: do not swallow real Alt-up, post ALT_UP immediately.
-    posted.clear();
-    assert!(!dispatch_alt_up(None, false, VK_LMENU, post, |p| posted.push(p)));
-    assert_eq!(posted, [post]);
-
-    // Normal unblocked worker: swallow real Alt-up, defer ALT_UP to kb-synth after masked_release.
-    posted.clear();
-    assert!(dispatch_alt_up(Some(&tx), false, VK_RMENU, post, |p| posted.push(p)));
-    assert!(posted.is_empty());
-    // Full channel: do not block or swallow; post ALT_UP immediately.
-    assert!(!dispatch_alt_up(Some(&tx), false, VK_LMENU, post, |p| posted.push(p)));
-    assert_eq!(posted, [post]);
-    assert_eq!(rx.recv().unwrap(), SynthKey::ReleaseAndPost { vk: VK_RMENU, extended: true, post });
-
-    // Disconnected worker: do not swallow real Alt-up, post ALT_UP immediately.
-    drop(rx);
-    posted.clear();
-    assert!(!dispatch_alt_up(Some(&tx), false, VK_LMENU, post, |p| posted.push(p)));
-    assert_eq!(posted, [post]);
 }
 
 #[test]
@@ -507,13 +439,11 @@ fn synth_cmd_dispatches_chord_mask_and_recover_release() {
         SynthKey::ChordMask { session: 7 },
         |tag| { seen.push(format!("mask:{tag}")); true },
         |_, _| unreachable!(),
-        |_| unreachable!(),
     ));
     assert!(run_synth_cmd(
         SynthKey::RecoverRelease { vk: VK_LWIN, extended: true },
         |_| unreachable!(),
         |vk, ext| { seen.push(format!("recover:{vk}:{ext}")); true },
-        |_| unreachable!(),
     ));
     assert_eq!(seen, ["mask:0".to_string(), format!("recover:{VK_LWIN}:true")]);
 }

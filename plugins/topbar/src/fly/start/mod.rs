@@ -7,78 +7,27 @@ use super::*;
 pub(super) struct AppEntry {
     pub(super) name: String,
     pub(super) lower: String,
-    pub(super) heading: String, // native heading, which may differ from the catalog sort key
-    pub(super) initials: String,
-    pub(super) pinyin: Vec<(String, String)>, // (full pinyin, initials) per reading of a name with Han characters: 音乐 -> yinle/yl, yinyue/yy
     pub(super) path: Vec<u16>,
     pub(super) path_str: String,
     shortcut_version: Option<(u64, u64)>, // last write and size from the background directory scan
-    path_folded: Option<String>, // path_str.to_lowercase() when it is not all ASCII, made once: Start's Recent compares it on every layout
     pub(super) is_store: bool,
-    pub(super) is_group: bool,
-    pub(super) loose: bool,
-    pub(super) group: Option<String>, // the folder row it is listed under: its Start menu folder, or Windows Tools
-}
-
-/// Pinyin search keys of a name with Han characters: (full pinyin, initials) per reading of every polyphonic character.
-/// Empty when the name has no Han characters at all, so other names keep matching by their own letters only.
-fn pinyin_keys(name: &str) -> Vec<(String, String)> {
-    if name.is_ascii() { return Vec::new(); }
-    use pinyin::ToPinyinMulti;
-    const MAX: usize = 32; // readings multiply: a sane ceiling for names with many polyphonic characters
-    let mut han = false;
-    let mut keys: Vec<(String, String)> = vec![(String::new(), String::new())];
-    for c in name.chars() {
-        let parts: Vec<(String, String)> = if let Some(multi) = c.to_pinyin_multi() {
-            han = true;
-            let mut v: Vec<(String, String)> = Vec::new();
-            for p in multi {
-                let plain = p.plain();
-                let full = plain.to_string();
-                let first = plain.chars().next().map(String::from).unwrap_or_default();
-                if !v.iter().any(|x| x.0 == full) {
-                    v.push((full, first));
-                }
-            }
-            v
-        } else if c.is_ascii_alphanumeric() {
-            let lower = c.to_ascii_lowercase().to_string();
-            vec![(lower.clone(), lower)]
-        } else {
-            continue;
-        };
-        let mut next = Vec::with_capacity((keys.len() * parts.len()).min(MAX));
-        'outer: for (full, ini) in &keys {
-            for (f, i) in &parts {
-                if next.len() >= MAX {
-                    break 'outer;
-                }
-                next.push((format!("{full}{f}"), format!("{ini}{i}")));
-            }
-        }
-        keys = next;
-    }
-    if han { keys } else { Vec::new() }
 }
 
 impl AppEntry {
-    pub(super) fn new(name: String, path: Vec<u16>, loose: bool) -> Self {
+    pub(super) fn new(name: String, path: Vec<u16>) -> Self {
         let lower = name.to_lowercase();
-        let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
-        let pinyin = pinyin_keys(&name);
         let path_str = wstr(&path);
-        let path_folded = if path_str.is_ascii() { None } else { Some(path_str.to_lowercase()) };
         let is_store = path_str.starts_with("shell:");
-        let is_group = path_str.starts_with(GROUP);
-        let group = catalog::group_of(&path_str).map(str::to_string);
-        let heading = crate::start_index::profile_for(crate::start_index::system_locale()).letter_bucket(&name);
-        Self { name, lower, heading, initials, pinyin, path, path_str, shortcut_version: None, path_folded, is_store, is_group, loose, group }
+        Self { name, lower, path, path_str, shortcut_version: None, is_store }
     }
+}
 
-    /// Whether this entry's path is `folded`, a path lower-cased with `to_lowercase`, without allocating.
-    pub(super) fn path_is(&self, folded: &str) -> bool {
-        self.path_str.eq_ignore_ascii_case(folded) || self.path_folded.as_deref() == Some(folded)
-    }
+pub(in crate::fly) fn start_w() -> i32 { start_bento::BENTO_W }
+
+pub(in crate::fly) fn start_h() -> i32 { start_bento::bento_size().1 }
+
+pub(in crate::fly) fn has_exe_suffix(path: &str) -> bool {
+    path.as_bytes().last_chunk::<4>().is_some_and(|tail| tail.eq_ignore_ascii_case(b".exe"))
 }
 
 // Publish one immutable catalog. A frame can hold its rows without locking out the loader.
@@ -92,33 +41,7 @@ pub(super) static START_HW: AtomicIsize = AtomicIsize::new(0); // current open S
 /// AppsFolder display names by lower-case app ID, used by pins and uninstall prompts.
 pub(crate) static APP_NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-// The touch keyboard's own switch: the COM object Windows' tray button uses (an undocumented but long-stable class). Starting
-// TabTip.exe again does nothing while it already runs, which is how it sits from boot on (#807).
-#[windows::core::interface("37c994e7-432b-4834-a2f7-dce1f13b834b")]
-unsafe trait ITipInvocation: windows::core::IUnknown {
-    fn toggle(&self, wnd: *mut std::ffi::c_void) -> windows::core::HRESULT;
-}
-
-unsafe fn toggle_touch_keyboard() -> bool {
-    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance};
-    let clsid = windows::core::GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
-    CoCreateInstance::<_, ITipInvocation>(&clsid, None, CLSCTX_LOCAL_SERVER)
-        .is_ok_and(|t| t.toggle(GetDesktopWindow()).is_ok())
-}
-
-/// The touch keyboard (TabTip), else the classic on-screen keyboard. Windows opens it by itself only for the Explorer shell.
-pub fn touch_keyboard() {
-    if unsafe { toggle_touch_keyboard() } {
-        return;
-    }
-    let tip = std::env::var_os("CommonProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"microsoft shared\ink\TabTip.exe"));
-    let exe = tip.filter(|p| p.is_file()).unwrap_or_else(|| winrust_common::launch::system_program("osk.exe").into());
-    let _ = std::process::Command::new(exe).spawn();
-}
-
 mod catalog;
-mod filter;
-mod layout;
 mod loader;
 mod pins_io;
 #[cfg(test)]
@@ -127,12 +50,6 @@ mod start_tests;
 pub use catalog::apps_folder;
 pub use loader::load_apps;
 pub use pins_io::{start_pin, start_pinned, start_toggle};
-pub(in crate::fly) use filter::{clear_windows_recent, filtered, history_gen, note_windows_recent_launch};
-pub(in crate::fly) use layout::{Seg, foot, is_open_folder_child, list_y, show_start_search, start_h, start_top, start_w};
 pub(in crate::fly) use pins_io::{on_files, pinned_load, save_pins};
 #[cfg(test)]
-pub(in crate::fly) use pins_io::score;
-#[cfg(test)]
-pub(in crate::fly) use catalog::{Shown, apps_folder_target, group_of, grouped, shown_like_windows};
-#[cfg(test)]
-pub(in crate::fly) use layout::{has_exe_suffix, rows_in};
+pub(in crate::fly) use catalog::{Shown, apps_folder_target, shown_like_windows};

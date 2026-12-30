@@ -13,11 +13,6 @@ fn parse_working_dir(bytes: &[u8]) -> Option<String> {
     string_data(bytes, 0x10)
 }
 
-/// Raw COMMAND_LINE_ARGUMENTS of a shortcut, empty when not specified.
-pub fn shortcut_arguments(bytes: &[u8]) -> String {
-    string_data(bytes, 0x20).unwrap_or_default()
-}
-
 fn string_data(bytes: &[u8], field: u32) -> Option<String> {
     const CLSID: [u8; 16] = [0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
     let u16_le = |o: usize| bytes.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]));
@@ -118,9 +113,7 @@ mod tests {
     fn start_in_is_read_after_the_earlier_string_fields() {
         let bytes = make(&[(0x04, "Name"), (0x08, r"..\rel"), (0x10, r"C:\My Work"), (0x20, "--arg")], true);
         assert_eq!(parse_working_dir(&bytes).as_deref(), Some(r"C:\My Work"));
-        assert_eq!(shortcut_arguments(&bytes), "--arg");
         let ansi = make(&[(0x10, r"C:\Plain")], false);
-        assert_eq!(shortcut_arguments(&ansi), "");
         assert_eq!(parse_working_dir(&ansi).as_deref(), Some(r"C:\Plain"));
         // no HasWorkingDir: nothing to apply
         assert_eq!(parse_working_dir(&make(&[(0x04, "Name")], true)), None);

@@ -5,6 +5,10 @@ use super::*;
 pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
     let raw = wstr_of(lnk);
     let resolved = resolve_cmd(&raw);
+    let ic = msix_exe_icon(&resolved, "", px);
+    if !ic.is_null() {
+        return ic;
+    }
     let ic = item_icon(&resolved, px);
     if !ic.is_null() {
         return ic;
@@ -18,6 +22,10 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
     let target = lnk_target(lnk);
     let mut icon: HICON = null_mut();
     if !target.is_empty() {
+        let ic = msix_exe_icon(&target, "", px);
+        if !ic.is_null() {
+            return ic;
+        }
         let ic = item_icon(&target, px);
         if !ic.is_null() {
             return ic;
@@ -130,14 +138,13 @@ pub(super) fn with_app_ids<R>(ids: &AppIds, f: impl FnOnce() -> R) -> R {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 pub(crate) fn icon_px() -> i32 {
-    // Auto follows the bar size the way Explorer's does: 16 / 24 / 32 px (#490). The general "Icons" percentage
-    // scales the bar's other symbols, not these.
-    sc(app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), opt(Opt::AppIconPx)))
+    // Auto follows the bar size the way Explorer's does: 16 / 24 / 32 px (#490).
+    sc(app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), 0))
 }
 
-/// The largest icon a labeled button ("never combine") draws: 20 px unless the user chose an app icon size.
+/// The largest icon a labeled button ("never combine") draws: 20 px.
 pub(crate) fn labeled_icon_cap() -> i32 {
-    if opt(Opt::AppIconPx) == 0 { sc(20) } else { icon_px() }
+    sc(20)
 }
 
 /// Whether `path` targets the shell AppsFolder namespace (`shell:AppsFolder\...`).

@@ -1,6 +1,5 @@
-//! A per-process style override (used by tests or windows that override the shared bar style).
-use super::{ALL, Style, windows_looks::windows_is_light};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+//! Per-menu style choice parsed from `WinRust\folder-style.txt` (used by the bar desktop context menu).
+use super::{ALL, Style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OwnStyle {
@@ -12,49 +11,12 @@ pub enum OwnStyle {
 }
 
 impl OwnStyle {
-    pub fn name(self) -> &'static str {
-        match self {
-            OwnStyle::Bar => "bar",
-            OwnStyle::Windows => "windows",
-            OwnStyle::Fixed(s) => s.name(),
-        }
-    }
     /// Unknown or empty text (no file, a hand edit) is the shared style.
     pub fn parse(s: &str) -> OwnStyle {
         let s = s.trim();
         if s.eq_ignore_ascii_case("windows") { return OwnStyle::Windows; }
         ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s)).map_or(OwnStyle::Bar, OwnStyle::Fixed)
     }
-    fn shown(self, light: impl FnOnce() -> bool) -> Option<Style> {
-        match self {
-            OwnStyle::Bar => None,
-            OwnStyle::Windows => Some(if light() { Style::Win11Light } else { Style::Win11Dark }),
-            OwnStyle::Fixed(s) => Some(s),
-        }
-    }
-}
-
-static SHOWN: AtomicU8 = AtomicU8::new(u8::MAX); // index into ALL; MAX = the shared style
-static FOLLOWS: AtomicBool = AtomicBool::new(false); // SHOWN goes with Windows' app mode
-
-/// This process's own style, None while it shows the shared one.
-pub(super) fn active() -> Option<Style> {
-    ALL.get(SHOWN.load(Relaxed) as usize).copied()
-}
-
-/// Gives this process a style of its own; repainting is up to the caller. The WINRUST_STYLE preview goes first.
-pub fn set_own_style(own: OwnStyle) {
-    let own = if std::env::var_os("WINRUST_STYLE").is_some() { OwnStyle::Bar } else { own };
-    let shown = own.shown(windows_is_light);
-    SHOWN.store(shown.and_then(|s| ALL.iter().position(|&v| v == s)).map_or(u8::MAX, |i| i as u8), Relaxed);
-    FOLLOWS.store(own == OwnStyle::Windows, Relaxed);
-}
-
-/// After a Windows appearance notification: whether the own style changed, None without one.
-pub(super) fn refresh() -> Option<bool> {
-    let before = active()?;
-    if FOLLOWS.load(Relaxed) { set_own_style(OwnStyle::Windows); }
-    Some(active() != Some(before))
 }
 
 #[cfg(test)]
@@ -62,21 +24,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_round_trip_and_junk_is_the_shared_style() {
-        for own in ALL.into_iter().map(OwnStyle::Fixed).chain([OwnStyle::Bar, OwnStyle::Windows]) {
-            assert_eq!(OwnStyle::parse(own.name()), own);
+    fn names_parse_and_junk_is_the_shared_style() {
+        for s in ALL {
+            assert_eq!(OwnStyle::parse(s.name()), OwnStyle::Fixed(s));
         }
         assert_eq!(OwnStyle::parse(" Windows\r\n"), OwnStyle::Windows);
         assert_eq!(OwnStyle::parse("DOCK"), OwnStyle::Fixed(Style::Dock));
+        assert_eq!(OwnStyle::parse("bar"), OwnStyle::Bar);
         assert_eq!(OwnStyle::parse(""), OwnStyle::Bar);
         assert_eq!(OwnStyle::parse("neon"), OwnStyle::Bar);
-    }
-
-    #[test]
-    fn only_the_windows_choice_asks_for_the_app_mode() {
-        assert_eq!(OwnStyle::Windows.shown(|| true), Some(Style::Win11Light));
-        assert_eq!(OwnStyle::Windows.shown(|| false), Some(Style::Win11Dark));
-        assert_eq!(OwnStyle::Bar.shown(|| unreachable!()), None);
-        assert_eq!(OwnStyle::Fixed(Style::Dock).shown(|| unreachable!()), Some(Style::Dock));
     }
 }

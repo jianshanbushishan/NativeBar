@@ -5,29 +5,21 @@ mod stale;
 pub(super) use stale::{exec_recover_release, fg_blocks_synth, recover_stuck_modifiers, track_alt_key, track_win_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PostMsg { pub(super) hwnd: isize, pub(super) msg: u32, pub(super) wp: usize, pub(super) lp: isize }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SynthKey {
     Mask { tag: usize },
     ChordMask { session: u64 },
-    MaskAndPost { tag: usize, post: PostMsg },
     Release { vk: u16, extended: bool },
     RecoverRelease { vk: u16, extended: bool },
-    ReleaseAndPost { vk: u16, extended: bool, post: PostMsg },
 }
 
-/// Runs one synthetic key command: `SendInput` first, then any follow-up message unconditionally
-/// (even when `SendInput` fails, so the Alt+Tab switcher never stays stuck open).
+/// Runs one synthetic key command on `kb-synth`.
 pub(super) fn run_synth_cmd(
-    cmd: SynthKey, mut mask: impl FnMut(usize) -> bool, mut release: impl FnMut(u16, bool) -> bool, mut post: impl FnMut(PostMsg),
+    cmd: SynthKey, mut mask: impl FnMut(usize) -> bool, mut release: impl FnMut(u16, bool) -> bool,
 ) -> bool {
     match cmd {
         SynthKey::Mask { tag } => mask(tag),
         SynthKey::ChordMask { .. } => mask(0),
-        SynthKey::MaskAndPost { tag, post: p } => { let ok = mask(tag); post(p); ok }
         SynthKey::Release { vk, extended } | SynthKey::RecoverRelease { vk, extended } => release(vk, extended),
-        SynthKey::ReleaseAndPost { vk, extended, post: p } => { let ok = release(vk, extended); post(p); ok }
     }
 }
 
@@ -75,7 +67,6 @@ fn init_synth() {
                             record(ok, false, suppress_on_fail);
                             ok
                         },
-                        |p| { PostMessageW(p.hwnd as HWND, p.msg, p.wp, p.lp); },
                     );
                 }
             }
@@ -104,32 +95,6 @@ pub(super) fn queue_release(vk: u16, extended: bool) -> bool {
 
 pub(super) fn queue_recover_release(vk: u16, extended: bool) -> bool {
     send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::RecoverRelease { vk, extended })
-}
-
-/// Handles `Alt` release while switching: queues `[0xE8, Alt-up]` before `ALT_UP` on `kb-synth` and returns `true`
-/// to swallow the hardware release, or posts `ALT_UP` immediately and returns `false` so the hardware release passes through.
-pub(super) fn dispatch_alt_up(
-    tx: Option<&std::sync::mpsc::SyncSender<SynthKey>>, blocked: bool, vk: u16, post: PostMsg, post_now: impl FnOnce(PostMsg),
-) -> bool {
-    if send_synth(tx, blocked, SynthKey::ReleaseAndPost { vk, extended: vk == VK_RMENU, post }) {
-        return true;
-    }
-    post_now(post);
-    false
-}
-
-pub(super) unsafe fn queue_alt_up(vk: u16, bar: HWND) -> bool {
-    let post = PostMsg { hwnd: bar as isize, msg: ALT_UP, wp: 0, lp: 0 };
-    dispatch_alt_up(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), vk, post, |p| {
-        PostMessageW(p.hwnd as HWND, p.msg, p.wp, p.lp);
-    })
-}
-
-pub(super) unsafe fn queue_enter_switch(bar: HWND) {
-    let post = PostMsg { hwnd: bar as isize, msg: ALT_UP, wp: 0, lp: 0 };
-    if !send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::MaskAndPost { tag: 0, post }) {
-        PostMessageW(bar, ALT_UP, 0, 0);
-    }
 }
 
 pub(super) fn should_probe_win(fullscreen: bool, blocked: bool, already_down: bool) -> bool {
@@ -252,8 +217,6 @@ pub(super) fn remote_win(taken: bool, win: bool, down: bool, repeat: bool, alone
 
 /// Updates `REMOTE_FG` and `SENDINPUT_BLOCKED` on the UI thread so `kb_hook` never queries process or window state.
 pub(crate) unsafe fn update_remote_fg(fg: HWND) {
-    sync_help();
-    BLOCK_F1.store(false, Relaxed);
     STUCK_DROP_STREAK.store(0, Relaxed);
     init_synth();
     if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
@@ -276,7 +239,6 @@ pub(crate) unsafe fn update_remote_fg(fg: HWND) {
     let class = String::from_utf16_lossy(&cls[..n]);
     let exe = exe_of(fg);
     let file = exe.rsplit('\\').next().unwrap_or("");
-    BLOCK_F1.store(block_help(file), Relaxed);
     REMOTE_FG.store(is_remote_desktop_window(&class, file), Relaxed);
     recover_stuck_modifiers();
 }

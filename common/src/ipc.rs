@@ -19,7 +19,6 @@ pub enum StudioAnchor {
     Layout = 3,
     MultiMonitor = 4,
     Modules = 5,
-    Telemetry = 6,
     TrayManager = 7,
     ClockFormat = 8,
     Interaction = 9,
@@ -35,7 +34,6 @@ impl StudioAnchor {
             3 => Self::Layout,
             4 => Self::MultiMonitor,
             5 => Self::Modules,
-            6 => Self::Telemetry,
             7 => Self::TrayManager,
             8 => Self::ClockFormat,
             9 => Self::Interaction,
@@ -45,26 +43,15 @@ impl StudioAnchor {
         }
     }
 
-    /// Maps an anchor to one of the 9 single-responsibility Studio tabs (`0..9`).
+    /// Maps an anchor to one of the 6 flat Studio tabs (`0..6`).
     pub fn pillar_index(self) -> usize {
         match self {
             Self::Overview | Self::Appearance | Self::AutoDark => 0,
             Self::Layout | Self::MultiMonitor => 1,
-            Self::Modules => 2,
-            Self::Telemetry => 3,
-            Self::ClockFormat => 4,
-            Self::TrayManager => 5,
-            Self::Interaction => 6,
-            Self::Shortcuts => 7,
-            Self::SystemSafety => 8,
-        }
-    }
-
-    /// Maps an anchor to its secondary sub-tab index within its Studio tab (`0` when unnested).
-    pub fn sub_tab_index(self) -> usize {
-        match self {
-            Self::AutoDark | Self::MultiMonitor | Self::SystemSafety => 1,
-            _ => 0,
+            Self::Modules | Self::ClockFormat => 2,
+            Self::TrayManager => 3,
+            Self::Shortcuts => 4,
+            Self::Interaction | Self::SystemSafety => 5,
         }
     }
 }
@@ -191,7 +178,7 @@ pub fn read_sandbox_lease_remaining_secs() -> Option<u64> {
 
 static SANDBOX_DEADLINE_SECS: AtomicU64 = AtomicU64::new(0);
 
-pub fn now_unix_secs() -> u64 {
+fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -217,23 +204,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn studio_anchors_map_to_expected_nine_tabs_and_subtabs() {
+    fn studio_anchors_map_to_expected_six_flat_tabs() {
         assert_eq!(StudioAnchor::from_wparam(2), StudioAnchor::AutoDark);
         assert_eq!(StudioAnchor::Appearance.pillar_index(), 0);
-        assert_eq!(StudioAnchor::Appearance.sub_tab_index(), 0);
         assert_eq!(StudioAnchor::AutoDark.pillar_index(), 0);
-        assert_eq!(StudioAnchor::AutoDark.sub_tab_index(), 1);
         assert_eq!(StudioAnchor::Layout.pillar_index(), 1);
         assert_eq!(StudioAnchor::MultiMonitor.pillar_index(), 1);
-        assert_eq!(StudioAnchor::MultiMonitor.sub_tab_index(), 1);
         assert_eq!(StudioAnchor::Modules.pillar_index(), 2);
-        assert_eq!(StudioAnchor::Telemetry.pillar_index(), 3);
-        assert_eq!(StudioAnchor::ClockFormat.pillar_index(), 4);
-        assert_eq!(StudioAnchor::TrayManager.pillar_index(), 5);
-        assert_eq!(StudioAnchor::Interaction.pillar_index(), 6);
-        assert_eq!(StudioAnchor::Shortcuts.pillar_index(), 7);
-        assert_eq!(StudioAnchor::SystemSafety.pillar_index(), 8);
-        assert_eq!(StudioAnchor::SystemSafety.sub_tab_index(), 1);
+        assert_eq!(StudioAnchor::ClockFormat.pillar_index(), 2);
+        assert_eq!(StudioAnchor::TrayManager.pillar_index(), 3);
+        assert_eq!(StudioAnchor::Shortcuts.pillar_index(), 4);
+        assert_eq!(StudioAnchor::Interaction.pillar_index(), 5);
+        assert_eq!(StudioAnchor::SystemSafety.pillar_index(), 5);
         assert_eq!(StudioAnchor::from_wparam(999), StudioAnchor::Overview);
     }
 

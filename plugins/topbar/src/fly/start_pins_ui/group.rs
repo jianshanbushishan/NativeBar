@@ -45,12 +45,11 @@ pub(in crate::fly) fn group_member_rect(card: RECT, j: usize, scroll_row: usize,
     Some(RECT { left, top, right: left + cw, bottom: top + sc(GRID_H) })
 }
 
-pub(in crate::fly) fn open_group_snapshot() -> Option<(OpenPinGroup, String, Vec<String>)> {
+pub(in crate::fly) fn open_group_snapshot_for_h(h: i32) -> Option<(OpenPinGroup, String, Vec<String>)> {
     let mut og = OPEN_PIN_GROUP.get()?;
     let layout = lock_pins();
     match layout.items.get(og.idx) {
         Some(crate::start_pins::StartItem::Group { name, apps }) => {
-            let h = size(Kind::Start).1;
             let max_sr = group_max_scroll_row(h, apps.len());
             let clamped_sr = og.scroll_row.min(max_sr);
             let clamped_sel = og.sel.min(apps.len().saturating_sub(1));
@@ -63,6 +62,12 @@ pub(in crate::fly) fn open_group_snapshot() -> Option<(OpenPinGroup, String, Vec
         }
         _ => None,
     }
+}
+
+pub(in crate::fly) fn open_group_snapshot() -> Option<(OpenPinGroup, String, Vec<String>)> {
+    OPEN_PIN_GROUP.get()?;
+    let h = size(Kind::Start).1;
+    open_group_snapshot_for_h(h)
 }
 
 pub(in crate::fly) fn scroll_pin_group(up: bool) -> bool {
@@ -105,8 +110,40 @@ pub(in crate::fly) fn move_pin_group_sel(wp: usize) -> bool {
         og.scroll_row = row + 1 - vis;
     }
     og.sel = next;
+    og.kbd_sel = true;
     OPEN_PIN_GROUP.set(Some(og));
     true
+}
+
+pub(in crate::fly) unsafe fn launch_path(path: &str) {
+    let store_name = lock_apps().iter().find(|a| a.path_str.eq_ignore_ascii_case(path) && a.is_store).map(|a| a.name.clone());
+    if let Some(name) = store_name {
+        bump_name(&name);
+    }
+    launch_from_start(&wide(path));
+}
+
+pub(super) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
+    let item = lock_pins().items.get(idx).cloned();
+    match item {
+        Some(crate::start_pins::StartItem::App(path)) => {
+            launch_path(&path);
+            true
+        }
+        Some(crate::start_pins::StartItem::Group { .. }) => {
+            let from = start_bento::bento_pin_tile_rect(idx)
+                .unwrap_or_else(|| r(w / 2 - 44, 60, w / 2 + 44, 60 + PIN_H));
+            open_pin_group_at(idx, from);
+            false
+        }
+        None => false,
+    }
+}
+
+pub(super) unsafe fn open_pin_group_at(idx: usize, from: RECT) {
+    OPEN_PIN_GROUP.set(Some(OpenPinGroup { idx, from, t0: std::time::Instant::now(), scroll_row: 0, sel: 0, kbd_sel: false }));
+    reset_start_wheel();
+    cancel_group_rename(FH.get());
 }
 
 pub(in crate::fly) unsafe fn activate_pin_group_sel() -> bool {

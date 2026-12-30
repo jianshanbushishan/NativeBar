@@ -98,7 +98,7 @@ impl Launcher {
     }
 
     pub(super) fn for_app(path: Vec<u16>, text: &str) -> Option<Self> {
-        if text.is_empty() || text.starts_with(GROUP) { return None; }
+        if text.is_empty() { return None; }
         if !text.starts_with("shell:") { return Some(Self::File(path)); }
         let id = text.strip_prefix(r"shell:AppsFolder\")?;
         if let Some(family) = terminal(id, "") { return Some(Self::Terminal(family, String::new())); }
@@ -159,49 +159,6 @@ impl Launcher {
     }
 }
 
-fn chord(ctrl: bool, shift: bool, other: bool) -> bool { ctrl && shift && !other }
-
-#[derive(Debug, PartialEq)]
-enum StartRow { Pin(usize), App(usize) }
-
-/// What the selection `sel` stands for when `pins` pins come before the list. `covered`: a group card or the power menu
-/// lies over the page, so nothing on it is highlighted.
-fn start_row(sel: usize, pins: usize, covered: bool) -> Option<StartRow> {
-    if covered { return None; }
-    Some(sel.checked_sub(pins).map_or(StartRow::Pin(sel), StartRow::App))
-}
-
-// Intercept before TranslateMessage so a cancelled prompt cannot also trigger ordinary Enter.
-pub(crate) fn start_admin_key(msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.wParam != VK_RETURN as usize
-        || !is_open(Kind::Start) || msg.hwnd != FH.get() { return false; }
-    let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
-    if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
-    if msg.lParam & (1 << 30) != 0 { return true; }
-    let Some(layout) = action_layout() else { return true };
-    let pins = layout.pin_count;
-    let covered = OPEN_PIN_GROUP.get().is_some() || asks_power();
-    let row = match start_row(SEL.get(), pins, covered) {
-        Some(StartRow::Pin(i)) => {
-            let pin = lock_pins().items.get(i).cloned();
-            if let Some(crate::start_pins::StartItem::App(path)) = pin {
-                // the same check as the pin's right click menu: the pin list is a file the user can write
-                if let Some(admin) = menus::safe_admin_target(&path).and_then(|(w, s)| Launcher::for_app(w, &s)) {
-                    admin.launch();
-                }
-            }
-            return true;
-        }
-        Some(StartRow::App(i)) => layout.app(i),
-        None => None,
-    };
-    let Some(app) = row else { return true };
-    if let Some(admin) = menus::safe_admin_target(&app.path_str).and_then(|(w, s)| Launcher::for_app(w, &s)) {
-        admin.launch();
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,23 +176,8 @@ mod tests {
     }
 
     #[test]
-    fn only_ctrl_shift_enter_requests_elevation() {
-        for mask in 0..8 {
-            assert_eq!(chord(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0), mask == 3);
-        }
-    }
-
-    #[test]
-    fn elevated_enter_finds_the_selected_pin_or_app() {
-        let rows = [(0, 3), (2, 3), (3, 3), (0, 0)].map(|(sel, pins)| start_row(sel, pins, false));
-        assert_eq!(rows, [StartRow::Pin(0), StartRow::Pin(2), StartRow::App(0), StartRow::App(0)].map(Some));
-        // the highlight is on the card or menu that covers the page
-        assert_eq!([start_row(1, 3, true), start_row(3, 3, true)], [None, None]);
-    }
-
-    #[test]
-    fn groups_and_shell_locations_are_not_programs() {
-        for s in ["", GROUP, "shell:Downloads"] {
+    fn non_programs_and_shell_locations_are_rejected() {
+        for s in ["", "shell:Downloads"] {
             assert!(Launcher::for_app(wide(s), s).is_none());
         }
         let p = r"C:\Tools\example.lnk";

@@ -1,38 +1,15 @@
-//! Hover preview state, hold hysteresis, media detection, and snap-group layout.
+//! Hover preview state, hold hysteresis, media detection, and card layout.
 
 use super::*;
-use super::icons::{CardIcon, Thumbnail, fit_thumbnail};
+use super::icons::{CardIcon, Thumbnail};
 use super::thumbbar::TbButton;
-
-// ---------- previews above an app button ----------
-
-#[derive(Clone)]
-pub(super) enum PreviewCard {
-    Window(HWND),
-    #[cfg_attr(not(test), allow(dead_code))]
-    Group { members: Vec<(HWND, RECT)>, work: RECT, focus: HWND },
-}
-
-impl PreviewCard {
-    pub(super) fn is_group(&self) -> bool {
-        matches!(self, PreviewCard::Group { .. })
-    }
-
-    pub(super) fn window_hwnd(&self) -> Option<HWND> {
-        match *self {
-            PreviewCard::Window(w) => Some(w),
-            PreviewCard::Group { .. } => None,
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct PvState {
-    pub(super) cards: Vec<PreviewCard>,
+    pub(super) wins: Vec<HWND>,
     pub(super) rects: Vec<RECT>,
-    pub(super) thumbs: Vec<Vec<Option<Thumbnail>>>,
-    pub(super) icons: Vec<Vec<CardIcon>>,
-    pub(super) sep_y: Option<i32>,
+    pub(super) thumbs: Vec<Option<Thumbnail>>,
+    pub(super) icons: Vec<CardIcon>,
     pub(super) sel: Option<usize>,
     pub(super) media: Vec<bool>,
     pub(super) media_hot: Option<(usize, u8)>,
@@ -151,146 +128,18 @@ pub(super) fn narrow_by_title(matched: &[bool], titles: &[String], track: &str) 
     if with > 0 && with < of { narrowed } else { matched.to_vec() }
 }
 
-/// The session's flags lifted to card order: a group card never carries the transport strip, a window card
-/// carries it when its window belongs to the session. Runs parallel to `cards`, so the painter, the hit tests
-/// and the refresh all index by card.
-pub(super) fn media_flags(cards: &[PreviewCard]) -> Vec<bool> {
-    let flags = unsafe { media_for(&pv_window_hwnds(cards)) };
-    let mut k = 0;
-    cards.iter().map(|c| if c.window_hwnd().is_some() { k += 1; flags[k - 1] } else { false }).collect()
-}
-
 /// The bottom-strip flag per card: a card carries the strip when it belongs to the media session or its window
-/// registered thumbnail-toolbar buttons (#1813). Runs parallel to `cards`.
-pub(super) fn strip_flags(cards: &[PreviewCard], tb: &[Vec<TbButton>]) -> Vec<bool> {
-    media_flags(cards).iter().zip(tb).map(|(&m, t)| m || !t.is_empty()).collect()
+/// registered thumbnail-toolbar buttons (#1813). Runs parallel to `wins`.
+pub(super) fn strip_flags(wins: &[HWND], tb: &[Vec<TbButton>]) -> Vec<bool> {
+    let media = unsafe { media_for(wins) };
+    media.iter().zip(tb).map(|(&m, t)| m || !t.is_empty()).collect()
 }
 
-fn pv_window_hwnds(cards: &[PreviewCard]) -> Vec<HWND> {
-    cards.iter().filter_map(PreviewCard::window_hwnd).collect()
-}
-
-/// Pure layout for preview popup cards: group cards (if any) on top, optional horizontal divider, window cards below.
-/// Returns `(card_rects, sep_y, total_w, total_h)` with `pad` included on all four sides.
-pub(super) fn layout_pv_rects(group_n: usize, win_n: usize, aw: i32, ah: i32, cw: i32, group_ch: i32, win_ch: i32, gap: i32, pad: i32) -> (Vec<RECT>, Option<i32>, i32, i32) {
-    if group_n == 0 {
-        let (mut rects, tw, th) = grid(win_n, aw, ah, cw, win_ch, gap);
-        for r in &mut rects {
-            *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad };
-        }
-        return (rects, None, tw + 2 * pad, th + 2 * pad);
+/// Pure layout for preview popup cards with `pad` included on all four sides.
+pub(super) fn layout_pv_rects(win_n: usize, aw: i32, ah: i32, cw: i32, win_ch: i32, gap: i32, pad: i32) -> (Vec<RECT>, i32, i32) {
+    let (mut rects, tw, th) = grid(win_n, aw, ah, cw, win_ch, gap);
+    for r in &mut rects {
+        *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad };
     }
-    if win_n == 0 {
-        let (mut rects, tw, th) = grid(group_n, aw, ah, cw, group_ch, gap);
-        for r in &mut rects {
-            *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad };
-        }
-        return (rects, None, tw + 2 * pad, th + 2 * pad);
-    }
-    let half_h = ((ah - gap) / 2).max(1);
-    let (mut g_rects, gw, gh) = grid(group_n, aw, half_h, cw, group_ch, gap);
-    let (mut w_rects, ww, wh) = grid(win_n, aw, half_h, cw, win_ch, gap);
-    let tw = gw.max(ww);
-    let gx0 = pad + (tw - gw) / 2;
-    let wx0 = pad + (tw - ww) / 2;
-    let wy0 = pad + gh + gap;
-    for r in &mut g_rects {
-        *r = RECT { left: r.left + gx0, top: r.top + pad, right: r.right + gx0, bottom: r.bottom + pad };
-    }
-    for r in &mut w_rects {
-        *r = RECT { left: r.left + wx0, top: r.top + wy0, right: r.right + wx0, bottom: r.bottom + wy0 };
-    }
-    let sep_y = pad + gh + gap / 2;
-    g_rects.extend(w_rects);
-    (g_rects, Some(sep_y), tw + 2 * pad, gh + gap + wh + 2 * pad)
-}
-
-pub(super) fn group_canvas(card: &RECT, work: RECT) -> Option<RECT> {
-    let area = preview_area_with(card, false);
-    fit_thumbnail(area, SIZE { cx: work.right - work.left, cy: work.bottom - work.top })
-}
-
-pub(super) fn group_pane_rect(canvas: RECT, work: RECT, pane: RECT, gap: i32) -> Option<RECT> {
-    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
-    let (cw, ch) = (canvas.right - canvas.left, canvas.bottom - canvas.top);
-    if ww <= 0 || wh <= 0 || cw <= 0 || ch <= 0 { return None; }
-    let l = canvas.left + ((pane.left - work.left) as i64 * cw as i64 / ww as i64) as i32 + gap;
-    let t = canvas.top + ((pane.top - work.top) as i64 * ch as i64 / wh as i64) as i32 + gap;
-    let r = canvas.left + ((pane.right - work.left) as i64 * cw as i64 / ww as i64) as i32 - gap;
-    let b = canvas.top + ((pane.bottom - work.top) as i64 * ch as i64 / wh as i64) as i32 - gap;
-    (r > l && b > t).then_some(RECT { left: l, top: t, right: r, bottom: b })
-}
-
-pub(super) fn app_label(exe: &str, title: &str) -> String {
-    if exe.is_empty() || is_host(exe) {
-        return title.trim().to_string();
-    }
-    let stem = std::path::Path::new(exe).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    if stem.is_empty() {
-        return title.trim().to_string();
-    }
-    let mut chars = stem.chars();
-    chars.next().map_or_else(String::new, |c| c.to_uppercase().collect::<String>() + chars.as_str())
-}
-
-pub(super) unsafe fn group_title(members: &[(HWND, RECT)]) -> String {
-    let mut names: Vec<String> = Vec::new();
-    for &(w, _) in members {
-        let exe = exe_of(w);
-        let name = app_label(&exe, &win_title(w));
-        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-            names.push(name);
-        }
-    }
-    let base = t!("Группа", "Group", ar: "مجموعة", ja: "グループ", pt: "Grupo", zh: "组", es: "Grupo", tw: "群組", uk: "Група", fr: "Groupe", de: "Gruppe", tr: "Grup", pl: "Grupa");
-    if names.is_empty() {
-        format!("{base} ({})", members.len())
-    } else if names.len() == 1 {
-        format!("{base} · {} ({})", names[0], members.len())
-    } else {
-        format!("{base} · {}", names.join(", "))
-    }
-}
-
-thread_local! {
-    pub(super) static DRAG_CARD: Cell<Option<(HWND, i32, i32)>> = const { Cell::new(None) };
-}
-
-pub(super) fn move_card(cards: &mut Vec<PreviewCard>, source: HWND, to: usize) -> bool {
-    let Some(from) = cards.iter().position(|c| c.window_hwnd() == Some(source)) else { return false };
-    if from == to || cards.get(to).and_then(PreviewCard::window_hwnd).is_none() { return false; }
-    let card = cards.remove(from);
-    cards.insert(to, card);
-    true
-}
-
-#[test]
-fn port_move_cards() {
-    let mut cards = vec![PreviewCard::Group { members: vec![], work: RECT::default(), focus: null_mut() }];
-    cards.extend((1..=3).map(|w| PreviewCard::Window(w as HWND)));
-    assert!(!move_card(&mut cards, 1 as HWND, 0));
-    assert!(!move_card(&mut cards, 1 as HWND, 1));
-    assert!(!move_card(&mut cards, 1 as HWND, 99));
-    assert!(!move_card(&mut cards, 99 as HWND, 1));
-    assert!(move_card(&mut cards, 1 as HWND, 3));
-    assert_eq!(cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>(), [2 as HWND, 3 as HWND, 1 as HWND]);
-    assert!(move_card(&mut cards, 1 as HWND, 1));
-    assert_eq!(cards[1].window_hwnd(), Some(1 as HWND));
-    assert!(cards[0].is_group());
-}
-
-pub(super) unsafe fn begin_drag(hwnd: HWND, x: i32, y: i32) {
-    if crate::settings::preferences::get("DragPreviews", 0) != 1 { return; }
-    let source = PV.with_borrow(|p| {
-        let k = card_at(&p.rects, x, y)?;
-        let rect = p.rects.get(k)?;
-        let n = p.tb.get(k).map_or(0, Vec::len);
-        let hit = if n > 0 { tb_hit(rect, n, x, y) } else { media_hit(rect, x, y) };
-        if close_hot(hwnd, rect) || (p.media.get(k).copied().unwrap_or(false) && hit.is_some()) { return None; }
-        p.cards.get(k)?.window_hwnd()
-    });
-    if let Some(w) = source {
-        SetCapture(hwnd);
-        if GetCapture() == hwnd { DRAG_CARD.set(Some((w, x, y))); }
-    }
+    (rects, tw + 2 * pad, th + 2 * pad)
 }

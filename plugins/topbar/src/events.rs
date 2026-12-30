@@ -170,7 +170,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         icon_service::forget_window(w);
     }
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
-        sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
     }
     let bar = BAR.load(Relaxed) as HWND;
@@ -210,9 +209,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             }
             clear_bar_reveal();
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
-            if opt(Opt::NoLang) == 0 {
-                refresh_lang();
-            }
+            refresh_lang();
             true
         }
         _ if PENDING.with_borrow(|pending| pending.full) => return,
@@ -249,7 +246,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     buttons::model::revision().hash(&mut h);
     let p = pal();
     (uncombine(), BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), bar_timer::clock_visible().then(|| clock_texts())).hash(&mut h);
-    (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::FlatBar), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
+    (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| p.revision.hash(&mut h)));
     // Icon pixels are invalidated directly by the tray host, independently of layout.
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.guid, x.hidden).hash(&mut h)));

@@ -35,10 +35,10 @@ fn isolated_switch() {
         assert_eq!(Action::BarRun.label(), label);
         assert_eq!(Action::BarRun.id(), "topbar.run");
         if want == Lang::Uk {
-            assert_eq!(tables::extra("Text file", "Text file"), "Текстовий файл");
-            assert_eq!(tables::extra("Media file", "Media file"), "Медіафайл");
-            assert_eq!(tables::extra("WinRust Notepad", "WinRust Notepad"), "WinRust Блокнот");
-            assert_eq!(tables::extra("File search", "File search"), "Пошук файлів");
+            assert_eq!(tables::extra("Task Manager", "Task Manager"), "Диспетчер завдань");
+            assert_eq!(tables::extra("File Explorer", "File Explorer"), "Провідник");
+            assert_eq!(tables::extra("Settings", "Settings"), "Параметри");
+            assert_eq!(tables::extra("Shut down", "Shut down"), "Завершити роботу");
         }
     }
 }
