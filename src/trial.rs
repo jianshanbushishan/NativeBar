@@ -1,7 +1,7 @@
 //! Trial state and unit tests for the 15-minute zero-registry sandbox (`[[test]] trial-sandbox`).
 //! Live payload/process orchestration lives in `src/trial_live.rs`.
 use std::{fs, io, path::Path, time::SystemTime};
-use winrust_common::profile::WorkspacePreset;
+use nativebar_common::profile::WorkspacePreset;
 
 pub(crate) const DEFAULT_TRIAL_MINS: u64 = 15;
 
@@ -101,9 +101,7 @@ impl TrialSnapshot {
     /// interrupted between removals, the remaining marker still blocks install.
     pub(crate) fn accept_saved(self, root: &Path) -> io::Result<()> {
         if !self.needs_review() || self.preset.is_none() || Self::read(root, false)? != self {
-            return Err(io::Error::other(winrust_common::t!(
-                "Песочница изменилась. Повторите проверку.", "Trial changed. Review it again.", zh: "试用状态已变更，请重新核对。"
-            )));
+            return Err(io::Error::other(nativebar_common::t!("Trial changed. Review it again.", "试用状态已变更，请重新核对。")));
         }
         if self.interrupted.is_some() { fs::remove_file(root.join("saving"))?; }
         if self.failed.is_some() { fs::remove_file(root.join("save-failed"))?; }
@@ -125,7 +123,7 @@ pub(crate) fn clamp_trial_mins(mins: u64) -> u64 {
 
 /// Returns `None` when the command is not `try`.
 pub(crate) fn parse_try_args(words: &[&str]) -> Option<Result<TrialCmd, &'static str>> {
-    const USAGE: &str = "usage: plugin-launcher try [1..60 | --resume | --stop]";
+    const USAGE: &str = "usage: NativeBar-Admin try [1..60 | --resume | --stop]";
     match words {
         ["try"] => Some(Ok(TrialCmd::Start(DEFAULT_TRIAL_MINS))),
         ["try", "--resume"] => Some(Ok(TrialCmd::Resume)),
@@ -144,9 +142,9 @@ pub(crate) fn touch_audit_lines(program_files: &str, program_data: &str) -> Vec<
     let pf = program_files.trim_end_matches('\\');
     let pd = program_data.trim_end_matches('\\');
     vec![
-        format!(r"{pf}\topbar\topbar.exe, reshell.exe"),
-        format!(r"{pd}\WinRust\style.txt, lang.txt, shortcuts.txt, autodark.txt"),
-        winrust_common::t!("Вход в систему: topbar (обычные права по умолчанию), reshell", "Logon tasks: topbar (standard by default), reshell (watchdog)", zh: "登录任务：topbar（默认普通权限）、reshell（崩溃恢复）", tw: "登入工作：topbar（預設一般權限）、reshell（當機復原）").to_string(),
+        format!(r"{pf}\NativeBar\NativeBar.exe, NativeBarHost.exe"),
+        format!(r"{pd}\NativeBar\style.txt, lang.txt, shortcuts.txt, autodark.txt"),
+        nativebar_common::t!("Logon tasks: NativeBar (standard by default), NativeBarHost (watchdog)", "登录任务：NativeBar（默认普通权限）、NativeBarHost（崩溃恢复）").to_string(),
         "Sandbox Trial (try): 0 registry keys, 0 Program Files, 0 scheduled tasks".to_string(),
     ]
 }
@@ -231,9 +229,9 @@ mod tests {
     fn touch_audit_lists_program_files_program_data_and_tasks() {
         let lines = touch_audit_lines(r"C:\Program Files\", r"C:\ProgramData\");
         assert_eq!(lines.len(), 4);
-        assert!(lines[0].contains(r"C:\Program Files\topbar\topbar.exe"));
-        assert!(lines[1].contains(r"C:\ProgramData\WinRust\"));
-        assert!(lines[2].contains("topbar") && lines[2].contains("reshell"));
+        assert!(lines[0].contains(r"C:\Program Files\NativeBar\NativeBar.exe"));
+        assert!(lines[1].contains(r"C:\ProgramData\NativeBar\"));
+        assert!(lines[2].contains("NativeBar") && lines[2].contains("NativeBarHost"));
         assert!(lines[3].contains("0 registry"));
     }
 }

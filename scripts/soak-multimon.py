@@ -187,10 +187,10 @@ fn soak_secondary() {
                     paint::apps_damage::begin(bar, cr, bar_alpha());
                     let old = SelectObject(dc, fonts[0]);
                     background(dc, cr);
-                    winrust_common::dwrite::begin_text_frame(dc, width, height);
+                    nativebar_common::dwrite::begin_text_frame(dc, width, height);
                     if vert() { vertical::paint_vert(bar, dc, cr, fonts); }
                     else { paint_horiz(bar, dc, cr, fonts); }
-                    winrust_common::dwrite::finish_text_frame();
+                    nativebar_common::dwrite::finish_text_frame();
                     paint::apps_damage::finish(bar, true);
                     SelectObject(dc, old);
                     assert_ne!(GdiFlush(), 0);
@@ -311,7 +311,7 @@ def snapshot_and_build(folder, env):
             out = folder / name
             out.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(name, out)
-    second = folder / "plugins/topbar/src/second"
+    second = folder / "apps/bar/src/second"
     with (second.parent / "icon_service.rs").open("a", encoding="utf8") as stream:
         stream.write(SERVICE)
     with (second.parent / "main.rs").open("a", encoding="utf8") as stream:
@@ -327,7 +327,7 @@ def snapshot_and_build(folder, env):
         path.write_text(text, encoding="utf8")
     with (second / "draw.rs").open("a", encoding="utf8") as stream:
         stream.write(PROBE)
-    contrast = folder / "plugins/topbar/src/icon_contrast.rs"
+    contrast = folder / "apps/bar/src/icon_contrast.rs"
     text = contrast.read_text(encoding="utf8")
     call = """draw_app(preferred(icon, size, false), icon, |actual| {
         DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
@@ -354,12 +354,12 @@ def snapshot_and_build(folder, env):
     ipc.write_text(text[:start] + '\n    Some(std::env::var_os("WR_BENCH_ROOT").unwrap().into())'
                    + text[end:], encoding="utf8")
     cmd = ["cargo", "test", "--offline", "--locked", "--release", "--manifest-path",
-           str(folder / "Cargo.toml"), "-p", "topbar", "--bin", "topbar",
+           str(folder / "Cargo.toml"), "-p", "NativeBar", "--bin", "NativeBar",
            "--no-run", "--message-format=json-render-diagnostics", "-j", "3"]
     artifacts = [json.loads(line) for line in subprocess.check_output(cmd, env=env).splitlines()]
     executable, = [m["executable"] for m in artifacts
                    if m.get("reason") == "compiler-artifact" and m.get("executable")
-                   and m["profile"]["test"] and m["target"]["name"] == "topbar"]
+                   and m["profile"]["test"] and m["target"]["name"] == "NativeBar"]
     return shutil.copyfile(executable, folder / "secondary-test.exe")
 
 
@@ -378,12 +378,12 @@ def main():
     log = target / f"soak-multimon-{mode}{args.seconds}s-{stamp}.log"
     with tempfile.TemporaryDirectory(dir=target, prefix="soak-multimon-") as tmp:
         root = Path(tmp)
-        (root / "user/WinRust").mkdir(parents=True)
+        (root / "user/NativeBar").mkdir(parents=True)
         (root / "shared").mkdir()
         env = dict(os.environ, WR_BENCH_ROOT=str(root), WR_SECONDS=str(args.seconds),
                    WR_INJECT=str(int(args.inject_draw_failures)),
                    APPDATA=str(root / "user"), LOCALAPPDATA=str(root / "user"),
-                   WINRUST_SHORTCUTS=str(root / "user/WinRust/shortcuts.txt"),
+                   NATIVEBAR_SHORTCUTS=str(root / "user/NativeBar/shortcuts.txt"),
                    CARGO_TARGET_DIR=str(target / "interaction-build"))
         folder = root / "source"
         probe = snapshot_and_build(folder, env)

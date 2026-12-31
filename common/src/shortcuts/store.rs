@@ -20,12 +20,12 @@ fn now_ms() -> u64 {
 }
 
 pub fn file() -> Option<PathBuf> {
-    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join(r"user\WinRust\shortcuts.txt")); }
-    if let Some(p) = std::env::var_os("WINRUST_SHORTCUTS") {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join(r"user\NativeBar\shortcuts.txt")); }
+    if let Some(p) = std::env::var_os("NATIVEBAR_SHORTCUTS") {
         return Some(p.into());
     }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()));
-    Some(base.join("WinRust").join("shortcuts.txt"))
+    Some(base.join("NativeBar").join("shortcuts.txt"))
 }
 
 static TABLE: [AtomicU32; ALL.len()] = [const { AtomicU32::new(u32::MAX) }; ALL.len()];
@@ -77,7 +77,7 @@ pub fn msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
     match M.load(Relaxed) {
         0 => {
-            let n: Vec<u16> = "WinRustShortcutsChanged\0".encode_utf16().collect();
+            let n: Vec<u16> = "NativeBarShortcutsChanged\0".encode_utf16().collect();
             let m = unsafe { RegisterWindowMessageW(n.as_ptr()) };
             M.store(m, Relaxed);
             m
@@ -108,7 +108,7 @@ impl Drop for SaveLock {
 }
 
 pub(crate) fn lock_save() -> Result<SaveLock, String> {
-    let name: Vec<u16> = "Local\\WinRust-ShortcutsSave\0".encode_utf16().collect();
+    let name: Vec<u16> = "Local\\NativeBar-ShortcutsSave\0".encode_utf16().collect();
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if h.is_null() {
         return Err("shortcuts save lock: CreateMutexW failed".into());

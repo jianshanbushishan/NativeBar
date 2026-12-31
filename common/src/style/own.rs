@@ -1,4 +1,4 @@
-//! Per-menu style choice parsed from `WinRust\folder-style.txt` (used by the bar desktop context menu).
+//! Per-menu style choice parsed from `NativeBar\folder-style.txt` (used by the bar desktop context menu).
 use super::{ALL, Style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

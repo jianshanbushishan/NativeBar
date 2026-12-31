@@ -1,6 +1,6 @@
 //! Per-user Start menu appearance preferences shared by topbar and rust-settings.
 //!
-//! The old grid switch lived only in `%APPDATA%\topbar-start-grid.txt` and was read once by topbar. The typed file here
+//! The old grid switch lived only in `%APPDATA%\nativebar-start-grid.txt` and was read once by topbar. The typed file here
 //! is the new source of truth; when it is absent its layout is migrated from that legacy value. `broadcast()` tells a
 //! running topbar to reload immediately, while a modified-time check on the reader side is the fallback.
 
@@ -142,12 +142,12 @@ fn roaming() -> Option<PathBuf> {
     crate::ipc::sandbox_config_root().map(|root| root.join("user")).or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
 }
 
-/// `%APPDATA%\WinRust\start-menu.txt`.
-pub fn path() -> Option<PathBuf> { roaming().map(|a| a.join("WinRust").join("start-menu.txt")) }
+/// `%APPDATA%\NativeBar\start-menu.txt`.
+pub fn path() -> Option<PathBuf> { roaming().map(|a| a.join("NativeBar").join("start-menu.txt")) }
 
-/// Layout saved by the old topbar-only setting, before the typed preferences file existed.
+/// Layout saved by the old nativebar-only setting, before the typed preferences file existed.
 fn legacy_layout() -> StartLayout {
-    let Some(p) = roaming().map(|a| a.join("topbar-start-grid.txt")) else { return StartLayout::List };
+    let Some(p) = roaming().map(|a| a.join("nativebar-start-grid.txt")) else { return StartLayout::List };
     match std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
         Some(1) => StartLayout::Grid,
         _ => StartLayout::List,
@@ -179,7 +179,7 @@ pub fn save(prefs: &StartPrefs) -> bool {
 fn changed_message() -> u32 {
     static MSG: OnceLock<u32> = OnceLock::new();
     *MSG.get_or_init(|| unsafe {
-        let name: Vec<u16> = "WinRust.StartMenuChanged\0".encode_utf16().collect();
+        let name: Vec<u16> = "NativeBar.StartMenuChanged\0".encode_utf16().collect();
         windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(name.as_ptr())
     })
 }

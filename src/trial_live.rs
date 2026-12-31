@@ -5,15 +5,15 @@ use windows_sys::Win32::{
     System::RemoteDesktop::ProcessIdToSessionId,
     UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowThreadProcessId, IsWindowVisible},
 };
-use winrust_common::{ipc, launch, proc, profile::{self, WorkspacePreset}, t, tf};
+use nativebar_common::{ipc, launch, proc, profile::{self, WorkspacePreset}, t, tf};
 
 fn trial_exe_path() -> PathBuf {
-    ipc::sandbox_trial_dir().join("topbar.exe")
+    ipc::sandbox_trial_dir().join("NativeBar.exe")
 }
 
 fn user_files<T>(f: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
     launch::as_user(f).ok_or_else(|| {
-        t!("Нет пользователя рабочего стола.", "Cannot access the desktop user's files.", zh: "无法访问当前桌面用户的试用文件。").to_string()
+        t!("Cannot access the desktop user's files.", "无法访问当前桌面用户的试用文件。").to_string()
     })?.map_err(|e| e.to_string())
 }
 
@@ -31,7 +31,7 @@ fn profile_lock() -> Result<(install::Operation, fs::File), String> {
         fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0)
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).open(path)
     }).and_then(Result::ok).ok_or_else(|| {
-        t!("Не удалось заблокировать настройки. Повторите попытку.", "Cannot lock the profile. Close other setup windows and retry.", zh: "无法锁定配置，请关闭其他安装窗口后重试。").to_string()
+        t!("Cannot lock the profile. Close other setup windows and retry.", "无法锁定配置，请关闭其他安装窗口后重试。").to_string()
     })?;
     Ok((operation, guard))
 }
@@ -46,7 +46,7 @@ fn trial_pid(pid: u32) -> bool {
 }
 
 fn bar_window_pid() -> Option<u32> {
-    let class = crate::wide("topbar");
+    let class = crate::wide("NativeBar");
     let mut pid = 0;
     unsafe {
         let hwnd = FindWindowW(class.as_ptr(), null());
@@ -71,11 +71,11 @@ pub(crate) fn snapshot(running: bool) -> Result<TrialSnapshot, String> {
 }
 
 fn changed() -> String {
-    t!("Состояние изменилось. Вернитесь для проверки.", "Setup state changed. Go back to check it again.", zh: "安装或试用状态已变更，请返回主界面重新检查。").into()
+    t!("Setup state changed. Go back to check it again.", "安装或试用状态已变更，请返回主界面重新检查。").into()
 }
 
 fn check_trial(expected: Option<TrialSnapshot>) -> Result<TrialSnapshot, String> {
-    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())? { return Err(changed()); }
+    if bar_dir().join("NativeBar.exe").try_exists().map_err(|e| e.to_string())? { return Err(changed()); }
     let current = snapshot(bar_window_pid().is_some_and(trial_pid))?;
     if expected.is_some_and(|seen| seen != current) { return Err(changed()); }
     Ok(current)
@@ -85,7 +85,7 @@ fn instances() -> (Vec<u32>, bool) {
     let mut ours = Vec::new();
     let mut other = false;
     let mine = session(std::process::id());
-    for pid in proc::pids("topbar.exe") {
+    for pid in proc::pids("NativeBar.exe") {
         if mine.is_none() || session(pid) != mine {
             continue;
         }
@@ -103,7 +103,7 @@ fn instances() -> (Vec<u32>, bool) {
     (ours, other || mine.is_none())
 }
 
-/// A hidden Explorer taskbar, a missing shell, or WinRust's own Shell_TrayWnd
+/// A hidden Explorer taskbar, a missing shell, or NativeBar's own Shell_TrayWnd
 /// proxy cannot be accepted as evidence of recovery.
 pub(crate) fn stock_restored() -> bool {
     let mut primary = false;
@@ -122,7 +122,7 @@ pub(crate) fn stock_restored() -> bool {
         }
     }
     primary && crate::user_roaming_appdata().is_some_and(|dir| {
-        dir.join("topbar-taskbar-state.txt").try_exists().is_ok_and(|exists| !exists)
+        dir.join("nativebar-taskbar-state.txt").try_exists().is_ok_and(|exists| !exists)
     })
 }
 
@@ -132,22 +132,22 @@ fn recovery_state() -> Recovery {
 }
 
 fn payload_bytes() -> Result<Vec<u8>, String> {
-    if let Some(src) = disk_payload().map(|d| d.join("topbar.exe")).filter(|p| p.is_file()) {
+    if let Some(src) = disk_payload().map(|d| d.join("NativeBar.exe")).filter(|p| p.is_file()) {
         return fs::read(&src).map_err(|e| format!("{}: {e}", src.display()));
     }
-    PAYLOAD.iter().find(|(n, _)| *n == "topbar.exe")
+    PAYLOAD.iter().find(|(n, _)| *n == "NativeBar.exe")
         .map(|(_, b)| b.to_vec())
-        .ok_or_else(|| t!("нет topbar.exe в сборке", "topbar.exe is missing from the build", zh: "构建中缺少 topbar.exe").to_string())
+        .ok_or_else(|| t!("NativeBar.exe is missing from the build", "构建中缺少 NativeBar.exe").to_string())
 }
 
 fn write_payload() -> Result<(), String> {
     let bytes = payload_bytes()?;
     let exe = trial_exe_path();
-    user_files(|| winrust_common::style::write_atomic_bytes(&exe, &bytes))
+    user_files(|| nativebar_common::style::write_atomic_bytes(&exe, &bytes))
 }
 
 fn conflict() -> String {
-    t!("Запущен другой экземпляр topbar.", "Another topbar instance is active. Stop it before retrying.", zh: "另一个任务栏实例正在运行。请先关闭该实例再重试。").into()
+    t!("Another NativeBar instance is active. Stop it before retrying.", "另一个任务栏实例正在运行。请先关闭该实例再重试。").into()
 }
 
 fn cleanup() -> Result<(), String> {
@@ -168,21 +168,13 @@ pub(crate) fn start_trial(mins: u64) -> Result<String, String> {
 
 pub(crate) fn start_with_preset(mins: u64, preset: WorkspacePreset) -> Result<String, String> {
     let _lock = profile_lock()?;
-    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())? {
-        return Err(t!(
-            "topbar уже установлен: песочница доступна только до установки.",
-            "topbar is already installed; sandbox trial is only for fresh systems.",
-            zh: "topbar 已安装；零注册表沙盒试用仅适用于未安装状态。"
-        ).into());
+    if bar_dir().join("NativeBar.exe").try_exists().map_err(|e| e.to_string())? {
+        return Err(t!("NativeBar is already installed; sandbox trial is only for fresh systems.", "NativeBar 已安装；零注册表沙盒试用仅适用于未安装状态。").into());
     }
     let (ours, other) = instances();
     if other { return Err(conflict()); }
     if !ours.is_empty() || active_trial_remaining().is_some() || user_files(|| ipc::sandbox_profile_dir().try_exists())? {
-        return Err(t!(
-            "Сначала возобновите песочницу (try --resume) или остановите её в установщике.",
-            "Trial files already exist. Use try --resume or discard them in Setup.",
-            zh: "已有试用配置。请用 try --resume 继续体验，或在安装器中明确丢弃。"
-        ).into());
+        return Err(t!("Trial files already exist. Use try --resume or discard them in Setup.", "已有试用配置。请用 try --resume 继续体验，或在安装器中明确丢弃。").into());
     }
     write_payload()?;
     profile::prepare_trial(preset).map_err(|e| e.to_string())?;
@@ -197,13 +189,13 @@ pub(crate) fn reopen_studio(expected: Option<TrialSnapshot>) -> Result<String, S
     let _lock = profile_lock()?;
     let seen = check_trial(expected)?;
     if seen.preset.is_none() {
-        return Err(t!("Профиль неполный.", "No complete trial profile is available.", zh: "没有可继续使用的完整试用配置。").into());
+        return Err(t!("No complete trial profile is available.", "没有可继续使用的完整试用配置。").into());
     }
     let (ours, other) = instances();
     if other { return Err(conflict()); }
     if !ours.is_empty() && active_trial_remaining().is_some_and(|n| n > 0) {
         install::open_studio(trial_pid)?;
-        return Ok(t!("Studio открыта.", "Studio opened.", zh: "已打开 Studio。").into());
+        return Ok(t!("Studio opened.", "已打开 Studio。").into());
     }
     stop_and_verify()?;
     let stopped = snapshot(false)?;
@@ -216,24 +208,20 @@ pub(crate) fn reopen_studio(expected: Option<TrialSnapshot>) -> Result<String, S
 
 fn launch_trial(clamped: u64, open_studio: bool) -> Result<String, String> {
     user_files(|| {
-        winrust_common::style::write_atomic_bytes(&ipc::sandbox_profile_dir().join("session"), b"1")?;
+        nativebar_common::style::write_atomic_bytes(&ipc::sandbox_profile_dir().join("session"), b"1")?;
         ipc::write_sandbox_lease(clamped * 60)
     })?;
     if launch::executable_args(&trial_exe_path(), &["--sandbox", &clamped.to_string()]) {
         for _ in 0..100 {
             if bar_window_pid().is_some_and(trial_pid) {
                 if open_studio { install::open_studio(trial_pid)?; }
-                return Ok(tf!(
-                    "Песочница запущена на {} мин.",
-                    "Sandbox trial started for {} min.",
-                    zh: "沙盒试用已启动（{} 分钟）。", clamped
-                ));
+                return Ok(tf!("Sandbox trial started for {} min.", "沙盒试用已启动（{} 分钟）。", clamped));
             }
             thread::sleep(Duration::from_millis(100));
         }
     }
     // Never delete the executable or profile while startup might still be in progress.
-    Err(t!("Запуск не подтверждён. Повторите остановку.", "Trial startup could not be verified. Go back and retry Stop Trial.", zh: "无法确认试用启动。请返回主界面重试停止试用。").into())
+    Err(t!("Trial startup could not be verified. Go back and retry Stop Trial.", "无法确认试用启动。请返回主界面重试停止试用。").into())
 }
 
 /// Verify both process exit and Explorer's taskbar before removing the lease.
@@ -270,11 +258,7 @@ fn stop_and_verify() -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(t!(
-        "Не удалось проверить восстановление панели Windows. Повторите остановку.",
-        "Could not verify trial exit and Explorer taskbar visibility. Trial files were kept. Retry Stop Trial.",
-        zh: "无法确认试用已退出且资源管理器任务栏可见。已保留试用文件，请返回主界面重试停止试用。"
-    ).into())
+    Err(t!("Could not verify trial exit and Explorer taskbar visibility. Trial files were kept. Retry Stop Trial.", "无法确认试用已退出且资源管理器任务栏可见。已保留试用文件，请返回主界面重试停止试用。").into())
 }
 
 pub(crate) fn stop_trial() -> Result<String, String> {
@@ -288,25 +272,17 @@ pub(crate) fn discard_trial(expected: Option<TrialSnapshot>) -> Result<String, S
     let stopped = snapshot(false)?;
     if expected.is_some_and(|seen| seen != stopped) { return Err(changed()); }
     if expected.is_none() && stopped.needs_review() {
-        return Ok(t!(
-            "Панель Windows восстановлена. Проверьте настройки в Studio (try --resume).",
-            "Windows taskbar restored. Trial files kept after a save error. Review with try --resume.",
-            zh: "已恢复 Windows 任务栏。因保存异常，试用文件已保留，请用 try --resume 重新核对。"
-        ).into());
+        return Ok(t!("Windows taskbar restored. Trial files kept after a save error. Review with try --resume.", "已恢复 Windows 任务栏。因保存异常，试用文件已保留，请用 try --resume 重新核对。").into());
     }
     cleanup()?;
-    Ok(t!(
-        "Песочница остановлена, панель задач Windows восстановлена.",
-        "Sandbox trial stopped and Windows taskbar restored.",
-        zh: "沙盒试用已停止，Windows 任务栏已恢复。"
-    ).into())
+    Ok(t!("Sandbox trial stopped and Windows taskbar restored.", "沙盒试用已停止，Windows 任务栏已恢复。").into())
 }
 
 /// A countdown tick is not a request to discard edits. Recheck on the worker:
 /// the window may have disappeared during promotion in another Setup window.
 pub(crate) fn verify_trial_end() -> Result<(), String> {
     let _lock = profile_lock()?;
-    if bar_dir().join("topbar.exe").is_file() { return Ok(()); }
+    if bar_dir().join("NativeBar.exe").is_file() { return Ok(()); }
     let lease = ipc::read_sandbox_lease_remaining_secs();
     if lease != Some(0) && !instances().0.is_empty() {
         // The normal shutdown removes its lease just before destroying the window.
@@ -336,7 +312,7 @@ pub(crate) fn promote_trial(expected: TrialSnapshot) -> Result<String, String> {
     if snapshot(false)? != expected { return Err(changed()); }
     let message = install::install_profile(&operation, None)?;
     if let Err(e) = cleanup() {
-        return Ok(tf!("{} (очистка: {})", "{} (trial cleanup failed: {})", zh: "{}（清理试用文件失败：{}）", message, e));
+        return Ok(tf!("{} (trial cleanup failed: {})", "{}（清理试用文件失败：{}）", message, e));
     }
     Ok(message)
 }
@@ -349,18 +325,14 @@ fn ensure_save_succeeded() -> Result<(), String> {
         thread::sleep(Duration::from_millis(100));
     }
     if pending() || root.join("save-failed").try_exists().unwrap_or(true) {
-        return Err(t!(
-            "Проверьте настройки в Studio и подтвердите их в установщике.",
-            "Trial save incomplete. Review changes in Studio and confirm the saved settings in Setup.",
-            zh: "试用设置保存未完成。请在 Studio 中核对后，回到安装器确认已保存的设置。"
-        ).into());
+        return Err(t!("Trial save incomplete. Review changes in Studio and confirm the saved settings in Setup.", "试用设置保存未完成。请在 Studio 中核对后，回到安装器确认已保存的设置。").into());
     }
     Ok(())
 }
 
 pub(crate) fn install_fresh(preset: WorkspacePreset) -> Result<String, String> {
     let (operation, _trial_guard) = profile_lock()?;
-    if bar_dir().join("topbar.exe").try_exists().map_err(|e| e.to_string())?
+    if bar_dir().join("NativeBar.exe").try_exists().map_err(|e| e.to_string())?
         || active_trial_remaining().is_some() || user_files(|| ipc::sandbox_profile_dir().try_exists())? {
         return Err(changed());
     }

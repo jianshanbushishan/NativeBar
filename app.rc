@@ -1,5 +1,5 @@
 1 ICON "app.ico"
-#ifdef WINRUST_USER_SETUP
+#ifdef NATIVEBAR_USER_SETUP
 1 24 "setup.manifest"
 #else
 1 24 "app.manifest"

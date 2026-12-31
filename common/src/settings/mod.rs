@@ -1,8 +1,8 @@
 //! Opens Windows Settings (`ms-settings:...`) and checks Explorer shell readiness.
 mod explorer;
 
-/// WinRust created this volatile marker to suppress an autostart pass.
-pub const AUTOSTART_SUPPRESSED: &str = "WinRustSuppressed";
+/// NativeBar created this volatile marker to suppress an autostart pass.
+pub const AUTOSTART_SUPPRESSED: &str = "NativeBarSuppressed";
 
 pub use explorer::{
     ensure_explorer_shell, explorer_comes, explorer_ready, explorer_shell,

@@ -1,7 +1,7 @@
 # Install or update the current user's bar. Explorer gives the worker the
 # desktop user's real HKCU even if the caller runs inside a packaged shell.
 param(
-    [Parameter(Mandatory,Position=0)][ValidateSet('topbar')][string]$Name,
+    [Parameter(Mandatory,Position=0)][ValidateSet('nativebar')][string]$Name,
     [switch]$DryRun,
     [switch]$Prebuilt,
     [switch]$Uninstall

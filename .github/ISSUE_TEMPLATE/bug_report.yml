@@ -1,14 +1,14 @@
 name: Bug report
-description: Report a bug or crash in WinRust
+description: Report a bug or crash in NativeBar
 labels: [bug]
 body:
   - type: dropdown
     id: component
     attributes:
       label: Component
-      description: Which part of WinRust is affected?
+      description: Which part of NativeBar is affected?
       options:
-        - topbar
+        - nativebar
         - rust-explorer
         - installer
         - rust-search
@@ -26,7 +26,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: WinRust version
+      label: NativeBar version
       placeholder: e.g. v0.8.7
     validations:
       required: true

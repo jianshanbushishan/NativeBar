@@ -1,14 +1,13 @@
 //! Per-user setup invariants shared with the isolated tests.
 use std::{fs, io::{self, Write}, path::Path};
-use winrust_common::t;
+use nativebar_common::t;
 
-pub(crate) const MARKER: &str = ".winrust-user";
-pub(crate) const OWNER: &[u8] = b"WinRust-user-v1";
-pub(crate) const COMPONENTS: [&str; 2] = ["topbar", "reshell"];
+pub(crate) const MARKER: &str = ".nativebar-user";
+pub(crate) const OWNER: &[u8] = b"NativeBar-user-v1";
+pub(crate) const COMPONENTS: [&str; 2] = ["NativeBar", "NativeBarHost"];
 
 pub(crate) fn invalid() -> String {
-    t!("Проверьте установку и запись восстановления.", "Check the current user installation and recovery record.",
-        zh: "请检查当前用户的安装目录和恢复记录。").into()
+    t!("Check the current user installation and recovery record.", "请检查当前用户的安装目录和恢复记录。").into()
 }
 
 pub(crate) fn create_file(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -37,7 +36,7 @@ pub(crate) fn managed_directory(dir: &Path) -> Result<bool, String> {
 
 /// A lone watchdog identifies a damaged installation only in our own directory.
 pub(crate) fn managed_watchdog(dir: &Path) -> bool {
-    matches!(managed_directory(dir), Ok(true)) && dir.join("reshell.exe").is_file()
+    matches!(managed_directory(dir), Ok(true)) && dir.join("NativeBarHost.exe").is_file()
 }
 
 pub(crate) fn startup_command(dir: &Path, component: &str) -> Result<String, String> {
@@ -54,8 +53,7 @@ pub(crate) fn startup_owned(value: Option<(String, String)>, expected: &str) -> 
     match value {
         None => Ok(false),
         Some((kind, data)) if kind == "REG_SZ" && data.eq_ignore_ascii_case(expected) => Ok(true),
-        _ => Err(t!("Обнаружена другая команда автозапуска.", "An existing startup command belongs to another installation.",
-            zh: "检测到其他安装版本的启动命令，已停止操作以避免覆盖。").into()),
+        _ => Err(t!("An existing startup command belongs to another installation.", "检测到其他安装版本的启动命令，已停止操作以避免覆盖。").into()),
     }
 }
 
@@ -210,15 +208,15 @@ mod tests {
 
     #[test]
     fn watchdog_alone_requires_an_intact_owner_marker_for_repair() {
-        let root = std::env::temp_dir().join(format!("winrust-user-repair-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nativebar-user-repair-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        create_file(&root.join("reshell.exe"), b"guard").unwrap();
+        create_file(&root.join("NativeBarHost.exe"), b"guard").unwrap();
         assert!(!managed_watchdog(&root));
         create_file(&root.join(MARKER), b"unknown").unwrap();
         assert!(!managed_watchdog(&root));
         fs::write(root.join(MARKER), OWNER).unwrap();
         assert!(managed_watchdog(&root));
-        fs::remove_file(root.join("reshell.exe")).unwrap();
+        fs::remove_file(root.join("NativeBarHost.exe")).unwrap();
         assert!(!managed_watchdog(&root));
         fs::remove_file(root.join(MARKER)).unwrap();
         fs::remove_dir(root).unwrap();
@@ -227,7 +225,7 @@ mod tests {
     #[test]
     fn standalone_bundle_stages_both_binaries_without_overwriting_unknown_files() {
         mod bundle { include!(concat!(env!("OUT_DIR"), "/payload.rs")); }
-        let root = std::env::temp_dir().join(format!("winrust-user-bundle-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nativebar-user-bundle-{}", std::process::id()));
         assert!(!managed_directory(&root).unwrap());
         fs::create_dir(&root).unwrap();
         assert!(!managed_directory(&root).unwrap());
@@ -258,8 +256,8 @@ mod tests {
 
     #[test]
     fn zip_installs_use_the_same_marker_and_quoted_run_commands() {
-        assert_eq!((MARKER, OWNER), (".winrust-user", b"WinRust-user-v1".as_slice()));
-        let root = Path::new(r"C:\Users\张 三\AppData\Local\Programs\WinRust\topbar");
+        assert_eq!((MARKER, OWNER), (".nativebar-user", b"NativeBar-user-v1".as_slice()));
+        let root = Path::new(r"C:\Users\张 三\AppData\Local\Programs\NativeBar");
         for component in COMPONENTS {
             let expected = startup_command(root, component).unwrap();
             assert_eq!(expected, format!("\"{}\\{component}.exe\"", root.display()));
@@ -269,7 +267,7 @@ mod tests {
             assert!(startup_owned(Some(("REG_SZ".into(), format!("{expected} --other"))), &expected).is_err());
         }
         assert!(startup_command(root, "other").is_err());
-        assert!(startup_command(Path::new(&"a".repeat(260)), "topbar").is_err());
+        assert!(startup_command(Path::new(&"a".repeat(260)), "NativeBar").is_err());
     }
 
     #[test]

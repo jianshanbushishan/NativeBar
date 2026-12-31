@@ -17,28 +17,28 @@ try {
     . "$PSScriptRoot\user-deployment.ps1"
     $local = [Environment]::GetFolderPath('LocalApplicationData')
     if (!$local -or ![IO.Path]::IsPathRooted($local)) { throw 'Local AppData unavailable.' }
-    $destination = Join-Path $local 'Programs\WinRust\topbar'
-    $mutex = [Threading.Mutex]::new($false, 'Global\WinRust.Topbar.Operation.v1')
+    $destination = Join-Path $local 'Programs\NativeBar'
+    $mutex = [Threading.Mutex]::new($false, 'Global\NativeBar.Operation.v1')
     try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-    if (!$held) { throw 'Another WinRust operation is running.' }
+    if (!$held) { throw 'Another NativeBar operation is running.' }
 
-    $folder = Get-WinRustTaskFolder
-    $conflict = Get-WinRustMachineConflict $folder
+    $folder = Get-NativeBarTaskFolder
+    $conflict = Get-NativeBarMachineConflict $folder
     if ($Mode -eq 'Preview') {
-        $result.message = "Per-user destination $destination. Standard-user logon tasks WinRust.topbar.$userSid and WinRust.reshell.$userSid with no delay. HKCU Run fallback. $conflict"
+        $result.message = "Per-user destination $destination. Standard-user logon tasks NativeBar.$userSid and NativeBarHost.$userSid with no delay. HKCU Run fallback. $conflict"
     } else {
         if ($conflict) { throw $conflict }
         $winlogon = 'HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        $shell = '"' + (Join-Path $destination 'reshell.exe') + '" --shell'
+        $shell = '"' + (Join-Path $destination 'NativeBarHost.exe') + '" --shell'
         $session = $null
         try {
-            if ([Threading.Mutex]::TryOpenExisting('Local\WinRust.Shell.Session.v1', [ref]$session) -or
-                $null -ne [Microsoft.Win32.Registry]::GetValue($winlogon, 'WinRust.PreviousShell', $null) -or
+            if ([Threading.Mutex]::TryOpenExisting('Local\NativeBar.Shell.Session.v1', [ref]$session) -or
+                $null -ne [Microsoft.Win32.Registry]::GetValue($winlogon, 'NativeBar.PreviousShell', $null) -or
                 $shell -eq [Microsoft.Win32.Registry]::GetValue($winlogon, 'Shell', $null)) {
-                throw 'Restore the shell in WinRust Studio and sign out and back in first.'
+                throw 'Restore the shell in NativeBar Studio and sign out and back in first.'
             }
         } finally { if ($session) { $session.Dispose() } }
-        $logon = Invoke-WinRustDeployment $destination (Join-Path $root 'payload') ($Mode -eq 'Remove') $folder
+        $logon = Invoke-NativeBarDeployment $destination (Join-Path $root 'payload') ($Mode -eq 'Remove') $folder
         $result.message = "$Mode succeeded for current user at $destination. $logon"
     }
     $result.ok = $true

@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn working_dir_reads_a_shortcut_file() {
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("winrust-start-in-{}.lnk", std::process::id()));
+        let file = dir.join(format!("nativebar-start-in-{}.lnk", std::process::id()));
         let text = dir.to_string_lossy().to_string();
         std::fs::write(&file, make(&[(0x10, &text)], true)).unwrap();
         assert_eq!(working_dir(&file), Some(dir.clone()));

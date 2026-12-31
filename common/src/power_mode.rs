@@ -138,7 +138,7 @@ mod tests {
         for _ in 0..32 {
             assert_eq!(powrprof_module(), first);
         }
-        assert_eq!(powrprof(b"WinRustNoSuchPowerOverlayExport\0"), None);
+        assert_eq!(powrprof(b"NativeBarNoSuchPowerOverlayExport\0"), None);
         let get_actual = powrprof(b"PowerGetActualOverlayScheme\0");
         assert_eq!(powrprof(b"PowerGetActualOverlayScheme\0"), get_actual);
         let set_active = powrprof(b"PowerSetActiveOverlayScheme\0");

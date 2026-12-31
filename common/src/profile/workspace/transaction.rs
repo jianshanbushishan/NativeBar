@@ -10,9 +10,9 @@ use crate::{
 };
 use std::{collections::HashMap, io};
 
-const TRAY: &str = r"WinRust\tray-rules.txt";
-const LEGACY_TRAY: &str = "topbar-hide-tray-icons.txt";
-const START: &str = r"WinRust\start-menu.txt";
+const TRAY: &str = r"NativeBar\tray-rules.txt";
+const LEGACY_TRAY: &str = "nativebar-hide-tray-icons.txt";
+const START: &str = r"NativeBar\start-menu.txt";
 const COLORS: &str = "colors.txt";
 const LOOKS: &str = "windows-looks.txt";
 const DARK: &str = "autodark.txt";
@@ -358,7 +358,7 @@ impl Setting {
 }
 
 fn conflict(name: &str) -> io::Error {
-    io::Error::other(crate::tf!("Параметр уже изменён: {name}", "Setting changed since this edit: {name}", zh: "设置已被再次修改，无法撤销：{name}"))
+    io::Error::other(crate::tf!("Setting changed since this edit: {name}", "设置已被再次修改，无法撤销：{name}"))
 }
 
 fn restore_slot<T: Copy + Eq>(name: &str, current: &mut T, saved: T, expected: T) -> io::Result<()> {
@@ -555,9 +555,9 @@ mod tests {
         let patch = ConfigPatch::default().style(Style::Dock).opt(Opt::NoClock, 1)
             .autodark(AutoDarkConfig::default()).tray_rule("Chat.exe", Some(TrayRule::Hidden))
             .shortcut(Action::BarHdr, shortcuts::NONE).color(3, 0x123456)
-            .user_file("bar-clock.txt", Some(vec![1, 12, 1, 7]));
+            .user_file("nativebar-clock.txt", Some(vec![1, 12, 1, 7]));
         super::super::write(&store.shared.join("style.txt"), Some(b"")).unwrap();
-        super::super::write(&store.user.join("bar-clock.txt"), Some(&[0xff, 0x00])).unwrap();
+        super::super::write(&store.user.join("nativebar-clock.txt"), Some(&[0xff, 0x00])).unwrap();
         let plan = patch.plan(store).unwrap();
         assert!(plan.len() >= 6);
         for fail_at in 0..plan.len() {
@@ -654,7 +654,7 @@ mod tests {
         let wr1 = ProfileSnapshot::decode(&format!("{header}\n{}\n", crate::install::sha256_hex(header.as_bytes()))).unwrap();
         assert_eq!(ConfigPatch::profile(&wr1).values.len(), 5);
         f.commit(&ConfigPatch::profile(&wr1));
-        let body = "WRP2\nstyle=normal\nopt.IndicatorStyle=2\n";
+        let body = "NBP2\nstyle=normal\nopt.IndicatorStyle=2\n";
         let old = ProfileSnapshot::decode(&format!("{body}sha256={}\n", crate::install::sha256_hex(body.as_bytes()))).unwrap();
         f.commit(&ConfigPatch::profile(&old));
         assert!(f.commit(&original).undo.is_empty());

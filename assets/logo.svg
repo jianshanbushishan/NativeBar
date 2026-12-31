@@ -1,95 +1,84 @@
 <svg
   version="1.1"
-  viewBox="0 0 106 106"
-  width="530"
-  height="530"
+  viewBox="0 0 128 128"
+  width="512"
+  height="512"
   xmlns="http://www.w3.org/2000/svg"
-  xmlns:xlink="http://www.w3.org/1999/xlink"
 >
 <defs>
-  <linearGradient id="win-blue" gradientUnits="userSpaceOnUse" x1="3" y1="3" x2="51" y2="103">
-    <stop offset="0%" stop-color="#2899F5" />
-    <stop offset="52%" stop-color="#0F82E2" />
-    <stop offset="100%" stop-color="#0067C0" />
+  <linearGradient id="nb-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#22D3EE" />
+    <stop offset="48%" stop-color="#0EA5A4" />
+    <stop offset="100%" stop-color="#0E5A7A" />
   </linearGradient>
-  <linearGradient id="rust-copper" gradientUnits="userSpaceOnUse" x1="1" y1="-50" x2="53" y2="50">
-    <stop offset="0%" stop-color="#E66830" />
-    <stop offset="52%" stop-color="#D95724" />
-    <stop offset="100%" stop-color="#B53D14" />
+  <radialGradient id="nb-sheen" cx="28%" cy="14%" r="72%">
+    <stop offset="0%" stop-color="#ECFEFF" stop-opacity="0.38" />
+    <stop offset="55%" stop-color="#67E8F9" stop-opacity="0.08" />
+    <stop offset="100%" stop-color="#67E8F9" stop-opacity="0" />
+  </radialGradient>
+  <linearGradient id="nb-rim" x1="64" y1="6" x2="64" y2="122" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58" />
+    <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.12" />
+    <stop offset="100%" stop-color="#083344" stop-opacity="0.34" />
   </linearGradient>
-  <clipPath id="right">
-    <rect x="1" y="-60" width="59" height="120" />
-  </clipPath>
-  <mask id="rust-shape">
-    <rect x="-60" y="-60" width="120" height="120" fill="black" />
-    <path
-      id="r"
-      fill="white"
-      stroke="white"
-      transform="translate(0.5, 0.5)"
-      stroke-width="1"
-      stroke-linejoin="round"
-      d="
-    M -9,-15 H 4 C 12,-15 12,-7 4,-7 H -9 Z
-    M -40,22 H 0 V 11 H -9 V 3 H 1 C 12,3 6,22 15,22 H 40
-    V 3 H 34 V 5 C 34,13 25,12 24,7 C 23,2 19,-2 18,-2 C 33,-10 24,-26 12,-26 H -35
-    V -15 H -25 V 11 H -40 Z"
-    />
-    <g id="gear">
-      <circle r="43" fill="none" stroke="white" stroke-width="9" />
-      <g id="cogs">
-        <polygon
-          id="cog"
-          fill="white"
-          stroke="white"
-          stroke-width="4"
-          stroke-linejoin="round"
-          points="46,3 51,0 46,-3"
-        />
-        <use xlink:href="#cog" transform="rotate(11.25)" /><use xlink:href="#cog" transform="rotate(22.50)" />
-        <use xlink:href="#cog" transform="rotate(33.75)" /><use xlink:href="#cog" transform="rotate(45.00)" />
-        <use xlink:href="#cog" transform="rotate(56.25)" /><use xlink:href="#cog" transform="rotate(67.50)" />
-        <use xlink:href="#cog" transform="rotate(78.75)" /><use xlink:href="#cog" transform="rotate(90.00)" />
-        <use xlink:href="#cog" transform="rotate(101.25)" /><use xlink:href="#cog" transform="rotate(112.50)" />
-        <use xlink:href="#cog" transform="rotate(123.75)" /><use xlink:href="#cog" transform="rotate(135.00)" />
-        <use xlink:href="#cog" transform="rotate(146.25)" /><use xlink:href="#cog" transform="rotate(157.50)" />
-        <use xlink:href="#cog" transform="rotate(168.75)" /><use xlink:href="#cog" transform="rotate(180.00)" />
-        <use xlink:href="#cog" transform="rotate(191.25)" /><use xlink:href="#cog" transform="rotate(202.50)" />
-        <use xlink:href="#cog" transform="rotate(213.75)" /><use xlink:href="#cog" transform="rotate(225.00)" />
-        <use xlink:href="#cog" transform="rotate(236.25)" /><use xlink:href="#cog" transform="rotate(247.50)" />
-        <use xlink:href="#cog" transform="rotate(258.75)" /><use xlink:href="#cog" transform="rotate(270.00)" />
-        <use xlink:href="#cog" transform="rotate(281.25)" /><use xlink:href="#cog" transform="rotate(292.50)" />
-        <use xlink:href="#cog" transform="rotate(303.75)" /><use xlink:href="#cog" transform="rotate(315.00)" />
-        <use xlink:href="#cog" transform="rotate(326.25)" /><use xlink:href="#cog" transform="rotate(337.50)" />
-        <use xlink:href="#cog" transform="rotate(348.75)" />
-      </g>
-      <g id="mounts">
-        <polygon
-          id="mount"
-          fill="white"
-          stroke="white"
-          stroke-width="6"
-          stroke-linejoin="round"
-          points="-7,-42 0,-35 7,-42"
-        />
-        <use xlink:href="#mount" transform="rotate(72)" /><use xlink:href="#mount" transform="rotate(144)" />
-        <use xlink:href="#mount" transform="rotate(216)" /><use xlink:href="#mount" transform="rotate(288)" />
-      </g>
-    </g>
-    <g id="holes">
-      <circle id="hole" cy="-40" r="3" fill="black" />
-      <use xlink:href="#hole" transform="rotate(72)" /><use xlink:href="#hole" transform="rotate(144)" />
-      <use xlink:href="#hole" transform="rotate(216)" /><use xlink:href="#hole" transform="rotate(288)" />
-    </g>
-  </mask>
+  <linearGradient id="nb-card" x1="64" y1="24" x2="64" y2="68" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+    <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.14" />
+  </linearGradient>
+  <linearGradient id="nb-dock" x1="64" y1="74" x2="64" y2="106" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.97" />
+    <stop offset="100%" stop-color="#E6F7F7" stop-opacity="0.92" />
+  </linearGradient>
+  <linearGradient id="nb-start" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#06B6D4" />
+    <stop offset="100%" stop-color="#0F766E" />
+  </linearGradient>
+  <filter id="nb-shadow" x="-14%" y="-12%" width="128%" height="134%">
+    <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#042F3F" flood-opacity="0.34" />
+  </filter>
+  <filter id="nb-dock-shadow" x="-14%" y="-18%" width="128%" height="150%">
+    <feDropShadow dx="0" dy="4" stdDeviation="3.5" flood-color="#063744" flood-opacity="0.36" />
+  </filter>
 </defs>
 
-<!-- Windows 11: left half (two rounded panes) -->
-<rect x="3" y="3" width="48" height="48" rx="6" fill="url(#win-blue)" />
-<rect x="3" y="55" width="48" height="48" rx="6" fill="url(#win-blue)" />
+<!-- Outer squircle -->
+<g filter="url(#nb-shadow)">
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#nb-bg)" />
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#nb-sheen)" />
+  <rect x="9" y="9" width="110" height="110" rx="27" fill="none" stroke="url(#nb-rim)" stroke-width="2" />
+</g>
 
-<!-- Rust (official artwork): right half only, high-contrast warm Rust copper on both light & dark surfaces -->
-<g transform="translate(53, 53)" clip-path="url(#right)">
-  <rect x="1" y="-56" width="56" height="112" fill="url(#rust-copper)" mask="url(#rust-shape)" />
+<!-- Top specular accent -->
+<path d="M36 10.5H92" stroke="#FFFFFF" stroke-opacity="0.52" stroke-width="2" stroke-linecap="round" />
+
+<!-- Frosted Bento workspace card -->
+<rect x="24" y="25" width="80" height="39" rx="11" fill="url(#nb-card)" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="1.5" />
+<rect x="33" y="35" width="28" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.68" />
+<rect x="33" y="46" width="19" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.38" />
+<!-- Mini Bento metric tile -->
+<rect x="70" y="34" width="25" height="21" rx="6" fill="#083344" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1" />
+<circle cx="82.5" cy="44.5" r="5.5" fill="#CFFAFE" fill-opacity="0.82" />
+
+<!-- Floating NativeBar glass dock -->
+<g filter="url(#nb-dock-shadow)">
+  <rect x="19" y="74" width="90" height="31" rx="11" fill="url(#nb-dock)" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="1.5" />
+
+  <!-- 4-pane Start badge -->
+  <g transform="translate(27, 81.5)">
+    <rect x="0" y="0" width="7.2" height="7.2" rx="2" fill="#22D3EE" />
+    <rect x="8.8" y="0" width="7.2" height="7.2" rx="2" fill="#0EA5A4" />
+    <rect x="0" y="8.8" width="7.2" height="7.2" rx="2" fill="#0EA5A4" />
+    <rect x="8.8" y="8.8" width="7.2" height="7.2" rx="2" fill="url(#nb-start)" />
+  </g>
+
+  <!-- Subtle divider -->
+  <rect x="49.5" y="81.5" width="1.5" height="16" rx="0.75" fill="#94A3B8" fill-opacity="0.45" />
+
+  <!-- 3 app tiles + active indicator pill -->
+  <rect x="57" y="82.2" width="11.5" height="11.5" rx="3.5" fill="#0F766E" />
+  <rect x="58.7" y="96.5" width="8.1" height="3.2" rx="1.6" fill="#06B6D4" />
+
+  <rect x="73" y="82.2" width="11.5" height="11.5" rx="3.5" fill="#64A3AC" fill-opacity="0.82" />
+  <rect x="89" y="82.2" width="11.5" height="11.5" rx="3.5" fill="#99C7CE" fill-opacity="0.78" />
 </g>
 </svg>

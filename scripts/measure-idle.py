@@ -1,4 +1,4 @@
-"""Sample the active topbar without changing the working set or posting UI messages."""
+"""Sample the active NativeBar without changing the working set or posting UI messages."""
 import argparse
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -27,7 +27,7 @@ def check(value):
     return value
 
 def owner():
-    hwnd = wt.HWND(check(user.FindWindowW("topbar", None)))
+    hwnd = wt.HWND(check(user.FindWindowW("NativeBar", None)))
     pid = wt.DWORD()
     tid = check(user.GetWindowThreadProcessId(hwnd, ct.byref(pid)))
     return pid.value, tid
@@ -53,7 +53,7 @@ def sample(proc, thread, pages):
                 working_set=memory.ws, private_commit=memory.commit, faults=memory.faults,
                 reads=io[0], writes=io[1], other_io=io[2], handles=count.value,
                 gdi=user.GetGuiResources(proc, 0), user=user.GetGuiResources(proc, 1),
-                input_idle_ms=idle, panel=int(bool(user.FindWindowW("topbar_fly", None))))
+                input_idle_ms=idle, panel=int(bool(user.FindWindowW("NativeBar_fly", None))))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -71,7 +71,7 @@ def main():
         path = ct.create_unicode_buffer(32768)
         size = wt.DWORD(len(path))
         check(kernel.QueryFullProcessImageNameW(proc, 0, path, ct.byref(size)))
-        if Path(path.value).name.lower() != "topbar.exe":
+        if Path(path.value).name.lower() != "NativeBar.exe":
             raise RuntimeError("unexpected window owner")
         pages = (SIZE * 262144)()
         start = time.perf_counter()

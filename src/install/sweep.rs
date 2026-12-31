@@ -8,33 +8,33 @@ pub(crate) struct Folders {
     pub temp: PathBuf,
 }
 
-/// In `WinRust` and `rs-search`: made by the user, or the only way back from something. Never deleted:
+/// In `NativeBar` and `rs-search`: made by the user, or the only way back from something. Never deleted:
 /// text not saved in Notepad, copies of registry keys, mods, programs from the store.
 const KEEP: [&str; 5] = ["notepad-session", "regedit-backups", "registry-backups", "mods", "store"];
 
 /// Caches and logs: every program makes them again, nobody has set anything in them.
 pub(crate) fn traces(d: &Folders) -> Vec<PathBuf> {
-    let mut v = children(&d.local.join("WinRust"), |n| n.ends_with(".log"));
+    let mut v = children(&d.local.join("NativeBar"), |n| n.ends_with(".log"));
     v.extend(children(&d.local.join("rs-search"), |n| n.ends_with(".bin")));
-    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"reshell\log.txt"), d.temp.join("WinRust-zip")]);
+    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"NativeBar\log.txt"), d.temp.join("NativeBar-zip")]);
     v
 }
 
 /// Settings, reminders and histories: only when the user says so.
 pub(crate) fn settings(d: &Folders) -> Vec<PathBuf> {
-    let mine = |n: &str| n.starts_with("topbar-") && n.ends_with(".txt") || ["bar-clock.txt", "launcher-hotkey.txt", "winrust-desktop-primary.txt", "winrust-settings-native.txt"].contains(&n);
+    let mine = |n: &str| n.starts_with("nativebar-") && n.ends_with(".txt") || ["nativebar-clock.txt", "launcher-hotkey.txt", "nativebar-desktop-primary.txt", "nativebar-settings-native.txt"].contains(&n);
     let mut v = children(&d.roaming, mine);
-    for dir in [d.roaming.join("WinRust"), d.local.join("WinRust")] {
+    for dir in [d.roaming.join("NativeBar"), d.local.join("NativeBar")] {
         v.extend(children(&dir, |n| !KEEP.contains(&n)));
     }
-    v.extend([d.roaming.join("rust-explorer"), d.local.join("rs-shell"), d.local.join("reshell")]);
+    v.extend([d.roaming.join("rust-explorer"), d.local.join("rs-shell")]);
     v
 }
 
 /// Deletes them, then our own folders if nothing is left in them. Returns what could not be deleted.
 pub(crate) fn delete(d: &Folders, paths: &[PathBuf]) -> Vec<String> {
     let failed = paths.iter().filter_map(|p| remove(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
-    for dir in [d.roaming.join("WinRust"), d.local.join("WinRust"), d.local.join("rs-search"), d.local.join("rs-shell"), d.local.join("reshell")] {
+    for dir in [d.roaming.join("NativeBar"), d.local.join("NativeBar"), d.local.join("rs-search"), d.local.join("rs-shell")] {
         let _ = fs::remove_dir(dir); // fails when something is in it
     }
     failed
@@ -60,22 +60,22 @@ mod tests {
     use super::*;
 
     const TRACES: [&str; 7] = [
-        r"local\WinRust\topbar-crash.log", r"local\rs-search\content.bin", r"local\rs-search\index-C.bin", r"local\rs-shell\wallpaper.bmp", r"local\rs-shell\log.txt",
-        r"local\reshell\log.txt", r"temp\WinRust-zip\1-0.done",
+        r"local\NativeBar\nativebar-crash.log", r"local\rs-search\content.bin", r"local\rs-search\index-C.bin", r"local\rs-shell\wallpaper.bmp", r"local\rs-shell\log.txt",
+        r"local\NativeBar\log.txt", r"temp\NativeBar-zip\1-0.done",
     ];
     const SET: [&str; 7] = [
-        r"roaming\topbar-island.txt", r"roaming\launcher-hotkey.txt", r"roaming\WinRust\shortcuts.txt", r"roaming\rust-explorer\window.txt", r"local\WinRust\search-history.tsv",
-        r"local\WinRust\widgets.txt", r"local\reshell\saver_hz.txt",
+        r"roaming\nativebar-island.txt", r"roaming\launcher-hotkey.txt", r"roaming\NativeBar\shortcuts.txt", r"roaming\rust-explorer\window.txt", r"local\NativeBar\search-history.tsv",
+        r"local\NativeBar\widgets.txt", r"local\NativeBar\saver_hz.txt",
     ];
     const OTHERS: [&str; 10] = [
-        r"temp\WinRust-Trial\profile\save-failed",
-        r"local\Other\x.log", r"local\WinRust\notepad-session\1.txt", r"local\WinRust\regedit-backups\a.reg", r"local\WinRust\store\app\a.exe", r"local\rs-search\registry-backups\a.reg",
-        r"roaming\Other\topbar-island.txt", r"roaming\WinRust\mods\own.rhai", r"roaming\notes.txt", r"temp\x.log",
+        r"temp\NativeBar-Trial\profile\save-failed",
+        r"local\Other\x.log", r"local\NativeBar\notepad-session\1.txt", r"local\NativeBar\regedit-backups\a.reg", r"local\NativeBar\store\app\a.exe", r"local\rs-search\registry-backups\a.reg",
+        r"roaming\Other\nativebar-island.txt", r"roaming\NativeBar\mods\own.rhai", r"roaming\notes.txt", r"temp\x.log",
     ];
 
     /// What is left of all of these after `act`.
     fn after(name: &str, act: impl Fn(&Folders) -> Vec<String>) -> (Vec<String>, Vec<&'static str>, Vec<bool>) {
-        let root = std::env::temp_dir().join(format!("winrust-sweep-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nativebar-sweep-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let d = Folders { roaming: root.join("roaming"), local: root.join("local"), temp: root.join("temp") };
         let all: Vec<&str> = TRACES.into_iter().chain(SET).chain(OTHERS).collect();
@@ -85,7 +85,7 @@ mod tests {
         }
         let failed = act(&d);
         let left = all.into_iter().filter(|f| root.join(f).exists()).collect();
-        let dirs = [r"temp\WinRust-zip", r"local\rs-shell", r"local\reshell", r"roaming\rust-explorer"].map(|p| root.join(p).exists()).to_vec();
+        let dirs = [r"temp\NativeBar-zip", r"local\rs-shell", r"roaming\rust-explorer"].map(|p| root.join(p).exists()).to_vec();
         let _ = fs::remove_dir_all(&root);
         (failed, left, dirs)
     }
@@ -94,22 +94,22 @@ mod tests {
     fn traces_go_and_settings_stay() {
         let (failed, left, dirs) = after("traces", |d| delete(d, &traces(d)));
         assert_eq!((failed, left), (vec![], SET.into_iter().chain(OTHERS).collect()));
-        assert_eq!(dirs, [false, false, true, true]);
+        assert_eq!(dirs, [false, false, true]);
     }
 
     #[test]
     fn what_the_user_made_and_what_others_made_stays() {
         let (failed, left, dirs) = after("settings", |d| [delete(d, &traces(d)), delete(d, &settings(d))].concat());
         assert_eq!((failed, left), (vec![], OTHERS.to_vec()));
-        assert_eq!(dirs, [false; 4]);
+        assert_eq!(dirs, [false; 3]);
     }
 
     #[test]
     fn only_trial_operations_may_discard_the_trial() {
-        let root = std::env::temp_dir().join(format!("winrust-sweep-trial-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nativebar-sweep-trial-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let d = Folders { roaming: root.join("roaming"), local: root.join("local"), temp: root.join("temp") };
-        let trial_lease = d.temp.join(r"WinRust-Trial\lease.txt");
+        let trial_lease = d.temp.join(r"NativeBar-Trial\lease.txt");
         fs::create_dir_all(trial_lease.parent().unwrap()).unwrap();
         fs::write(&trial_lease, "999999").unwrap();
         assert_eq!(delete(&d, &traces(&d)), Vec::<String>::new());

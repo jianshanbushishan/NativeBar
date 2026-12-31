@@ -2,7 +2,7 @@
 
 /// Whether a candidate shell process `(rank, same_session)` should replace the current `best`.
 /// Prefers a process in the same session, and within the same session (or both outside it)
-/// prefers a lower `rank` (earlier in `NAMES`, e.g. `explorer.exe` = 0 over `topbar.exe` = 1).
+/// prefers a lower `rank` (earlier in `NAMES`, e.g. `explorer.exe` = 0 over `NativeBar.exe` = 1).
 pub(crate) fn better_shell_candidate(rank: usize, same_session: bool, best: Option<(usize, bool)>) -> bool {
     match best {
         None => true,

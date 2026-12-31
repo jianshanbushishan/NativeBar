@@ -1,5 +1,5 @@
 //! Headless visual, WCAG AA contrast, multi-DPI, and non-overlap audit suite for the
-//! WinRust 1.0 Installer Hub (`[[test]] installer-hub-ui`).
+//! NativeBar 1.0 Installer Hub (`[[test]] installer-hub-ui`).
 
 #[path = "hub.rs"]
 mod hub;
@@ -7,8 +7,8 @@ mod hub;
 mod trial;
 
 use hub::{BarRuntime, HubAction, HubMode, HubState, HUB_H, HUB_W, render_hub};
-use winrust_common::{profile::WorkspacePreset, style::Style};
-use winrust_ui::{RectI, Tokens, headless::audit_scene, render_offscreen};
+use nativebar_common::{profile::WorkspacePreset, style::Style};
+use nativebar_ui::{RectI, Tokens, headless::audit_scene, render_offscreen};
 
 fn trial_mode(remaining_secs: u64, review: bool) -> HubMode {
     let snapshot = trial::TrialSnapshot::sample(WorkspacePreset::DevTopbar, review);
@@ -160,20 +160,20 @@ fn holding_an_activation_key_cannot_confirm_uninstall() {
         let mut hub = HubState::new(HubMode::Fresh, String::new(), "English", sample_lines());
         let first = (scan << 16) | 1;
         for event in std::iter::once(first).chain(std::iter::repeat_n(first | (1 << 30), 60)) {
-            if winrust_ui::focus::first_key_press(event) {
+            if nativebar_ui::focus::first_key_press(event) {
                 assert!(!hub.confirm(HubAction::UninstallArmed));
             }
         }
         assert_eq!(hub.armed, Some(HubAction::UninstallArmed));
-        assert!(winrust_ui::focus::first_key_press(first) && hub.confirm(HubAction::UninstallArmed));
+        assert!(nativebar_ui::focus::first_key_press(first) && hub.confirm(HubAction::UninstallArmed));
     }
 }
 
 fn sample_lines() -> Vec<String> {
     vec![
-        r"C:\Program Files\topbar\topbar.exe, reshell.exe".into(),
-        r"C:\ProgramData\WinRust\style.txt, lang.txt, shortcuts.txt, autodark.txt".into(),
-        "Logon tasks: topbar (standard by default), reshell (watchdog)".into(),
+        r"C:\Program Files\NativeBar\NativeBar.exe, NativeBarHost.exe".into(),
+        r"C:\ProgramData\NativeBar\style.txt, lang.txt, shortcuts.txt, autodark.txt".into(),
+        "Logon tasks: NativeBar (standard by default), NativeBarHost (watchdog)".into(),
         "Sandbox Trial (try): 0 registry keys, 0 Program Files, 0 scheduled tasks".into(),
     ]
 }
@@ -189,8 +189,8 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
         ("installed", HubMode::Installed { stale: false, runtime: BarRuntime::Running }, false),
         ("installed-stale", HubMode::Installed { stale: true, runtime: BarRuntime::MissingGuard }, true),
         ("paused", HubMode::Installed { stale: false, runtime: BarRuntime::Paused }, false),
-        ("working", HubMode::Working { label: "Installing topbar...".into(), close_when_done: true }, false),
-        ("done-ok", HubMode::Done { ok: true, message: "topbar installed.".into() }, false),
+        ("working", HubMode::Working { label: "Installing NativeBar...".into(), close_when_done: true }, false),
+        ("done-ok", HubMode::Done { ok: true, message: "NativeBar installed.".into() }, false),
         ("done-err", HubMode::Done { ok: false, message: "Access denied.".into() }, false),
     ];
 

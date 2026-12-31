@@ -3,7 +3,7 @@
 Checks every non-test Rust source file in the workspace (excluding inline `#[cfg(test)]` blocks):
   - Hard ceiling: 1,200 lines (prevents monolithic regressions while allowing cohesive deep modules).
   - Soft advisory note: > 800 lines (logged as informational, non-blocking).
-  - Layering hygiene: `common/` must not depend on `winrust_ui`, and `crates/winrust-ui` must not
+  - Layering hygiene: `common/` must not depend on `nativebar_ui`, and `crates/nativebar-ui` must not
     launch external `notepad.exe` editors.
 
 Run from the repository root:  python -X utf8 scripts/check-adr-lines.py
@@ -137,10 +137,10 @@ def main():
             errors.append(f'{rel}: {count} lines (ADR-0002 hard ceiling is {HARD_LIMIT})')
         elif count > SOFT_WARN:
             notes.append(f'note: {rel}: {count} lines (above {SOFT_WARN}-line deep-module advisory)')
-        if rel.startswith('common/') and 'winrust_ui' in body:
-            errors.append(f'{rel}: layering violation — common/ must not depend on winrust_ui')
-        if rel.startswith('crates/winrust-ui/') and 'notepad.exe' in body.lower():
-            errors.append(f'{rel}: layering violation — winrust-ui must not shell out to notepad.exe')
+        if rel.startswith('common/') and 'nativebar_ui' in body:
+            errors.append(f'{rel}: layering violation — common/ must not depend on nativebar_ui')
+        if rel.startswith('crates/nativebar-ui/') and 'notepad.exe' in body.lower():
+            errors.append(f'{rel}: layering violation — nativebar-ui must not shell out to notepad.exe')
     for note in notes:
         print(note)
     for error in errors:

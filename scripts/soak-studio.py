@@ -33,19 +33,19 @@ def build(folder):
     start = text.index("{", text.index("pub fn sandbox_config_root()")) + 1
     end = text.index("\n}", start)
     ipc.write_text(text[:start] + '\n    Some(std::env::var_os("WR_STUDIO_ROOT").unwrap().into())' + text[end:], encoding="utf8")
-    wnd = folder / "plugins/topbar/src/settings/wnd.rs"
+    wnd = folder / "apps/bar/src/settings/wnd.rs"
     with wnd.open("a", encoding="utf8") as f:
         f.write("\n#[cfg(test)] mod soak {\n")
         f.write((ROOT / "scripts/probes/studio-soak.rs").read_text(encoding="utf8"))
         f.write("\n}\n")
     cmd = ["cargo", "test", "--offline", "--locked", "--release", "--manifest-path",
-           str(folder / "Cargo.toml"), "-p", "topbar", "--bin", "topbar",
+           str(folder / "Cargo.toml"), "-p", "NativeBar", "--bin", "NativeBar",
            "--no-run", "--message-format=json-render-diagnostics"]
     env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET / "studio-window-build"))
     artifacts = [json.loads(line) for line in subprocess.check_output(cmd, env=env).splitlines()]
     executable, = [m["executable"] for m in artifacts
                    if m.get("reason") == "compiler-artifact" and m.get("executable")
-                   and m["profile"]["test"] and m["target"]["name"] == "topbar"]
+                   and m["profile"]["test"] and m["target"]["name"] == "NativeBar"]
     probe = folder / "interaction-test.exe"
     shutil.copyfile(executable, probe)
     return probe
@@ -78,7 +78,7 @@ def main():
             probe = build(folder)
             shutil.copyfile(probe, cached)
         root = folder / "fixture"
-        (root / "user/WinRust").mkdir(parents=True)
+        (root / "user/NativeBar").mkdir(parents=True)
         (root / "shared").mkdir()
         (root / "temp").mkdir()
         print("Writing", out, flush=True)
@@ -86,8 +86,8 @@ def main():
                    WR_DRAG=str(int(opts.drag)), WR_HOLD=str(opts.hold), WR_TRIM=str(int(opts.trim)),
                    WR_SECONDS=str(opts.seconds), WR_CYCLES=str(opts.cycles), WR_SETTLE=str(opts.settle),
                    APPDATA=str(root/"user"), LOCALAPPDATA=str(root/"user"), TEMP=str(root/"temp"),
-                   TMP=str(root/"temp"), WINRUST_SHORTCUTS=str(root/"user/WinRust/shortcuts.txt"),
-                   WINRUST_STYLE="win11-dark")
+                   TMP=str(root/"temp"), NATIVEBAR_SHORTCUTS=str(root/"user/NativeBar/shortcuts.txt"),
+                   NATIVEBAR_STYLE="win11-dark")
         result = subprocess.run([str(probe), "--exact", "settings::wnd::soak::studio_lifetime", "--nocapture"],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=folder,
                        timeout=120+opts.seconds+opts.cycles*5+opts.hold+opts.settle)

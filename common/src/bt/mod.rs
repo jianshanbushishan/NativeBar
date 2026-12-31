@@ -84,10 +84,6 @@ pub fn endpoint_name(label: &str) -> &str {
         " 免持聽筒",
         " 免持",
         " 立體聲",
-        // Russian
-        " Головной телефон AG Audio",
-        " Головной телефон",
-        " Стерео",
         // Japanese
         " ハンズフリー AG オーディオ",
         " ハンズフリー",
@@ -222,8 +218,6 @@ mod tests {
         assert_eq!(endpoint_name("头戴式耳机（2- Buds FE 免提 AG 音频）"), "Buds FE");
         assert_eq!(endpoint_name("喇叭 (Buds FE 立體聲)"), "Buds FE");
         assert_eq!(endpoint_name("耳機（Buds FE 免持聽筒 AG 音訊）"), "Buds FE");
-        assert_eq!(endpoint_name("Динамики (Buds FE Стерео)"), "Buds FE");
-        assert_eq!(endpoint_name("Гарнитура (Buds FE Головной телефон)"), "Buds FE");
         assert_eq!(endpoint_name("ヘッドセット (Buds FE ハンズフリー AG オーディオ)"), "Buds FE");
         assert_eq!(endpoint_name("헤드셋 (Buds FE 핸즈프리 AG 오디오)"), "Buds FE");
         assert_eq!(endpoint_name("Casque (Buds FE Mains libres AG Audio)"), "Buds FE");

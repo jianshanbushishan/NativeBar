@@ -1,2 +1,2 @@
-#define WINRUST_USER_SETUP
+#define NATIVEBAR_USER_SETUP
 #include "app.rc"

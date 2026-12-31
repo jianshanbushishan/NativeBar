@@ -1,6 +1,6 @@
 //! Win+D without Explorer: minimize every app window, press again to bring the same windows back. `toggle_primary` does
 //! the same for the primary monitor's windows only; `toggle_shortcut` is what the Show desktop shortcut runs, one or the
-//! other by the user's choice. Used by reshell and topbar (keyboard hook) and rs-shell (when it is the shell).
+//! other by the user's choice. Used by NativeBarHost and NativeBar (keyboard hook) and rs-shell (when it is the shell).
 use std::{path::{Path, PathBuf}, sync::Mutex, thread, time::{Duration, Instant}};
 use crate::window_list;
 use windows_sys::{
@@ -229,11 +229,11 @@ fn on_primary(h: HWND) -> bool {
     }
 }
 
-/// `%APPDATA%\winrust-desktop-primary.txt`: when it exists, the Show desktop shortcut (Win+D or its remap) shows the
+/// `%APPDATA%\nativebar-desktop-primary.txt`: when it exists, the Show desktop shortcut (Win+D or its remap) shows the
 /// primary monitor's desktop only (the bar's choice). The menu, the bar's corner and the touchpad always use every
 /// monitor.
 fn primary_marker() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("winrust-desktop-primary.txt"))
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("nativebar-desktop-primary.txt"))
 }
 
 /// True when the Show desktop shortcut works on the primary monitor only.
@@ -293,7 +293,7 @@ fn is_desktop(h: HWND) -> bool {
 }
 
 fn is_desktop_class(c: &str) -> bool {
-    matches!(c, "Progman" | "WorkerW" | "WinRustShellDesktop")
+    matches!(c, "Progman" | "WorkerW" | "NativeBarShellDesktop")
 }
 
 #[cfg(test)]
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn desktop_classes() {
         assert!(super::is_desktop_class("Progman"));
-        assert!(super::is_desktop_class("WinRustShellDesktop"));
+        assert!(super::is_desktop_class("NativeBarShellDesktop"));
         assert!(!super::is_desktop_class("Notepad"));
     }
 
@@ -334,9 +334,9 @@ mod tests {
     #[test]
     fn the_marker_file_is_the_choice() {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("winrust-desktop-primary-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nativebar-desktop-primary-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&dir).unwrap(); // fails if it already exists: never reuse or clear someone else's directory
-        let f = dir.join("winrust-desktop-primary.txt");
+        let f = dir.join("nativebar-desktop-primary.txt");
         assert!(!super::marked(&f)); // every monitor by default
         std::fs::write(&f, "1").unwrap();
         assert!(super::marked(&f));

@@ -1,7 +1,7 @@
 # What the installer code of one plugin mentions: registry keys, services, tasks, processes, paths.
 # Read only, nothing is executed. A search of the source, not a simulation: read the file before relying on it.
-#   install-touches.ps1 topbar
-param([Parameter(Mandatory)][ValidateSet('session', 'topbar', 'trial')][string]$Name)
+#   install-touches.ps1 bar
+param([Parameter(Mandatory)][ValidateSet('session', 'bar', 'trial')][string]$Name)
 $root = Split-Path $PSScriptRoot
 $files = @("$root\src\install\$Name.rs") + @(Get-ChildItem "$root\src\install\$Name\*.rs" -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $kinds = [ordered]@{

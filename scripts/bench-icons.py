@@ -17,9 +17,9 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 (root / "target").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=root / "target", prefix="icons-") as fixture:
-    command = ["cargo", "test", "--locked", "-p", "topbar", "--bin", "topbar"]
+    command = ["cargo", "test", "--locked", "-p", "NativeBar", "--bin", "NativeBar"]
     if "--release" in sys.argv:
         command.append("--release")
     for test in ("bench_icon_handles", "bench_icon_pairs"):
         subprocess.run(command + [f"icon_service::tests::{test}", "--", "--ignored", "--exact", "--nocapture"],
-                       cwd=root, env=dict(os.environ, WINRUST_ICON_FIXTURE=fixture), check=True)
+                       cwd=root, env=dict(os.environ, NATIVEBAR_ICON_FIXTURE=fixture), check=True)

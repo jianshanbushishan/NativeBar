@@ -8,13 +8,13 @@ mod transaction;
 pub use transaction::{Applied, ConfigPatch};
 
 const USER_FILES: &[&str] = &[
-    r"WinRust\tray-rules.txt", r"WinRust\shortcuts.txt", r"WinRust\start-menu.txt",
-    "topbar-hide-tray-icons.txt", "topbar-tray.txt", "topbar-overflow-order.txt",
-    "topbar-bar-monitor.txt", "topbar-primary-only.txt", "topbar-tray-monitors.txt",
-    "topbar-lock.txt", r"WinRust\folder-style.txt", "topbar-start.txt", "topbar-pin-order.txt", "topbar-app-colors.txt",
-    "topbar-todos.txt", "topbar-pomo.txt", "topbar-countdowns.txt", "topbar-note.txt", "topbar-weather.txt",
-    r"WinRust\sticky-notes.txt",
-    "bar-clock.txt", r"WinRust\tiles.txt",
+    r"NativeBar\tray-rules.txt", r"NativeBar\shortcuts.txt", r"NativeBar\start-menu.txt",
+    "nativebar-hide-tray-icons.txt", "nativebar-tray.txt", "nativebar-overflow-order.txt",
+    "nativebar-bar-monitor.txt", "nativebar-primary-only.txt", "nativebar-tray-monitors.txt",
+    "nativebar-lock.txt", r"NativeBar\folder-style.txt", "nativebar-start.txt", "nativebar-pin-order.txt", "nativebar-app-colors.txt",
+    "nativebar-todos.txt", "nativebar-pomo.txt", "nativebar-countdowns.txt", "nativebar-note.txt", "nativebar-weather.txt",
+    r"NativeBar\sticky-notes.txt",
+    "nativebar-clock.txt", r"NativeBar\tiles.txt",
 ];
 
 fn user_files() -> impl Iterator<Item = &'static str> {
@@ -37,7 +37,7 @@ struct Setting {
     value: Option<Vec<u8>>,
 }
 
-const KEYS: &str = r"WinRust\shortcuts.txt";
+const KEYS: &str = r"NativeBar\shortcuts.txt";
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
@@ -89,7 +89,7 @@ pub fn prepare_trial(preset: WorkspacePreset) -> io::Result<()> {
 
 fn seed(root: &Path, shared: &Path, user: &Path, preset: WorkspacePreset) -> io::Result<()> {
     let base = root.join("initial");
-    fs::create_dir_all(root.join(r"user\WinRust"))?;
+    fs::create_dir_all(root.join(r"user\NativeBar"))?;
     write(&root.join("ready"), None)?;
     for (area, name) in catalog() {
         let dir = match area { Area::Shared => shared, Area::User => user };
@@ -189,7 +189,7 @@ fn transact<T>(
     result.map_err(|mut message| {
         for change in changes[..touched].iter().rev() {
             if let Err(e) = put(&change.before) {
-                message.push_str(&crate::tf!("\nОткат {}: {e}", "\nRollback {}: {e}", zh: "\n回滚 {}：{e}", change.before.name));
+                message.push_str(&crate::tf!("\nRollback {}: {e}", "\n回滚 {}：{e}", change.before.name));
             }
         }
         message
@@ -211,7 +211,7 @@ mod tests {
                 keys: Some("custom/keys.txt".into()),
             };
             assert_eq!(store.user_path(KEYS), Path::new("custom/keys.txt"));
-            assert_eq!(store.user_path("topbar-hide-bar-pomo.txt"), store.user.join("topbar-hide-bar-pomo.txt"));
+            assert_eq!(store.user_path("nativebar-hide-bar-pomo.txt"), store.user.join("nativebar-hide-bar-pomo.txt"));
         }
     }
 
@@ -220,12 +220,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wr-profile-{}-{:?}", std::process::id(), std::thread::current().id()));
         let store = SettingsStore { shared: dir.join("shared"), user: dir.join("user"), impersonate: false, keys: None };
         let root = dir.join("trial");
-        let tray = r"WinRust\tray-rules.txt";
-        let keys = r"WinRust\shortcuts.txt";
-        let ind = "topbar-indicator-style.txt";
-        let todo = "topbar-todos.txt";
-        let pomo = "topbar-pomo.txt";
-        let tiles = r"WinRust\tiles.txt";
+        let tray = r"NativeBar\tray-rules.txt";
+        let keys = r"NativeBar\shortcuts.txt";
+        let ind = "nativebar-indicator-style.txt";
+        let todo = "nativebar-todos.txt";
+        let pomo = "nativebar-pomo.txt";
+        let tiles = r"NativeBar\tiles.txt";
         write(&store.user.join(todo), Some(b"original")).unwrap();
         write(&store.user.join(tray), Some("keep".as_bytes())).unwrap();
         write(&store.user.join(keys), Some("".as_bytes())).unwrap();

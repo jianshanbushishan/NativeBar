@@ -9,10 +9,10 @@ use windows_sys::Win32::{
 };
 
 const KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
-const BACKUP: &str = "WinRust.PreviousShell";
+const BACKUP: &str = "NativeBar.PreviousShell";
 const ABSENT: &str = "v1:absent";
-pub const ACTIVE: &str = r"Local\WinRust.Shell.Session.v1";
-pub const LOGOFF: &str = r"Local\WinRust.Shell.Logoff.v1";
+pub const ACTIVE: &str = r"Local\NativeBar.Shell.Session.v1";
+pub const LOGOFF: &str = r"Local\NativeBar.Shell.Logoff.v1";
 
 /// Called only on confirmed WM_ENDSESSION, never during a cancelable query.
 pub fn notify_logoff() {
@@ -30,12 +30,12 @@ pub fn notify_logoff() {
 pub enum State { Off, On, Recovery }
 
 pub fn user_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(launch::known_folder_opt(&FOLDERID_LocalAppData)?).join(r"Programs\WinRust\topbar");
+    let dir = PathBuf::from(launch::known_folder_opt(&FOLDERID_LocalAppData)?).join(r"Programs\NativeBar");
     (dir.is_absolute() && !dir.to_str()?.starts_with(r"\\")).then_some(dir)
 }
 
 fn command(dir: &Path) -> Option<String> {
-    let path = dir.join("reshell.exe");
+    let path = dir.join("NativeBarHost.exe");
     let path = path.to_str()?;
     // Winlogon treats a comma as a command separator.
     if path.contains([',', '"', '%', '\0', '\n', '\r']) || path.encode_utf16().count() > 240 { return None; }
@@ -53,13 +53,13 @@ pub fn installed(dir: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     let plain = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
     let Ok(me) = std::env::current_exe() else { return false };
-    let pair = [dir.join("topbar.exe"), dir.join("reshell.exe")];
-    let marker = dir.join(".winrust-user");
+    let pair = [dir.join("NativeBar.exe"), dir.join("NativeBarHost.exe")];
+    let marker = dir.join(".nativebar-user");
     pair.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(me.as_os_str()))
         && dir.ancestors().take(3).all(plain)
         && pair.iter().all(|p| p.is_file() && plain(p))
-        && plain(&marker) && marker.metadata().is_ok_and(|m| m.is_file() && m.len() == 15)
-        && std::fs::read(marker).is_ok_and(|b| b == b"WinRust-user-v1")
+        && plain(&marker) && marker.metadata().is_ok_and(|m| m.is_file() && m.len() == 17)
+        && std::fs::read(marker).is_ok_and(|b| b == b"NativeBar-user-v1")
         && [install::PENDING, install::DONE, install::Operation::PREPARING, install::Operation::STAGE, ".pending.json"]
             .iter().all(|n| matches!(dir.join(n).try_exists(), Ok(false)))
 }
@@ -115,7 +115,7 @@ fn shell_owns_startup(running: bool, selected: bool, explorer_ready: impl FnOnce
     running || (selected && !explorer_ready())
 }
 
-/// Logon tasks can run before Winlogon starts ReShell. Leave both singletons free
+/// Logon tasks can run before Winlogon starts NativeBarHost. Leave both singletons free
 /// for --shell and its children. Enabling the mode in an existing Explorer session
 /// must still allow a regular bar restart before the user signs out.
 pub fn defer_logon_start(args: &[String]) -> bool {
@@ -177,8 +177,7 @@ fn update(enable: bool, ours: &str) -> Result<(), u32> {
 
 pub fn change(enable: bool) -> Result<(), String> {
     let _guard = install::Operation::acquire()?;
-    let invalid = || crate::t!("Проверьте установку и политику оболочки.", "Check user installation and shell policy.",
-        zh: "请检查用户版安装和桌面策略。").to_owned();
+    let invalid = || crate::t!("Check user installation and shell policy.", "请检查用户版安装和桌面策略。").to_owned();
     let dir = user_dir().ok_or_else(invalid)?;
     if !user_context() || (enable && (!installed(&dir) || !default_shell().unwrap_or(false)
         || crate::policy::read_shell_policy().no_set_taskbar)) { return Err(invalid()); }
@@ -188,8 +187,7 @@ pub fn change(enable: bool) -> Result<(), String> {
 /// Block maintenance while the running desktop or the next sign-in needs this pair.
 pub fn maintenance_guard() -> Result<(), String> {
     if active() || !matches!(read(BACKUP), Ok(None)) || configured() {
-        return Err(crate::t!("Восстановите оболочку в Studio и войдите снова.",
-            "Restore the shell in Studio and sign out and back in first.", zh: "请先在 Studio 还原独立 Shell 并重新登录。").into());
+        return Err(crate::t!("Restore the shell in Studio and sign out and back in first.", "请先在 Studio 还原独立 Shell 并重新登录。").into());
     }
     Ok(())
 }
@@ -210,8 +208,8 @@ mod tests {
 
     #[test]
     fn owns_only_an_implicit_default_and_the_exact_installed_command() {
-        let ours = command(Path::new(r"C:\Users\Test Name\Programs\WinRust\topbar")).unwrap();
-        assert_eq!(ours, r#""C:\Users\Test Name\Programs\WinRust\topbar\reshell.exe" --shell"#);
+        let ours = command(Path::new(r"C:\Users\Test Name\Programs\NativeBar")).unwrap();
+        assert_eq!(ours, r#""C:\Users\Test Name\Programs\NativeBar\NativeBarHost.exe" --shell"#);
         assert_eq!(classify(None, None, &ours), Ok(State::Off));
         assert_eq!(classify(Some(ABSENT), Some(&ours), &ours), Ok(State::On));
         for other in ["", "explorer.exe", "other.exe", &ours] {

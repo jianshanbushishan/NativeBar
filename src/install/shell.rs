@@ -18,7 +18,7 @@ pub(crate) fn child_command(resolved: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(resolved);
     cmd.args(args).creation_flags(0x0800_0000);
     if is_powershell(resolved) {
-        cmd.env("PSModulePath", winrust_common::launch::system_modules());
+        cmd.env("PSModulePath", nativebar_common::launch::system_modules());
     }
     cmd
 }
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn child_command_sets_psmodulepath_only_for_powershell() {
-        let modules = winrust_common::launch::system_modules();
+        let modules = nativebar_common::launch::system_modules();
         let set = |c: &Command| c.get_envs().any(|(k, v)| k == OsStr::new("PSModulePath") && v == Some(OsStr::new(&modules)));
         let args = vec!["-NoProfile".into(), "-Command".into(), "Get-ExecutionPolicy".into()];
         let ps = child_command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", &args);
@@ -75,7 +75,7 @@ mod tests {
             return;
         }
         // Reproduce the PS7 -> PS5.1 module autoload failure with a fake PS7-only Security module ahead of PS5.1's.
-        let tmp = TempDir(std::env::temp_dir().join(format!("winrust-psmod-{}", std::process::id())));
+        let tmp = TempDir(std::env::temp_dir().join(format!("nativebar-psmod-{}", std::process::id())));
         let sec_dir = tmp.0.join("Microsoft.PowerShell.Security");
         fs::create_dir_all(&sec_dir).unwrap();
         fs::write(

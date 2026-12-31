@@ -36,7 +36,7 @@ impl Task<'_> {
     /// The task definition. Normal priority (4): the default 7 gives every child Low I/O priority (#486).
     pub fn xml(&self) -> String {
         // Only a marked machine task records a conscious opt-in to elevation.
-        self.definition(if self.name == "topbar" { Some(SOURCE) } else { None }, true)
+        self.definition(if self.name == "NativeBar" { Some(SOURCE) } else { None }, true)
     }
 
     fn definition(&self, source: Option<&str>, enabled: bool) -> String {
@@ -116,34 +116,34 @@ pub fn delete(name: &str) -> Result<(), String> {
     unsafe { folder.DeleteTask(&BSTR::from(name), 0) }.map_err(|e| format!("task {name}: {e}"))
 }
 
-const SOURCE: &str = "WinRust.Topbar.Logon.v1";
+const SOURCE: &str = "NativeBar.Logon.v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TopbarMode {
+pub enum BarMode {
     Standard,
     LegacyHighest,
     Administrator,
 }
 
-fn classify(highest: bool, source: &str) -> TopbarMode {
+fn classify(highest: bool, source: &str) -> BarMode {
     match (highest, source) {
-        (false, _) => TopbarMode::Standard,
-        (true, SOURCE) => TopbarMode::Administrator,
-        (true, _) => TopbarMode::LegacyHighest,
+        (false, _) => BarMode::Standard,
+        (true, SOURCE) => BarMode::Administrator,
+        (true, _) => BarMode::LegacyHighest,
     }
 }
 
 /// Only a single interactive action for the installed binary and this user is ours.
 /// Never copy an existing action or arguments into a newly elevated task.
-pub fn topbar_mode(exe: &Path, sid: &str) -> Option<TopbarMode> {
+pub fn bar_mode(exe: &Path, sid: &str) -> Option<BarMode> {
     let folder = root().ok()?;
-    let task = unsafe { folder.GetTask(&BSTR::from("topbar")).ok()?.Definition().ok()? };
+    let task = unsafe { folder.GetTask(&BSTR::from("NativeBar")).ok()?.Definition().ok()? };
     action_mode(&task, exe, sid)
 }
 
 use windows::Win32::System::TaskScheduler::{ITaskDefinition, TASK_IGNORE_REGISTRATION_TRIGGERS};
 
-fn action_mode(task: &ITaskDefinition, exe: &Path, sid: &str) -> Option<TopbarMode> {
+fn action_mode(task: &ITaskDefinition, exe: &Path, sid: &str) -> Option<BarMode> {
     use windows::Win32::System::TaskScheduler::{IExecAction, TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_LUA};
     unsafe {
         let principal = task.Principal().ok()?;
@@ -190,7 +190,7 @@ impl LogonSnapshot {
             Ok(task) => {
                 let definition = unsafe { task.Definition() }.map_err(|e| format!("task {name}: {e}"))?;
                 if action_mode(&definition, exe, sid).is_none() {
-                    return Err(format!("task {name}: {}", crate::t!("другая учётная запись или команда", "different user or command", zh: "用户或启动命令不匹配")));
+                    return Err(format!("task {name}: {}", crate::t!("different user or command", "用户或启动命令不匹配")));
                 }
                 Some(definition)
             }
@@ -209,7 +209,7 @@ impl LogonSnapshot {
         Ok(!enabled.as_bool())
     }
 
-    pub fn mode(&self, exe: &Path, sid: &str) -> Option<TopbarMode> {
+    pub fn mode(&self, exe: &Path, sid: &str) -> Option<BarMode> {
         self.previous.as_ref().and_then(|task| action_mode(task, exe, sid))
     }
 
@@ -240,7 +240,7 @@ mod tests {
         let x = Task { name: "x", exe: Path::new(r"C:\x.exe"), args: "", user: None, highest: false, when: When::Logon }.xml();
         let v = VARIANT::default();
         let folder = root().unwrap();
-        let check = |x: &str| match unsafe { folder.RegisterTask(&BSTR::from("WinRust-test-validate"), &BSTR::from(x), TASK_VALIDATE_ONLY.0, &v, &v, TASK_LOGON_SERVICE_ACCOUNT, &v) } {
+        let check = |x: &str| match unsafe { folder.RegisterTask(&BSTR::from("NativeBar-test-validate"), &BSTR::from(x), TASK_VALIDATE_ONLY.0, &v, &v, TASK_LOGON_SERVICE_ACCOUNT, &v) } {
             Err(e) if e.code().is_err() => Err(e),
             _ => Ok(()),
         };
@@ -260,22 +260,22 @@ mod tests {
 
     /// Optional read-only integration check on an installed desktop.
     #[test]
-    #[ignore = "requires an installed Topbar logon task"]
+    #[ignore = "requires an installed NativeBar logon task"]
     fn read_installed_task() {
-        let exe = std::path::PathBuf::from(crate::launch::program_files_dir()).join(r"topbar\topbar.exe");
+        let exe = std::path::PathBuf::from(crate::launch::program_files_dir()).join(r"NativeBar\NativeBar.exe");
         let sid = process_sid(std::process::id()).unwrap();
-        let level = topbar_mode(&exe, &sid).expect("expected this user's installed task");
-        eprintln!("Installed Topbar task: {level:?}");
-        assert_eq!(topbar_mode(&exe.with_file_name("other.exe"), &sid), None);
-        assert_eq!(topbar_mode(&exe, "S-1-5-18"), None);
+        let level = bar_mode(&exe, &sid).expect("expected this user's installed task");
+        eprintln!("Installed NativeBar task: {level:?}");
+        assert_eq!(bar_mode(&exe.with_file_name("other.exe"), &sid), None);
+        assert_eq!(bar_mode(&exe, "S-1-5-18"), None);
     }
 
     #[test]
     fn only_explicit_admin_survives_upgrade() {
-        assert_eq!(classify(true, ""), TopbarMode::LegacyHighest);
-        assert_eq!(classify(true, "other"), TopbarMode::LegacyHighest);
-        assert_eq!(classify(false, SOURCE), TopbarMode::Standard);
-        assert_eq!(classify(true, SOURCE), TopbarMode::Administrator);
+        assert_eq!(classify(true, ""), BarMode::LegacyHighest);
+        assert_eq!(classify(true, "other"), BarMode::LegacyHighest);
+        assert_eq!(classify(false, SOURCE), BarMode::Standard);
+        assert_eq!(classify(true, SOURCE), BarMode::Administrator);
     }
 
     #[test]
@@ -284,11 +284,11 @@ mod tests {
         let sid = process_sid(std::process::id()).unwrap();
         let folder = root().unwrap();
         for highest in [false, true] {
-            let xml = Task { name: "topbar", exe: Path::new(r"C:\Program Files\topbar\topbar.exe"), args: "", user: Some(&sid), highest, when: When::Logon }.xml();
+            let xml = Task { name: "NativeBar", exe: Path::new(r"C:\Program Files\NativeBar\NativeBar.exe"), args: "", user: Some(&sid), highest, when: When::Logon }.xml();
             assert!(xml.contains(SOURCE));
             assert_eq!(xml.contains("HighestAvailable"), highest);
             let v = VARIANT::default();
-            let result = unsafe { folder.RegisterTask(&BSTR::from("WinRust-test-validate"), &BSTR::from(xml), TASK_VALIDATE_ONLY.0, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v) };
+            let result = unsafe { folder.RegisterTask(&BSTR::from("NativeBar-test-validate"), &BSTR::from(xml), TASK_VALIDATE_ONLY.0, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v) };
             if let Err(e) = result { assert!(e.code().is_ok(), "{e}"); }
         }
     }

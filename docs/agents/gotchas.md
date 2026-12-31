@@ -14,7 +14,7 @@ into a private copy of the registry that the real session never sees. HKLM is re
 
 ## Programs that run elevated
 
-`topbar` defaults to a limited interactive logon task. Only the machine installation supports opting in to elevation through Studio.
+`NativeBar` defaults to a limited interactive logon task. Only the machine installation supports opting in to elevation through Studio.
 Only a marked highest-level task for the same user and installed binary carries that choice across updates.
 An elevated task runs without a UAC prompt at logon, using the user's environment and files:
 
@@ -26,7 +26,7 @@ An elevated task runs without a UAC prompt at logon, using the user's environmen
 
 ## The installer cannot run its own tests
 
-`plugin-launcher.exe` has `test = false`: its manifest demands admin, so a test exe could not start from a normal shell. Testable
+`NativeBar-Admin.exe` has `test = false`: its manifest demands admin, so a test exe could not start from a normal shell. Testable
 installer logic lives in modules registered as extra `[[test]]` targets in the root `Cargo.toml` (`selection.rs`, `task.rs`,
 `install/put.rs`, `install/owned.rs`, `install/shell.rs`, `install/sid.rs`, `install/sweep.rs`, `update/swap.rs`, `cli/list.rs`,
 `cli/preview.rs`, `ui/layout.rs`). Such a file may use only `std` and the `t!`/`tf!` macros. Put new pure logic there, not in a file that pulls in the whole `crate::*`.
@@ -40,11 +40,11 @@ and sweeps leftovers on the next run. Do not "fix" this with delete-and-copy.
 
 A console exe started with a console of its own that calls `FreeConsole()` keeps the closed
 console handles as its std handles. `Command` hands them to every child, and each start fails with "The handle is invalid"
-(os error 6). Clear them once (`detach_console` in `ReShell/src/main.rs`), or give each `Command` null stdio.
+(os error 6). Clear them once (`detach_console` in `apps/host/src/main.rs`), or give each `Command` null stdio.
 
 ## Never run what hides the taskbar
 
-`topbar` hides the stock Windows taskbar. Never launch `topbar` directly to "try a change" unless explicitly asked by the user.
+`NativeBar` hides the stock Windows taskbar. Never launch `NativeBar` directly to "try a change" unless explicitly asked by the user.
 
 ## Formatting
 

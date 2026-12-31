@@ -14,9 +14,9 @@ pub(crate) fn current() -> String {
 /// Used to tell whether an installed component differs from the copy this installer carries (the Update page).
 fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
     match plugin {
-        "topbar" => vec![
-            ("topbar.exe", bar_dir().join("topbar.exe")),
-            ("reshell.exe", bar_dir().join("reshell.exe")),
+        "nativebar" => vec![
+            ("NativeBar.exe", bar_dir().join("NativeBar.exe")),
+            ("NativeBarHost.exe", bar_dir().join("NativeBarHost.exe")),
         ],
         _ => vec![],
     }

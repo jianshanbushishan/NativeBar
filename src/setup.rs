@@ -4,8 +4,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 #[macro_use]
-extern crate winrust_common;
-use winrust_common as i18n;
+extern crate nativebar_common;
+use nativebar_common as i18n;
 use std::{
     cell::Cell, fs, mem::zeroed, path::PathBuf, ptr::{null, null_mut},
     sync::{OnceLock, atomic::{AtomicBool, Ordering::Relaxed}}, thread,
@@ -46,7 +46,7 @@ fn user_roaming_appdata() -> Option<PathBuf> {
 fn refresh() {
     let installed = install::has_installation(&bar_dir());
     INSTALLED[0].store(installed, Relaxed);
-    STALE[0].store(installed && update::StaleCheck::new().is_stale("topbar"), Relaxed);
+    STALE[0].store(installed && update::StaleCheck::new().is_stale("nativebar"), Relaxed);
 }
 
 fn destination() -> Option<PathBuf> {
@@ -57,7 +57,7 @@ fn destination() -> Option<PathBuf> {
         let len = (0..).take_while(|&i| *ptr.add(i) != 0).count();
         let root = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(ptr, len)));
         CoTaskMemFree(ptr.cast());
-        root.is_absolute().then(|| root.join(r"Programs\WinRust\topbar"))
+        root.is_absolute().then(|| root.join(r"Programs\NativeBar"))
     }
 }
 
@@ -72,10 +72,8 @@ fn main() {
     let ordinary = !i18n::proc::elevated()
         && unsafe { GetCurrentPackageFullName(&mut 0, null_mut()) } == APPMODEL_ERROR_NO_PACKAGE;
     if !ordinary || destination().is_none_or(|dir| DIRECTORY.set(dir).is_err()) {
-        let message = t!("Запустите установщик обычным двойным щелчком из Проводника.",
-            "Open Setup from File Explorer as a standard user.",
-            zh: "请从文件资源管理器直接双击安装程序，以当前用户的普通权限运行。");
-        unsafe { MessageBoxW(null_mut(), wide(message).as_ptr(), wide("WinRust Setup").as_ptr(), MB_OK | MB_ICONWARNING); }
+        let message = t!("Open Setup from File Explorer as a standard user.", "请从文件资源管理器直接双击安装程序，以当前用户的普通权限运行。");
+        unsafe { MessageBoxW(null_mut(), wide(message).as_ptr(), wide("NativeBar Setup").as_ptr(), MB_OK | MB_ICONWARNING); }
         return;
     }
     unsafe { run_hub_window(); }

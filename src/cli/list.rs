@@ -1,4 +1,4 @@
-//! Formatting for `plugin-launcher list`: aligns the status column dynamically past the longest plugin name.
+//! Formatting for `NativeBar-Admin list`: aligns the status column dynamically past the longest plugin name.
 
 const MIN_GAP: usize = 2;
 
@@ -19,14 +19,14 @@ mod tests {
             .filter_map(|l| l.trim().strip_prefix("name: "))
             .map(|n| n.split(',').next().unwrap().trim_matches('"'))
             .collect();
-        assert_eq!(names, vec!["topbar"], "PLUGINS table not read: {names:?}");
+        assert_eq!(names, vec!["nativebar"], "PLUGINS table not read: {names:?}");
         names
     }
 
     #[test]
     fn every_plugin_name_has_at_least_two_spaces_and_aligned_statuses() {
         let names = plugin_names();
-        let rows: Vec<(&str, &str)> = names.iter().map(|&n| (n, "não instalado")).collect();
+        let rows: Vec<(&str, &str)> = names.iter().map(|&n| (n, "not installed")).collect();
         let formatted = format_rows(&rows);
         assert_eq!(formatted.len(), rows.len());
 
@@ -38,7 +38,7 @@ mod tests {
             assert!(spaces.len() >= MIN_GAP, "too few spaces in {line:?}");
             assert_eq!(name.chars().count() + spaces.len(), expected_col, "misaligned column in {line:?}");
         }
-        assert!(formatted.iter().any(|l| l == "topbar  não instalado"), "{formatted:?}");
+        assert!(formatted.iter().any(|l| l == "nativebar  not installed"), "{formatted:?}");
     }
 
     #[test]

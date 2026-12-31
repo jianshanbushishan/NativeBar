@@ -59,7 +59,7 @@ pub fn shutdown_exe(args: &[&str]) -> io::Result<()> {
         if let Some(code) = child.wait().ok().and_then(|s| s.code()).filter(|&c| c != 0) {
             let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
             let text = wide(&io::Error::from_raw_os_error(code).to_string());
-            unsafe { MessageBoxW(null_mut(), text.as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) };
+            unsafe { MessageBoxW(null_mut(), text.as_ptr(), wide("NativeBar").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) };
         }
     });
     Ok(())

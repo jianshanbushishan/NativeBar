@@ -1,11 +1,11 @@
-//! Shared %ProgramData%\WinRust file paths and atomic ACL-preserving reads/writes.
+//! Shared %ProgramData%\NativeBar file paths and atomic ACL-preserving reads/writes.
 use std::{
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-/// Every shared file under %ProgramData%\WinRust that non-elevated settings apps may update.
+/// Every shared file under %ProgramData%\NativeBar that non-elevated settings apps may update.
 pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
@@ -13,17 +13,17 @@ pub const SHARED_FILES: &[&str] = &[
     "ui-font.txt", "corners.txt",
 ];
 
-/// %ProgramData%\WinRust, where shared look and bar settings live.
+/// %ProgramData%\NativeBar, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("shared")); }
     // Keep shared transactions and the language reader in the same debug fixture.
-    if cfg!(debug_assertions) && let Some(root) = std::env::var_os("WINRUST_TEST_ROOT") {
-        return Some(PathBuf::from(root).join("WinRust"));
+    if cfg!(debug_assertions) && let Some(root) = std::env::var_os("NATIVEBAR_TEST_ROOT") {
+        return Some(PathBuf::from(root).join("NativeBar"));
     }
-    Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
+    Some(PathBuf::from(crate::launch::program_data_dir()).join("NativeBar"))
 }
 
-/// %ProgramData%\WinRust\`name`.
+/// %ProgramData%\NativeBar\`name`.
 pub fn data_file(name: &str) -> Option<PathBuf> {
     data_dir().map(|d| d.join(name))
 }

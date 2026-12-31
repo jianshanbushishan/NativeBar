@@ -1,15 +1,15 @@
 //! Starting things the way the shell does, without relying on Explorer being the shell.
 //!
-//! `explorer.exe <target>` is how WinRust hands most targets over: it starts paths, shortcuts, shell addresses and protocol
+//! `explorer.exe <target>` is how NativeBar hands most targets over: it starts paths, shortcuts, shell addresses and protocol
 //! URIs (`ms-settings:`) with the desktop user's normal, unelevated token. A program is the exception — Explorer treats it
-//! as a path to show, and when Explorer is not the shell (WinRust replaces it: see `rust-explorer`) the command only opens
+//! as a path to show, and when Explorer is not the shell (NativeBar replaces it: see `rust-explorer`) the command only opens
 //! a folder window and Windows never starts the program. That is why "Terminal" in the Win+X menu opened the file manager,
 //! and why the installer's own "start it now" steps started nothing at all.
 //!
 //! [`program`] starts those the way Explorer would. From an elevated caller (the bar runs as admin, so does the installer)
 //! the program gets the session's own token, borrowed from sihost.exe (or Explorer), so it can still ask UAC for more.
 //! `runas /trustlevel:0x20000` made a "basic user" token out of the caller's admin one instead, and UAC cannot raise that:
-//! an app opened from the bar that asked for admin rights got a copy without them, quietly (WinRust Disk relaunched
+//! an app opened from the bar that asked for admin rights got a copy without them, quietly (NativeBar Disk relaunched
 //! itself that way forever). Elevated callers only fall back to `runas /trustlevel` when no session token can be
 //! borrowed; unelevated callers start executables directly (with ShellExecuteW for apps that ask UAC).
 
@@ -411,7 +411,7 @@ mod tests {
         assert!(std::path::Path::new(&e).is_file(), "{e}");
         assert_eq!(std::path::Path::new(&e).parent().and_then(|p| p.to_str()).map(str::to_lowercase), Some(windows_dir().to_lowercase()), "{e}");
         assert_eq!(exe_target(r"C:\Windows\System32\taskmgr.exe"), r"C:\Windows\System32\taskmgr.exe");
-        assert_eq!(exe_target("no-such-winrust-tool.exe"), "no-such-winrust-tool.exe");
+        assert_eq!(exe_target("no-such-nativebar-tool.exe"), "no-such-nativebar-tool.exe");
     }
 
     #[test]
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(explorer_select_arg(r"C:\Program Files\My App\app.exe").as_deref(), Some(r#"/select,"C:\Program Files\My App\app.exe""#));
         assert_eq!(explorer_select_arg(r"C:\Users\Alice\a, b\file.txt").as_deref(), Some(r#"/select,"C:\Users\Alice\a, b\file.txt""#));
         assert_eq!(explorer_select_arg(r"C:\Users\Alice\My Folder\").as_deref(), Some(r#"/select,"C:\Users\Alice\My Folder""#));
-        assert_eq!(explorer_select_arg(r"D:\Projects\WinRust\\\").as_deref(), Some(r#"/select,"D:\Projects\WinRust""#));
+        assert_eq!(explorer_select_arg(r"D:\Projects\NativeBar\\\").as_deref(), Some(r#"/select,"D:\Projects\NativeBar""#));
         assert_eq!(explorer_select_arg(r"C:\").as_deref(), Some(r"/select,C:\"));
         assert_eq!(explorer_select_arg(r"C:\\").as_deref(), Some(r"/select,C:\"));
         assert_eq!(explorer_select_arg(r"\\?\C:\").as_deref(), Some(r"/select,\\?\C:\"));

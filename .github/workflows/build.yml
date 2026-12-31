@@ -27,7 +27,7 @@ jobs:
       fail-fast: false # an ARM64 failure must not cancel the x64 build, or the other way round
       matrix:
         # Run ARM64 only on main pushes and manual runs to halve Windows runner usage on PRs.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"build","os":"windows-latest","artifact":"WinRust"}]' || '[{"name":"build","os":"windows-latest","artifact":"WinRust"},{"name":"build-arm64","os":"windows-11-arm","artifact":"WinRust-arm64"}]') }}
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"build","os":"windows-latest","artifact":"NativeBar"}]' || '[{"name":"build","os":"windows-latest","artifact":"NativeBar"},{"name":"build-arm64","os":"windows-11-arm","artifact":"NativeBar-arm64"}]') }}
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -44,7 +44,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check ADR-0002 deep-module & layering rules
         run: python -X utf8 scripts/check-adr-lines.py
-      - name: Build all (plugins, payload, installer)
+      - name: Build all (apps, payload, installers)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Clippy and tests
         run: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
@@ -53,5 +53,5 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
-            target/release/plugin-launcher.exe
-            target/release/WinRust-Setup.exe
+            target/release/NativeBar-Admin.exe
+            target/release/NativeBar-Setup.exe

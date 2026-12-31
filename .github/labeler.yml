@@ -1,7 +1,7 @@
-topbar:
+nativebar:
   - changed-files:
       - any-glob-to-any-file:
-          - 'plugins/topbar/**'
+          - 'apps/bar/**'
 
 installer:
   - changed-files:
@@ -16,10 +16,10 @@ common:
       - any-glob-to-any-file:
           - 'common/**'
 
-reshell:
+nativebar-host:
   - changed-files:
       - any-glob-to-any-file:
-          - 'ReShell/**'
+          - 'apps/host/**'
 
 i18n:
   - changed-files:

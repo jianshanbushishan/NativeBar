@@ -1,7 +1,7 @@
 //! Replace both installed executables together, retaining the originals until startup is confirmed.
 //! Also a test target. Tests exercise real file operations with a simulated desktop and logon state.
 use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
-use winrust_common::tf;
+use nativebar_common::tf;
 
 /// The unpacked exe is still there. An antivirus may delete it between unpacking and copying; the copy would then fail
 /// with "cannot find the file" next to the destination's name, as if the installed program were missing.
@@ -9,7 +9,7 @@ pub(crate) fn staged(src: &Path) -> Result<(), String> {
     if src.is_file() {
         return Ok(());
     }
-    Err(tf!("{}: распакованного файла нет, возможно, его удалил антивирус", "{}: the unpacked file is gone, an antivirus may have removed it", ar: "{}: اختفى الملف المفكوك ضغطه، وربما أزاله برنامج مكافحة الفيروسات", ja: "{}: 展開したファイルがありません。ウイルス対策ソフトが削除した可能性があります", pt: "{}: o arquivo descompactado sumiu; talvez um antivírus o tenha removido", zh: "{}：解压的文件不见了，可能已被杀毒软件删除", es: "{}: el archivo desempaquetado ya no está; puede que un antivirus lo haya eliminado", de: "{}: Die entpackte Datei fehlt; möglicherweise hat ein Antivirenprogramm sie entfernt", fr: "{} : le fichier décompressé a disparu ; un antivirus l’a peut-être supprimé", tr: "{}: çıkarılan dosya yok; bir antivirüs programı onu silmiş olabilir", tw: "{}：解壓縮的檔案不見了，可能已被防毒軟體刪除", uk: "{}: розпакованого файлу немає, можливо, його видалив антивірус", pl: "{}: rozpakowany plik zniknął, mógł go usunąć antywirus", src.display()))
+    Err(tf!("{}: the unpacked file is gone, an antivirus may have removed it", "{}：解压的文件不见了，可能已被杀毒软件删除", src.display()))
 }
 
 /// Staging and destination are both in Program Files. Never truncate a live executable.
@@ -70,11 +70,11 @@ pub(crate) trait Desktop {
 }
 
 fn changed(path: &Path) -> String {
-    tf!("Изменён файл {}", "Unexpected file state at {}", zh: "文件状态发生变化 {}", path.display())
+    tf!("Unexpected file state at {}", "文件状态发生变化 {}", path.display())
 }
 
 fn backup(root: &Path, index: usize) -> PathBuf {
-    root.join(["WinRust-topbar.previous", "WinRust-reshell.previous"][index])
+    root.join(["NativeBar.previous", "NativeBarHost.previous"][index])
 }
 
 impl Journal {
@@ -210,7 +210,7 @@ pub(crate) fn install_pair(stage: &Path, dir: &Path, desktop: &mut impl Desktop)
 
     if let Err(error) = result {
         journal.rollback(dir, desktop, launched).map_err(|e|
-            tf!("{error}. Ошибка отката: {e}", "{error}. Rollback failed: {e}", zh: "{error}。回滚失败：{e}"))?;
+            tf!("{error}. Rollback failed: {e}", "{error}。回滚失败：{e}"))?;
         return Err(error);
     }
     if let Err(e) = journal.cleanup(dir, &root) { desktop.cleanup_warning(e); }
@@ -223,7 +223,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn dir(n: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("winrust-put-{n}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("nativebar-put-{n}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -244,12 +244,12 @@ mod tests {
     #[test]
     fn a_missing_source_is_named_not_the_installed_copy() {
         let d = dir("gone");
-        let (src, dst) = (d.join("plugin-launcher-tmp-1").join("rust-explorer.exe"), d.join("rust-explorer.exe"));
+        let (src, dst) = (d.join("NativeBar-Admin-tmp-1").join("rust-explorer.exe"), d.join("rust-explorer.exe"));
         fs::write(&dst, b"old").unwrap();
         let e = put(&src, &dst).unwrap_err();
         assert!(e.starts_with(&src.display().to_string()), "{e}");
         assert!(!e.contains(&dst.display().to_string()), "{e}");
-        assert!(e.contains("антивирус"), "tests run in Russian: {e}");
+        assert!(e.contains("antivirus"), "tests run in English: {e}");
         assert_eq!(fs::read(&dst).unwrap(), b"old", "the installed copy is left alone");
         let _ = fs::remove_dir_all(&d);
     }
@@ -331,25 +331,25 @@ mod tests {
         let live = dir(test);
         let stage = live.join("payload");
         fs::create_dir(&stage).unwrap();
-        for name in ["topbar.exe", "reshell.exe"] {
+        for name in ["NativeBar.exe", "NativeBarHost.exe"] {
             if existing { fs::write(live.join(name), format!("old-{name}")).unwrap(); }
             fs::write(stage.join(name), format!("new-{name}")).unwrap();
         }
-        fs::write(live.join("topbar.exe.old"), "unrelated backup").unwrap();
+        fs::write(live.join("NativeBar.exe.old"), "unrelated backup").unwrap();
         (live, stage)
     }
 
     fn verify_pair(live: &Path, version: Option<&str>) {
-        for name in ["topbar.exe", "reshell.exe"] {
+        for name in ["NativeBar.exe", "NativeBarHost.exe"] {
             if let Some(v) = version {
                 assert_eq!(fs::read_to_string(live.join(name)).unwrap(), format!("{v}-{name}"));
             } else {
                 assert!(!live.join(name).exists());
             }
         }
-        assert!(!live.join("topbar.exe.old1").exists());
-        assert!(!live.join("reshell.exe.old").exists());
-        assert_eq!(fs::read_to_string(live.join("topbar.exe.old")).unwrap(), "unrelated backup");
+        assert!(!live.join("NativeBar.exe.old1").exists());
+        assert!(!live.join("NativeBarHost.exe.old").exists());
+        assert_eq!(fs::read_to_string(live.join("NativeBar.exe.old")).unwrap(), "unrelated backup");
     }
 
     #[test]
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn a_missing_second_binary_never_stops_the_running_pair() {
         let (live, stage) = pair("preflight", true);
-        fs::remove_file(stage.join("reshell.exe")).unwrap();
+        fs::remove_file(stage.join("NativeBarHost.exe")).unwrap();
         let mut desktop = Fake::default();
         assert!(install_pair(&stage, &live, &mut desktop).is_err());
         assert!(desktop.events.is_empty());
@@ -379,7 +379,7 @@ mod tests {
     fn a_locked_second_file_rolls_back_the_first_and_resumes() {
         use std::os::windows::fs::OpenOptionsExt;
         let (live, stage) = pair("busy", true);
-        let busy = fs::OpenOptions::new().read(true).share_mode(1).open(live.join("reshell.exe")).unwrap();
+        let busy = fs::OpenOptions::new().read(true).share_mode(1).open(live.join("NativeBarHost.exe")).unwrap();
         let mut desktop = Fake::default();
         assert!(install_pair(&stage, &live, &mut desktop).is_err());
         drop(busy);
@@ -427,7 +427,7 @@ mod tests {
         if let Some(path) = std::env::var_os(CHILD) {
             let live = PathBuf::from(path);
             assert_eq!(live.parent().unwrap(), std::env::temp_dir());
-            assert!(live.file_name().unwrap().to_string_lossy().starts_with("winrust-put-child-"));
+            assert!(live.file_name().unwrap().to_string_lossy().starts_with("nativebar-put-child-"));
             let mut desktop = Fake { fault: "exit-before-commit", ..Fake::default() };
             install_pair(&live.join("payload"), &live, &mut desktop).unwrap();
             panic!("test child must exit without unwinding");
@@ -486,7 +486,7 @@ mod tests {
         assert!(record.rollback(&live, &mut desktop, true).is_err());
         assert!(desktop.events.is_empty());
         assert!(backup(&live, 0).exists());
-        fs::write(live.join(winrust_common::install::PENDING), "WRJ1").unwrap();
+        fs::write(live.join(nativebar_common::install::PENDING), "NBJ1").unwrap();
         assert!(Journal::load(&live).is_err());
         fs::remove_dir_all(live).unwrap();
     }

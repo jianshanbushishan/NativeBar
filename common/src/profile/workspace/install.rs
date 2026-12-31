@@ -89,7 +89,7 @@ impl InstallProfile {
 }
 
 fn conflict(name: &str) -> String {
-    crate::tf!("Изменены настройки {name}", "Settings changed independently in {name}", zh: "设置文件 {name} 已另行修改")
+    crate::tf!("Settings changed independently in {name}", "设置文件 {name} 已另行修改")
 }
 
 const LIMIT: usize = 16 * 1024 * 1024;

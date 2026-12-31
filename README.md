@@ -1,37 +1,37 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
+<p align="center"><img src="assets/logo.svg" alt="NativeBar" width="120"></p>
 
-<h1 align="center">WinRust Bar 1.0</h1>
+<h1 align="center">NativeBar 1.0</h1>
 
 <p align="center"><b>A lightweight, native Win32 taskbar replacement for Windows 10 &amp; 11, written in Rust.</b></p>
 
 <p align="center"><b>English</b> · <a href="README.zh.md">简体中文</a></p>
 
-<p align="center"><img src="docs/screenshots/taskbar.webp" alt="WinRust Taskbar" width="100%"></p>
+<p align="center"><img src="docs/screenshots/taskbar.webp" alt="NativeBar Taskbar" width="100%"></p>
 
 ## What's included
 
 This repository builds a focused, ultra-lightweight taskbar suite consisting of 5 Rust crates (~7 MB native Win32 — zero Electron, zero .NET, zero WebView2):
 
-- **`topbar`** (`plugins/topbar`): native Win32 taskbar replacement.
+- **`NativeBar`** (`apps/bar`): native Win32 taskbar replacement.
   - **Flexible placement**: bottom, top, left, or right screen edge; full-width bar or floating dock; smart auto-hide (hide only when overlapped by a window); per-monitor taskbars.
   - **4 core styles, 12 color themes & 3-Mode AutoDark**: `Normal`, `Dock`, `Win11Light`, `Win11Dark` plus 12 curated color themes, with `Fixed`, `FollowSystem` (echo-guarded), and `Schedule` (custom times or offline sunrise/sunset based on your selected city), plus independent translucency sliders for the Taskbar, Start Menu, and Calendar & Notifications.
-  - **Built-in flyouts & taskbar tools**: Start menu (pinned apps, groups, Bento info cards — Weather, Poetry, Pomodoro, To-Do, Now Playing — instant search, all apps, power menu), resident taskbar **Sticky Notes** (on the left by default, configurable in Studio, `Win+Alt+N` global hotkey, 12 theme-matched colors, floating desktop sticky notes with drag/resize/fold/always-on-top, mouse selection/caret, rich-text formatting & live Markdown, automatic migration from legacy `topbar-note.txt`), taskbar **Pomodoro countdown pill** (vector tomato icon + live `MM:SS`, click to start/pause, toggleable in Studio), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Lunar calendar & Do Not Disturb.
+  - **Built-in flyouts & taskbar tools**: Start menu (pinned apps, groups, Bento info cards — Weather, Poetry, Pomodoro, To-Do, Now Playing — instant search, all apps, power menu), resident taskbar **Sticky Notes** (on the left by default, configurable in Studio, `Win+Alt+N` global hotkey, 12 theme-matched colors, floating desktop sticky notes with drag/resize/fold/always-on-top, mouse selection/caret, rich-text formatting & live Markdown, automatic migration from legacy `nativebar-note.txt`), taskbar **Pomodoro countdown pill** (vector tomato icon + live `MM:SS`, click to start/pause, toggleable in Studio), Quick Settings (Wi-Fi, Bluetooth, Volume & mixer, Brightness, Media SMTC, split 3-mode AutoDark tile), Calendar & Notifications with Lunar calendar & Do Not Disturb.
   - **Taskbar context menus**. Right-click an app icon or an empty area of the taskbar. Hovering or using the arrow keys highlights the entire row in the taskbar’s accent color. Hovering over a window’s × inverts the button colors while keeping the row highlighted. The highlight and check marks follow the taskbar theme even when the menu has its own light or dark background, adjusting for contrast as needed.
   - **Notification previews**. When a long shared opening would make messages from the same app look identical, the calendar shortens it with an ellipsis so you can see where the messages differ. Each notification stays separate.
-  - **Mainland China holidays**. In Simplified Chinese, the calendar marks days off with a light red background and 休, and make-up workdays with a gray 班. Select a date for details. WinRust includes the 2024–2027 schedules, checks [official notices](https://www.gov.cn/zhengce/zuixin/) daily and keeps verified schedules offline. [Updates and caching](docs/calendar-days.md)
+  - **Mainland China holidays**. In Simplified Chinese, the calendar marks days off with a light red background and 休, and make-up workdays with a gray 班. Select a date for details. NativeBar includes the 2024–2027 schedules, checks [official notices](https://www.gov.cn/zhengce/zuixin/) daily and keeps verified schedules offline. [Updates and caching](docs/calendar-days.md)
   - **Using Start**. In the power row and the Win+X menu, **Sign out** follows **Lock** and asks for confirmation. Type an app name or choose All apps. Use ↑/↓ to select, Enter to open and Esc to go back. Start uses registered app IDs for packaged apps it recognizes, so pins keep working across updates. These pins omit “Open file location”. Pinned apps and groups automatically adjust faint monochrome icons for light and dark backgrounds. Color logos keep their original colors. On short screens, scroll the cards with the wheel or Page Up / Page Down. Weather shows observation times for the selected city and displays cached data for up to 24 hours.
-  - **Weather and air quality**. WinRust sends the selected city's coordinates to [Open-Meteo](https://open-meteo.com/en/docs). If the forecast fails, it requests a three-hour forecast from [wttr.in](https://github.com/chubin/wttr.in). No API key is needed.
-  - **Mainland China AQI**. WinRust queries [China National Environmental Monitoring Centre (CNEMC)](https://www.cnemc.cn/sssj/) by city and shows the nearest valid station within 25 km of the selected coordinates. The station name and its Beijing-time observation hour appear separately from the weather timestamp. This reading can differ from the city average. If no station report under two hours old is available, `CN AQI ≈` estimates the [HJ 633–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144441.shtml) index from adjacent hourly [CAMS model values via Open-Meteo](https://open-meteo.com/en/docs/air-quality-api). Other locations show US AQI. A dash means no air data is available.
+  - **Weather and air quality**. NativeBar sends the selected city's coordinates to [Open-Meteo](https://open-meteo.com/en/docs). If the forecast fails, it requests a three-hour forecast from [wttr.in](https://github.com/chubin/wttr.in). No API key is needed.
+  - **Mainland China AQI**. NativeBar queries [China National Environmental Monitoring Centre (CNEMC)](https://www.cnemc.cn/sssj/) by city and shows the nearest valid station within 25 km of the selected coordinates. The station name and its Beijing-time observation hour appear separately from the weather timestamp. This reading can differ from the city average. If no station report under two hours old is available, `CN AQI ≈` estimates the [HJ 633–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144441.shtml) index from adjacent hourly [CAMS model values via Open-Meteo](https://open-meteo.com/en/docs/air-quality-api). Other locations show US AQI. A dash means no air data is available.
   - **Poetry** picks a random entry from the offline collection each time you open Start, skipping the last poem shown. Use the refresh button to see another poem while the menu is open.
   - **Sticky Notes** support click-to-caret, drag/double-click/triple-click selection, Shift/Ctrl navigation, selection-aware `Ctrl+C`/`Ctrl+X`/`Ctrl+V`, an in-window right-click context menu, per-note text undo/redo (`Ctrl+Z`/`Ctrl+Y`), minimalist inline formatting (`B`/`I`/`U`/`S`/Highlight + floating selection bar, `Tx` clear and `MD` cheatsheet), and live Markdown rendering (`# ` heading, `[] ` / `[x] ` interactive checkboxes, `- ` bullet, `1. ` numbered, `> ` quote, and `` `code` ``). Notes save about 250 ms after you stop typing. If loading or saving fails, click the message above the notes list to retry. Edits, pastes and checklist conversions leave the original text intact if the title would exceed 80 characters or the body would exceed 4,000 characters, including Markdown markers. When space runs short, the taskbar temporarily hides Pomodoro first, then Notes. Your preferences stay unchanged and `Win+Alt+N` still opens Notes.
   - **Notes opacity**. In Studio → Appearance → Translucency, adjust **Notes Panel** and **Desktop Notes** separately. Both range from 55% to 100% opacity and default to 100%. The desktop slider applies to all floating notes. The quick presets leave both values unchanged. Windows High Contrast keeps both surfaces opaque.
   - **Saving and updating**. Studio combines edits made during a save. If a save fails, retry or discard the draft. Setup waits for pending writes. After a timeout, check Studio and your note before retrying the update. Use the installer home screen to resume a paused installation.
   - **Window management & tray**: DWM live window previews (with media/thumbbar controls), Jump Lists, OLE drag-and-drop onto taskbar buttons, dynamic 3-state system tray routing (`Bar` / `Overflow` / `Hidden`), Win+X menu.
-  - **WinRust Studio**: compact 6-tab visual settings window built on `winrust-ui` (Appearance & Glass, Layout, Start & Clock, System Tray, Shortcuts, System) with progressive disclosure drawers, unified Location setting (shared by AutoDark Sunrise/Sunset and Start Menu Weather), undo stack (`Ctrl+Z`), inline shortcut recorder with conflict Replace/Swap, Chinese & English language switcher, and plain-language crash recovery status.
-- **`winrust-ui`** (`crates/winrust-ui`): shared native Direct2D/DirectWrite design system with 3-tier WCAG AA/AAA tokens, layout primitives, analytic springs, focus tree, reusable widgets, and headless DIB/PNG/contrast audit helpers.
-- **`reshell`** (`ReShell`): minimal crash-recovery watchdog exposing the `Local\winrust-reshell-heartbeat` mutex that keeps `topbar` alive and restores the stock Windows taskbar if needed.
-- **`winrust-common`** (`common`): shared Win32 helpers, i18n (15 languages), styles, 3-mode `autodark`, `.wrprofile` snapshots & tray rules (`profile`), `ipc`, shortcuts, audio, Bluetooth, and DirectWrite text rendering.
-- **`plugin-launcher`** (`src`): single-file offline Installer & 15-Min Sandbox Trial Hub (GUI built on `winrust-ui` + CLI) embedding `topbar.exe` and `reshell.exe`, with a collapsible System Touch Audit.
+  - **NativeBar Studio**: compact 6-tab visual settings window built on `nativebar-ui` (Appearance & Glass, Layout, Start & Clock, System Tray, Shortcuts, System) with progressive disclosure drawers, unified Location setting (shared by AutoDark Sunrise/Sunset and Start Menu Weather), undo stack (`Ctrl+Z`), inline shortcut recorder with conflict Replace/Swap, Chinese & English language switcher, and plain-language crash recovery status.
+- **`nativebar-ui`** (`crates/nativebar-ui`): shared native Direct2D/DirectWrite design system with 3-tier WCAG AA/AAA tokens, layout primitives, analytic springs, focus tree, reusable widgets, and headless DIB/PNG/contrast audit helpers.
+- **`NativeBarHost`** (`apps/host`): minimal crash-recovery watchdog exposing the `Local\NativeBar-host-heartbeat` mutex that keeps `NativeBar` alive and restores the stock Windows taskbar if needed.
+- **`nativebar-common`** (`common`): shared Win32 helpers, i18n (English & Simplified Chinese), styles, 3-mode `autodark`, `.nbprofile` snapshots & tray rules (`profile`), `ipc`, shortcuts, audio, Bluetooth, and DirectWrite text rendering.
+- **`NativeBar-Admin`** (`src`): single-file offline Installer & 15-Min Sandbox Trial Hub (GUI built on `nativebar-ui` + CLI) embedding `NativeBar.exe` and `NativeBarHost.exe`, with a collapsible System Touch Audit.
 
 ## Styles
 
@@ -44,7 +44,7 @@ This repository builds a focused, ultra-lightweight taskbar suite consisting of 
 Requires Rust 1.95+ (edition 2024) on Windows x64/ARM64.
 
 ```powershell
-# Build both self-contained installers in target\release with topbar.exe and reshell.exe embedded
+# Build both self-contained installers in target\release with NativeBar.exe and NativeBarHost.exe embedded
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 
 # Run clippy (-D warnings) and all unit/integration tests
@@ -58,75 +58,77 @@ python -X utf8 scripts/check-adr-lines.py
 
 ### Current user (recommended)
 
-Double-click **`WinRust-Setup.exe`** in File Explorer. This standalone offline installer runs without administrator rights. Before installation, choose a 15-minute sandbox trial or install directly. The trial restores the Windows taskbar on expiry. Choose **Keep Settings & Install** to carry trial changes over.
+Double-click **`NativeBar-Setup.exe`** in File Explorer. This standalone offline installer runs without administrator rights. Before installation, choose a 15-minute sandbox trial or install directly. The trial restores the Windows taskbar on expiry. Choose **Keep Settings & Install** to carry trial changes over.
 
-Run the same EXE again to update, repair, pause, resume or uninstall. It recognizes existing ZIP installations under `%LOCALAPPDATA%\Programs\WinRust\topbar`. If one of `topbar.exe` and `reshell.exe` is missing, choose **Hot-Update Now** to restore the pair and keep your settings. Uninstall keeps settings and notes. If interrupted, reopen the EXE under the same account and choose recovery. Build output is `target\release\WinRust-Setup.exe`.
+Run the same EXE again to update, repair, pause, resume or uninstall. It recognizes existing ZIP installations under `%LOCALAPPDATA%\Programs\NativeBar`. If one of `NativeBar.exe` and `NativeBarHost.exe` is missing, choose **Hot-Update Now** to restore the pair and keep your settings. Uninstall keeps settings and notes. If interrupted, reopen the EXE under the same account and choose recovery. Build output is `target\release\NativeBar-Setup.exe`.
 
-**Sign-in startup** Both installers schedule `WinRust.topbar.<SID>` and `WinRust.reshell.<SID>` for the current user with standard privileges and no trigger delay. Updating or repairing an older installation removes its Run entries only after both tasks pass verification. If registration fails, Setup cleans up partial tasks and uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for both programs. Manually disabled tasks stay disabled. Setup stops if it cannot verify existing tasks. The bar still waits for Explorer to be ready before appearing.
+**Sign-in startup** Both installers schedule `NativeBar.<SID>` and `NativeBarHost.<SID>` for the current user with standard privileges and no trigger delay. Updating or repairing an older installation removes its Run entries only after both tasks pass verification. If registration fails, Setup cleans up partial tasks and uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for both programs. Manually disabled tasks stay disabled. Setup stops if it cannot verify existing tasks. The bar still waits for Explorer to be ready before appearing.
 
 ### Optional ZIP and scripts
 
-Extract `WinRust-user.zip` and run `Install.cmd` to install or update. Use `Preview.cmd` to check the destination and machine installation conflicts. `Uninstall.cmd` removes the user copy and keeps preferences. From source, run `scripts\package-user.ps1` to build the ZIP, or use the following commands to preview, install or update, and uninstall respectively.
+Extract `NativeBar-user.zip` and run `Install.cmd` to install or update. Use `Preview.cmd` to check the destination and machine installation conflicts. `Uninstall.cmd` removes the user copy and keeps preferences. From source, run `scripts\package-user.ps1` to build the ZIP, or use the following commands to preview, install or update, and uninstall respectively.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -DryRun
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -Uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 nativebar -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 nativebar
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 nativebar -Uninstall
 ```
 
 The script uses the same directory and sign-in method as the EXE. It requests no administrator privileges. An existing machine installation or conflicting logon tasks block the operation. To migrate, remove the old copy once with its original setup and keep preferences. This may require administrator approval. After an interrupted update, keep the directory and backups and rerun the script for recovery.
 
 ### Legacy machine setup and trial
 
-`target\release\plugin-launcher.exe` still requires administrator privileges and installs to Program Files.
+`target\release\NativeBar-Admin.exe` still requires administrator privileges and installs to Program Files.
 
 ```powershell
 # 15-minute zero-registry sandbox trial (leaves registry, Program Files, and Task Scheduler untouched)
-plugin-launcher try
-plugin-launcher try 20
-plugin-launcher try --resume
-plugin-launcher try --stop
+NativeBar-Admin try
+NativeBar-Admin try 20
+NativeBar-Admin try --resume
+NativeBar-Admin try --stop
 
 # Permanent install, preview, and uninstall
-plugin-launcher install topbar --yes
-plugin-launcher update topbar
-plugin-launcher install topbar --dry-run --json
-plugin-launcher uninstall topbar
-plugin-launcher recover
+NativeBar-Admin install nativebar --yes
+NativeBar-Admin update nativebar
+NativeBar-Admin install nativebar --dry-run --json
+NativeBar-Admin uninstall nativebar
+NativeBar-Admin recover
 ```
 
 When a trial expires, Setup keeps its profile. Use `try --resume` to open Studio with the same settings for another 15 minutes. An active trial keeps its original deadline. After an interrupted save, `try --stop` retains the profile. Review the saved settings and confirm them in Setup before installing, or explicitly discard the trial.
 
-If Setup reports an interruption, sign in as the same desktop user and choose recovery in Setup or run `plugin-launcher recover`. Recovery rolls back an unverified replacement, finishes cleanup after verification, or completes an interrupted uninstall. It never repeats optional settings deletion. Leave the temporary `WinRust-topbar.staging` directory, `WinRust-*.previous` backups and `WinRust-topbar` records (`.preparing`, `.recovery`, `.committed`) in Program Files until recovery finishes.
+If Setup reports an interruption, sign in as the same desktop user and choose recovery in Setup or run `NativeBar-Admin recover`. Recovery rolls back an unverified replacement, finishes cleanup after verification, or completes an interrupted uninstall. It never repeats optional settings deletion. Leave the temporary `NativeBar.staging` directory, `NativeBar*.previous` backups and `NativeBar` records (`.preparing`, `.recovery`, `.committed`) in Program Files until recovery finishes.
 
 > [!WARNING]
-> `topbar` hides the native Windows taskbar while running. Stopping the sandbox trial or uninstalling restores the stock Windows taskbar automatically.
+> `NativeBar` hides the native Windows taskbar while running. Stopping the sandbox trial or uninstalling restores the stock Windows taskbar automatically.
 
 ## Studio settings and trials
 
 - During a Studio session, `Ctrl+Z` restores up to 12 successful configuration edits.
-- The clock follows Windows by default. Toggling seconds changes only Topbar.
+- The clock follows Windows by default. Toggling seconds changes only NativeBar.
 - Trial settings, tasks and focus counts use a separate profile. Windows taskbar pins are read-only during trials. Pins with no shortcut file may be absent. After sleep, overdue tasks keep their original reminder time and the focus timer accounts for elapsed time.
 
 ### Windows modes
 
-Open **WinRust Studio → System → Windows modes**. Lite mode and Standalone Shell are off by default. Enable and restore them independently, then sign out and back in. Trials and previews cannot change them. Profiles, factory reset and Ctrl+Z leave them alone.
+Open **NativeBar Studio → System → Windows modes**. Lite mode and Standalone Shell are off by default. You can enable and restore them independently. The result appears at the bottom of Studio for three seconds. After a successful change, sign out and back in. Trials and previews cannot change them. Profiles, factory reset and Ctrl+Z leave them alone.
 
-**Lite mode** requires administrator approval and affects all users. For a per-user installation, approve UAC with the installing account. It disables the [Windows Search interface](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#disablesearch), [File Explorer window preloading](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-fileexplorer#disablefileexplorerprelaunch) and [Widgets](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests). Policy support varies by build. Search requires Windows 11 22H2 or later and preloading requires 24H2 build 26100.8099 or later. WinRust leaves WebView2 and input services installed and does not force system processes to exit. Some processes may still run.
+**Lite mode** requires administrator approval and affects all users. For a per-user installation, approve UAC with the installing account. It disables the [Windows Search interface](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#disablesearch), [File Explorer window preloading](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-fileexplorer#disablefileexplorerprelaunch) and [Widgets](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests). Policy support varies by build. Search requires Windows 11 22H2 or later and preloading requires 24H2 build 26100.8099 or later. NativeBar leaves WebView2 and input services installed and does not force system processes to exit. Some processes may still run.
 
-The first change commits all three policies together with their previous values in `HKLM\SOFTWARE\WinRust\LiteMode`. **Restore** on the Lite mode row reinstates those values, including absence, while preserving subsequent external changes. Restore before uninstalling.
+Both Enable and Restore request elevation. Windows decides whether to show a UAC prompt. If Windows blocks elevation (5), ask your administrator to check the elevation policy. **Read access restricted** means your account can read the backup but cannot verify all policies. **Restore** remains available.
 
-**Native Start menu** is an optional Windows 11 setting, off by default. With Lite mode on, select **Enable** on that row without an additional UAC prompt. It hides the [Recommended or Recent section](https://www.elevenforum.com/t/add-or-remove-recommended-section-on-start-menu-in-windows-11.21508/), [recently added apps](https://www.elevenforum.com/t/add-or-remove-recently-added-apps-on-start-menu-in-windows-11.1157/) and [personalized tips](https://winhancesoftware.org/docs/features/customizations/start-menu/) for your account where supported by the Windows build and Start layout. WinRust Start and recent file preferences for File Explorer and Jump Lists stay unchanged. This does not prevent `StartMenuExperienceHost.exe` from preloading or guarantee memory savings.
+The first change commits all three policies together with their previous values in `HKLM\SOFTWARE\NativeBar\LiteMode`. **Restore** on the Lite mode row reinstates those values, including absence, while preserving subsequent external changes. Restore before uninstalling.
 
-**Native File Explorer** is another optional Windows 11 setting, off by default. With Lite mode on, select **Enable** on that row. No additional UAC prompt is required. File Explorer opens to [This PC](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows) and hides recent files, frequent folders and [cloud content and recommendations](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows) on Home. It also closes the [Preview](https://www.elevenforum.com/t/show-or-hide-preview-pane-in-file-explorer-in-windows-11.1776/) and [Details](https://www.elevenforum.com/t/show-or-hide-details-pane-in-file-explorer-in-windows-11.1774/) panes. Thumbnails, file history and the current shell stay intact. WinRust does not restart Explorer or periodically trim memory. Memory savings depend on your Windows build and usage and are not guaranteed.
+**Native Start menu** is an optional Windows 11 setting, off by default. With Lite mode on, select **Enable** on that row without an additional UAC prompt. It hides the [Recommended or Recent section](https://www.elevenforum.com/t/add-or-remove-recommended-section-on-start-menu-in-windows-11.21508/), [recently added apps](https://www.elevenforum.com/t/add-or-remove-recently-added-apps-on-start-menu-in-windows-11.1157/) and [personalized tips](https://winhancesoftware.org/docs/features/customizations/start-menu/) for your account where supported by the Windows build and Start layout. NativeBar Start and recent file preferences for File Explorer and Jump Lists stay unchanged. This does not prevent `StartMenuExperienceHost.exe` from preloading or guarantee memory savings.
 
-Both options apply only to your account. Their separate backups are `NativeStart` and `NativeExplorer` under `HKCU\Software\WinRust\LiteMode`. Restoring machine-wide Lite settings leaves these options in place. Select **Restore** on each active row before uninstalling. WinRust reinstates previous values, including absence, and preserves subsequent external edits. If you switched panes later, your current pane selection takes precedence.
+**Native File Explorer** is another optional Windows 11 setting, off by default. With Lite mode on, select **Enable** on that row. No additional UAC prompt is required. File Explorer opens to [This PC](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows) and hides recent files, frequent folders and [cloud content and recommendations](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows) on Home. It also closes the [Preview](https://www.elevenforum.com/t/show-or-hide-preview-pane-in-file-explorer-in-windows-11.1776/) and [Details](https://www.elevenforum.com/t/show-or-hide-details-pane-in-file-explorer-in-windows-11.1774/) panes. Thumbnails, file history and the current shell stay intact. NativeBar does not restart Explorer or periodically trim memory. Memory savings depend on your Windows build and usage and are not guaranteed.
 
-**Standalone Shell (experimental)** requires a standard-user installation. Try a separate test account first. Choose **Enable…** on that row and confirm to set `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` for the current user. At the next sign-in ReShell starts and supervises the bar and desktop. WinRust respects existing custom shells and shell policies. The desktop supports multiple monitors, wallpaper, an automatic icon grid, keyboard navigation and basic context menus. Free icon placement and full Explorer extensions are unavailable. Opening folders can still start Explorer.
+Both options apply only to your account. Their separate backups are `NativeStart` and `NativeExplorer` under `HKCU\Software\NativeBar\LiteMode`. Restoring machine-wide Lite settings leaves these options in place. Select **Restore** on each active row before uninstalling. NativeBar reinstates previous values, including absence, and preserves subsequent external edits. If you switched panes later, your current pane selection takes precedence.
 
-**Startup apps**. Once the desktop and bar are ready, ReShell processes user and machine `Run` entries and both Startup folders without elevation. It supports ordinary `.exe` files on local fixed drives and `.lnk` files pointing directly to them. It checks disabled entries and policies, deduplicates by executable path and arguments, and skips `RunOnce`, common script hosts, installers and elevation shortcuts. Safe Mode or holding Shift during sign-in skips this pass. Windows manages scheduled tasks separately, outside this deduplication.
+**Standalone Shell (experimental)** requires a standard-user installation. Try a separate test account first. Choose **Enable…** on that row and confirm to set `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` for the current user. At the next sign-in apps/host starts and supervises the bar and desktop. NativeBar respects existing custom shells and shell policies. The desktop supports multiple monitors, wallpaper, an automatic icon grid, keyboard navigation and basic context menus. Free icon placement and full Explorer extensions are unavailable. Opening folders can still start Explorer.
 
-**File browsing in Standalone Shell**. WinRust automatically detects Arke and prefers it for desktop and Start menu folders, the Recycle Bin, Win+E and File Explorer in the Win+X menu. This PC and Win+E follow Arke’s new-window setting. **Open file location** selects the item in Arke. If Arke is missing, fails to launch or rejects the selection request, WinRust asks the system default to open the folder. The item may be unselected in that case. This applies only during a Standalone Shell session. Windows file associations and normal taskbar shortcuts stay unchanged.
+**Startup apps**. Once the desktop and bar are ready, apps/host processes user and machine `Run` entries and both Startup folders without elevation. It supports ordinary `.exe` files on local fixed drives and `.lnk` files pointing directly to them. It checks disabled entries and policies, deduplicates by executable path and arguments, and skips `RunOnce`, common script hosts, installers and elevation shortcuts. Safe Mode or holding Shift during sign-in skips this pass. Windows manages scheduled tasks separately, outside this deduplication.
+
+**File browsing in Standalone Shell**. NativeBar automatically detects Arke and prefers it for desktop and Start menu folders, the Recycle Bin, Win+E and File Explorer in the Win+X menu. This PC and Win+E follow Arke’s new-window setting. **Open file location** selects the item in Arke. If Arke is missing, fails to launch or rejects the selection request, NativeBar asks the system default to open the folder. The item may be unselected in that case. This applies only during a Standalone Shell session. Windows file associations and normal taskbar shortcuts stay unchanged.
 
 **Task View and workspaces**. Press Win+Tab, swipe up for Task View or click the Task View button. Use the arrow keys and Enter to switch windows across monitors in the active workspace. Choose **Desktops…** to create, switch or close workspaces, or **Move window…** to send a window to an existing or new workspace. Right-click the Task View button to manage desktops or scroll over it to switch. Win+Ctrl+D creates a workspace, Win+Ctrl+←/→ switches, Win+Ctrl+1/2/3 jumps directly and Win+Ctrl+F4 closes the current workspace, moving its windows to a neighbor.
 
@@ -134,17 +136,17 @@ Standalone Shell supports up to nine session-local workspaces by minimizing and 
 
 **System shortcuts**. Win+S or Win+Q opens app search. Win+A opens Quick Settings, Win+N notifications, Win+P projection, Win+I Settings, Win+Pause system information and Win+U accessibility display settings. Win+1 through Win+9 and Win+0 activate the first ten taskbar buttons. Workspace and panel shortcuts can be changed in Studio.
 
-**Failure handling**. ReShell checks the bar and desktop every 15 seconds after startup. If either window stops responding, it checks again every 3 seconds and starts recovery after five consecutive misses for the same window. It tries to restore Explorer for the next sign-in and waits for the bar to save changes. It keeps the WinRust desktop until Explorer’s desktop and visible taskbars respond. If the bar fails to close, ReShell asks before forcing it to exit, which can lose unsaved notes. Choosing **No** opens Task Manager and waits for the bar to exit. If Explorer does not take over after two attempts, choose **Retry** or **Cancel** to open Task Manager.
+**Failure handling**. apps/host checks the bar and desktop every 15 seconds after startup. If either window stops responding, it checks again every 3 seconds and starts recovery after five consecutive misses for the same window. It tries to restore Explorer for the next sign-in and waits for the bar to save changes. It keeps the NativeBar desktop until Explorer’s desktop and visible taskbars respond. If the bar fails to close, apps/host asks before forcing it to exit, which can lose unsaved notes. Choosing **No** opens Task Manager and waits for the bar to exit. If Explorer does not take over after two attempts, choose **Retry** or **Cancel** to open Task Manager.
 
-**Recovery**. Choose **Restore** on the Standalone Shell row and sign out and back in before updating, pausing or removing the user installation. If startup times out or a child crashes, ReShell tries to revert the change and launch Explorer. If Studio is inaccessible, press Ctrl+Shift+Esc, choose **Run new task**, run `"%LOCALAPPDATA%\Programs\WinRust\topbar\reshell.exe" --restore-shell` without elevation and sign out and back in. Run `explorer.exe` separately for temporary desktop access. Keep the installation directory intact.
+**Recovery**. Choose **Restore** on the Standalone Shell row and sign out and back in before updating, pausing or removing the user installation. If startup times out or a child crashes, apps/host tries to revert the change and launch Explorer. If Studio is inaccessible, press Ctrl+Shift+Esc, choose **Run new task**, run `"%LOCALAPPDATA%\Programs\NativeBar\NativeBarHost.exe" --restore-shell` without elevation and sign out and back in. Run `explorer.exe` separately for temporary desktop access. Keep the installation directory intact.
 
-## Topbar permissions
+## NativeBar permissions
 
-Topbar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Machine installation and Lite mode policy changes require administrator approval.
+NativeBar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Machine installation and Lite mode policy changes require administrator approval.
 
-If clicks on an elevated app's tray icon do not work, open **WinRust Studio → System → Advanced & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
+If clicks on an elevated app's tray icon do not work, open **NativeBar Studio → System → Advanced & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
 
-This switch requires the machine installation's Topbar logon task. Per-user installations and sandbox trials always run with standard privileges. Profiles and factory resets leave this setting unchanged.
+This switch requires the machine installation's NativeBar logon task. Per-user installations and sandbox trials always run with standard privileges. Profiles and factory resets leave this setting unchanged.
 
 ## License
 

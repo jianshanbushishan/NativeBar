@@ -1,16 +1,15 @@
 //! Popup language selector anchored under the Hub header's language button.
 use super::*;
-use winrust_ui::RectI;
+use nativebar_ui::RectI;
 
-const LANG_LIST: &str = "WinRustLangList";
+const LANG_LIST: &str = "NativeBarLangList";
 const LANG_ITEM_H: f32 = 28.0;
 const LANG_ANIM_MS: f32 = 160.0;
 const ANIM_TIMER: usize = 1;
 pub(crate) const WM_LANG_DONE: u32 = WM_APP + 9;
-pub(crate) const LANGS: [i18n::Lang; 15] = [
-    i18n::Lang::En, i18n::Lang::Ru, i18n::Lang::Ja, i18n::Lang::Pt, i18n::Lang::Zh,
-    i18n::Lang::Cs, i18n::Lang::Es, i18n::Lang::De, i18n::Lang::Fr, i18n::Lang::Tr,
-    i18n::Lang::ZhTw, i18n::Lang::Ko, i18n::Lang::Uk, i18n::Lang::Ar, i18n::Lang::Pl,
+pub(crate) const LANGS: [i18n::Lang; 2] = [
+    i18n::Lang::Zh,
+    i18n::Lang::En,
 ];
 
 thread_local! {
@@ -34,7 +33,7 @@ unsafe fn paint_lang_list(h: HWND) {
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
     let s = LANG_SCALE.get();
-    let tok = winrust_ui::Tokens::active(s, 100);
+    let tok = nativebar_ui::Tokens::active(s, 100);
     let panel = tok.bg_card;
     let bg = CreateSolidBrush(panel);
     FillRect(dc, &rc, bg);
@@ -50,8 +49,8 @@ unsafe fn paint_lang_list(h: HWND) {
     let pad = (4.0 * s) as i32;
     let ih = (LANG_ITEM_H * s) as i32;
     let hover = LANG_HOVER.get();
-    let font = CreateFontW(-(13.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
-    let icon = CreateFontW(-(12.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
+    let font = CreateFontW(-(13.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(nativebar_common::style::sans_face()).as_ptr());
+    let icon = CreateFontW(-(12.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(nativebar_common::style::icon_face()).as_ptr());
     SetBkMode(dc, TRANSPARENT as i32);
     for (i, l) in LANGS.iter().enumerate() {
         let r = RECT { left: (4.0 * s) as i32, top: pad + ih * i as i32, right: rc.right - (4.0 * s) as i32, bottom: pad + ih * (i as i32 + 1) };

@@ -1,7 +1,7 @@
 //! Shared desktop checks and graceful shutdown for both setup scopes.
 use crate::*;
 use std::time::{Duration, Instant};
-use winrust_common::proc as processes;
+use nativebar_common::proc as processes;
 
 pub(crate) fn installed_pid(pid: u32, name: &str) -> bool {
     let session = process_session(std::process::id());
@@ -17,20 +17,19 @@ pub(crate) fn responds(hwnd: HWND) -> bool {
 pub(crate) fn installed_runtime() -> BarRuntime {
     let processes = processes::list();
     let present = |name: &str| processes.iter().any(|(pid, file)| file.eq_ignore_ascii_case(name) && installed_pid(*pid, name));
-    let responsive = bar_window().is_some_and(|(hwnd, pid)| installed_pid(pid, "topbar.exe") && responds(hwnd));
-    BarRuntime::observe(present("topbar.exe"), responsive, present("reshell.exe") && i18n::ipc::reshell_is_alive())
+    let responsive = bar_window().is_some_and(|(hwnd, pid)| installed_pid(pid, "NativeBar.exe") && responds(hwnd));
+    BarRuntime::observe(present("NativeBar.exe"), responsive, present("NativeBarHost.exe") && i18n::ipc::host_is_alive())
 }
 
 /// Confirm the visible Studio window belongs to the same bar that received
 /// the request. A stale Hub or a different running copy must not receive it.
 pub(crate) fn open_studio(matches: impl Fn(u32) -> bool) -> Result<(), String> {
-    let error = || t!("Studio не отвечает. Проверьте панель и повторите попытку.",
-        "Studio did not respond. Check the bar and retry.", zh: "Studio 未响应。请检查任务栏运行状态后重试。").to_string();
+    let error = || t!("Studio did not respond. Check the bar and retry.", "Studio 未响应。请检查任务栏运行状态后重试。").to_string();
     let (hwnd, pid) = bar_window().filter(|&(_, owner)| matches(owner)).ok_or_else(error)?;
     let msg = i18n::ipc::open_studio_msg();
     if msg == 0 || unsafe { PostMessageW(hwnd, msg, i18n::ipc::StudioAnchor::Overview as usize, 0) } == 0 { return Err(error()); }
     wait_until(Duration::from_secs(5), || unsafe {
-        let studio = FindWindowW(windows_sys::w!("WinRustBarSettings"), null());
+        let studio = FindWindowW(windows_sys::w!("NativeBarStudio"), null());
         let mut owner = 0;
         !studio.is_null() && GetWindowThreadProcessId(studio, &mut owner) != 0 && owner == pid && matches(owner)
             && IsWindowVisible(studio) != 0 && IsIconic(studio) == 0 && responds(studio)
@@ -38,13 +37,13 @@ pub(crate) fn open_studio(matches: impl Fn(u32) -> bool) -> Result<(), String> {
 }
 
 pub(crate) fn open_installed_studio() -> Result<(), String> {
-    open_studio(|pid| installed_pid(pid, "topbar.exe"))
+    open_studio(|pid| installed_pid(pid, "NativeBar.exe"))
 }
 
 pub(crate) fn bar_window() -> Option<(HWND, u32)> {
     let mut pid = 0;
     unsafe {
-        let hwnd = FindWindowW(windows_sys::w!("topbar"), null());
+        let hwnd = FindWindowW(windows_sys::w!("NativeBar"), null());
         if hwnd.is_null() { return None; }
         GetWindowThreadProcessId(hwnd, &mut pid);
         (pid != 0).then_some((hwnd, pid))
@@ -57,11 +56,9 @@ pub(crate) fn bar_window() -> Option<(HWND, u32)> {
 pub(crate) fn stop_bar_pid(pid: u32, matches: impl Fn(u32) -> bool) -> Result<(), String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let error = || t!("Дождитесь сохранения в Studio и заметках и повторите попытку.",
-        "Could not confirm exit. Check Studio and note saves, then retry.",
-        zh: "无法确认任务栏已退出。请检查 Studio 和便签保存状态后重试。").to_string();
+    let error = || t!("Could not confirm exit. Check Studio and note saves, then retry.", "无法确认任务栏已退出。请检查 Studio 和便签保存状态后重试。").to_string();
     let session = process_session(std::process::id()).ok_or_else(error)?;
-    // ReShell can hold a process handle long after the bar exits. A path query
+    // NativeBarHost can hold a process handle long after the bar exits. A path query
     // can still succeed then. Check the kernel object's signalled state instead.
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() { return (!matches(pid)).then_some(()).ok_or_else(error); }
@@ -81,11 +78,10 @@ pub(crate) fn stop_bar_pid(pid: u32, matches: impl Fn(u32) -> bool) -> Result<()
                     // A pre-handshake version has no way to drain queued edits.
                     // Require Studio to be closed and serialize with the old writer.
                     return i18n::ipc::with_profile_idle(|| unsafe {
-                        if !FindWindowW(windows_sys::w!("WinRustBarSettings"), null()).is_null()
+                        if !FindWindowW(windows_sys::w!("NativeBarStudio"), null()).is_null()
                             || !matches(pid) || bar_window() != Some((hwnd, pid))
                             || PostMessageW(hwnd, WM_CLOSE, 0, 0) == 0 {
-                            return Err(t!("Закройте Studio и повторите попытку.",
-                                "Close Studio and retry.", zh: "请先关闭旧版 Studio，再重试。").to_string());
+                            return Err(t!("Close Studio and retry.", "请先关闭旧版 Studio，再重试。").to_string());
                         }
                         wait_until(Duration::from_secs(5), exited).then_some(()).ok_or_else(error)
                     })?;

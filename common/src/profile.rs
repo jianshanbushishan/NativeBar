@@ -1,4 +1,4 @@
-//! Unified `.wrprofile` configuration snapshot (`WRP2`), curated workspace presets, and 3-state
+//! Unified `.nbprofile` configuration snapshot (`NBP2`), curated workspace presets, and 3-state
 //! visual system tray rules (`Bar` / `Overflow` / `Hidden` with automatic legacy migration).
 
 use crate::{
@@ -18,7 +18,7 @@ pub mod bar_options;
 mod workspace;
 pub use workspace::{Applied, ConfigPatch, InstallProfile, prepare_trial, trial_option_path};
 
-/// Curated commercial workspace presets selectable from Setup and WinRust Studio.
+/// Curated commercial workspace presets selectable from Setup and NativeBar Studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspacePreset {
     Win11Pro,
@@ -50,91 +50,19 @@ impl WorkspacePreset {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Win11Pro => t!(
-                "Windows 11 Про",
-                "Win11 Native Pro",
-                zh: "Win11 原生专业",
-                tw: "Win11 原生專業",
-                ja: "Win11 ネイティブ Pro",
-                de: "Win11 Native Pro",
-                fr: "Win11 Natif Pro",
-                es: "Win11 Nativo Pro",
-                pt: "Win11 Nativo Pro",
-                uk: "Windows 11 Про",
-                pl: "Win11 Native Pro"
-            ),
-            Self::FloatingDock => t!(
-                "Плавающая капсула",
-                "Floating Capsule Dock",
-                zh: "悬浮胶囊 Dock",
-                tw: "懸浮膠囊 Dock",
-                ja: "フローティング カプセル",
-                de: "Schwebendes Kapsel-Dock",
-                fr: "Dock capsule flottant",
-                es: "Dock cápsula flotante",
-                pt: "Dock cápsula flutuante",
-                uk: "Плавуча капсула",
-                pl: "Pływająca kapsuła"
-            ),
-            Self::DevTopbar => t!(
-                "Панель разработчика",
-                "Dev Telemetry Topbar",
-                zh: "开发者遥测顶栏",
-                tw: "開發者遙測頂欄",
-                ja: "開発者テレメトリ上部バー",
-                de: "Entwickler-Topbar",
-                fr: "Barre supérieure développeur",
-                es: "Barra superior de telemetría",
-                pt: "Barra superior dev",
-                uk: "Панель розробника",
-                pl: "Górny pasek dewelopera"
-            ),
-            Self::OledStealth => t!(
-                "OLED Стелс",
-                "OLED Stealth Minimal",
-                zh: "OLED 极简护屏",
-                tw: "OLED 極簡護屏",
-                ja: "OLED ステルス最小",
-                de: "OLED Stealth Minimal",
-                fr: "OLED Furtif Minimal",
-                es: "OLED Sigilo Minimal",
-                pt: "OLED Furtivo Minimal",
-                uk: "OLED Стелс",
-                pl: "OLED Stealth Minimal"
-            ),
+            Self::Win11Pro => t!("Win11 Native Pro", "Win11 原生专业"),
+            Self::FloatingDock => t!("Floating Capsule Dock", "悬浮胶囊 Dock"),
+            Self::DevTopbar => t!("Dev Telemetry NativeBar", "开发者遥测顶栏"),
+            Self::OledStealth => t!("OLED Stealth Minimal", "OLED 极简护屏"),
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Win11Pro => t!(
-                "По центру снизу · превью DWM · авто-переключение темы",
-                "Bottom centered · DWM previews · AutoDark ready",
-                zh: "底部居中 · DWM 实时预览 · 支持日夜自动切换",
-                tw: "底部置中 · DWM 即時預覽 · 支援日夜自動切換",
-                ja: "下部中央 · DWM プレビュー · 自動ダーク対応"
-            ),
-            Self::FloatingDock => t!(
-                "Сжатие по значкам · умное скрытие под окнами",
-                "Shrink-to-fit capsule · Smart hide under windows",
-                zh: "宽度随图标自适应收缩 · 被窗口遮挡时智能隐藏",
-                tw: "寬度隨圖示自適應收縮 · 被視窗遮擋時智慧隱藏",
-                ja: "アイコン幅に自動収縮 · ウィンドウ重なり時のみ隠す"
-            ),
-            Self::DevTopbar => t!(
-                "Сверху (значки стола смещаются) · компактные кнопки",
-                "Top edge (desktop icon avoidance) · never combine",
-                zh: "顶部常驻 · 桌面图标自动避让 · 窗口不合并",
-                tw: "頂部常駐 · 桌面圖示自動避讓 · 視窗不合併",
-                ja: "上端配置 (デスクトップアイコン自動回避)"
-            ),
-            Self::OledStealth => t!(
-                "Тёмная панель · умное автоскрытие",
-                "Minimal dark bar · smart auto-hide",
-                zh: "极简深色外观 · 被窗口遮挡时自动隐藏",
-                tw: "極簡深色外觀 · 被視窗遮擋時自動隱藏",
-                ja: "ミニマルダーク · スマート自動非表示"
-            ),
+            Self::Win11Pro => t!("Bottom centered · DWM previews · AutoDark ready", "底部居中 · DWM 实时预览 · 支持日夜自动切换"),
+            Self::FloatingDock => t!("Shrink-to-fit capsule · Smart hide under windows", "宽度随图标自适应收缩 · 被窗口遮挡时智能隐藏"),
+            Self::DevTopbar => t!("Top edge (desktop icon avoidance) · never combine", "顶部常驻 · 桌面图标自动避让 · 窗口不合并"),
+            Self::OledStealth => t!("Minimal dark bar · smart auto-hide", "极简深色外观 · 被窗口遮挡时自动隐藏"),
         }
     }
 }
@@ -167,21 +95,21 @@ impl TrayRule {
     }
 }
 
-fn user_winrust_dir() -> PathBuf {
-    if let Some(root) = crate::ipc::sandbox_config_root() { return root.join(r"user\WinRust"); }
+fn user_nativebar_dir() -> PathBuf {
+    if let Some(root) = crate::ipc::sandbox_config_root() { return root.join(r"user\NativeBar"); }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()))
-        .join("WinRust")
+        .join("NativeBar")
 }
 
 pub fn tray_rules_path() -> PathBuf {
-    user_winrust_dir().join("tray-rules.txt")
+    user_nativebar_dir().join("tray-rules.txt")
 }
 
 fn legacy_hide_tray_path() -> Option<PathBuf> {
-    if let Some(p) = trial_option_path("topbar-hide-tray-icons.txt") { return Some(p); }
-    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("topbar-hide-tray-icons.txt"))
+    if let Some(p) = trial_option_path("nativebar-hide-tray-icons.txt") { return Some(p); }
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("nativebar-hide-tray-icons.txt"))
 }
 
 pub fn normalize_tray_key(key: &str) -> String {
@@ -225,7 +153,7 @@ fn load_tray_rules_from_disk() -> HashMap<String, TrayRule> {
     if let Ok(text) = std::fs::read_to_string(&path) {
         return parse_tray_rules(&text);
     }
-    // One-time transparent migration from legacy `%APPDATA%\topbar-hide-tray-icons.txt`
+    // One-time transparent migration from legacy `%APPDATA%\nativebar-hide-tray-icons.txt`
     legacy_hide_tray_path().and_then(|p| std::fs::read_to_string(p).ok())
         .map(|s| legacy_tray_rules(&s)).unwrap_or_default()
 }
@@ -293,7 +221,7 @@ pub fn set_tray_rule(key: &str, rule: Option<TrayRule>) -> io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotScope { Wr1, LegacyWrp2, Full }
 
-/// Complete, integrity-sealed `.wrprofile` document (`WRP2`), superseding the legacy 5-byte `.wrbar`
+/// Complete, integrity-sealed `.nbprofile` document (`NBP2`), superseding the legacy 5-byte `.nbbar`
 /// while retaining backward-compatible `WR1` import.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileSnapshot {
@@ -318,7 +246,7 @@ pub struct ProfileSnapshot {
     pub shortcuts: Vec<(String, String)>,
 }
 
-const PROFILE_SHARE_PREFIX: &str = "WINRUST-PROFILE-1:";
+const PROFILE_SHARE_PREFIX: &str = "NATIVEBAR-PROFILE-1:";
 
 impl Default for ProfileSnapshot {
     fn default() -> Self {
@@ -445,7 +373,7 @@ impl ProfileSnapshot {
     }
 
     fn encode_body(&self) -> String {
-        let mut s = String::from("WRP2\n");
+        let mut s = String::from("NBP2\n");
         match self.scope {
             SnapshotScope::Full => s.push_str("coverage=full\n"),
             SnapshotScope::Wr1 => s.push_str("coverage=wr1\n"),
@@ -515,7 +443,7 @@ impl ProfileSnapshot {
             return Err(bad());
         }
         let mut lines = normalized_body.lines();
-        if lines.next() != Some("WRP2") {
+        if lines.next() != Some("NBP2") {
             return Err(bad());
         }
         let mut snap = Self {
@@ -706,7 +634,7 @@ mod tests {
             ("steam.exe".into(), TrayRule::Overflow),
             ("teamchat.exe".into(), TrayRule::Hidden),
         ];
-        snap.shortcuts = vec![("topbar.toggle".into(), "Ctrl+Alt+B".into())];
+        snap.shortcuts = vec![("nativebar.toggle".into(), "Ctrl+Alt+B".into())];
 
         let text = snap.encode();
         let decoded = ProfileSnapshot::decode(&text).unwrap();

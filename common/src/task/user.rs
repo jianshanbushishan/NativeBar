@@ -5,7 +5,7 @@ use windows::Win32::System::TaskScheduler::{
     IExecAction, ILogonTrigger, TASK_CREATE, TASK_INSTANCES_IGNORE_NEW,
 };
 
-const USER_SOURCE: &str = "WinRust.User.Logon.v1";
+const USER_SOURCE: &str = "NativeBar.User.Logon.v1";
 
 pub struct UserLogon {
     folder: Folder,
@@ -27,7 +27,7 @@ fn read(get: impl FnOnce(*mut BSTR) -> windows::core::Result<()>) -> Option<BSTR
 // Only accept the definition the two installers create. A user may disable the
 // task in Task Scheduler. Preserve that choice across updates and recovery.
 fn owned(task: &ITaskDefinition, exe: &Path, sid: &str) -> Option<bool> {
-    if action_mode(task, exe, sid)? != TopbarMode::Standard { return None; }
+    if action_mode(task, exe, sid)? != BarMode::Standard { return None; }
     unsafe {
         if read(|v| task.RegistrationInfo()?.Source(v))? != USER_SOURCE { return None; }
         let exec: IExecAction = task.Actions().ok()?.get_Item(1).ok()?.cast().ok()?;
@@ -69,7 +69,7 @@ impl UserLogon {
     /// Connection failure is distinct from a task that exists but cannot be inspected.
     pub fn connect(dir: &Path) -> Result<Option<Self>, String> {
         let sid = process_sid(std::process::id()).filter(|s| crate::reg::valid_sid(s))
-            .ok_or_else(|| crate::t!("Не удалось определить пользователя.", "Cannot identify the current user.", zh: "无法识别当前用户。").to_owned())?;
+            .ok_or_else(|| crate::t!("Cannot identify the current user.", "无法识别当前用户。").to_owned())?;
         Ok(root().ok().map(|folder| Self { folder, sid, dir: dir.into() }))
     }
 
@@ -86,15 +86,15 @@ impl UserLogon {
     }
 
     fn target(&self, component: &str) -> (String, std::path::PathBuf) {
-        assert!(matches!(component, "topbar" | "reshell"));
-        (format!("WinRust.{component}.{}", self.sid), self.dir.join(format!("{component}.exe")))
+        assert!(matches!(component, "NativeBar" | "NativeBarHost"));
+        (format!("{component}.{}", self.sid), self.dir.join(format!("{component}.exe")))
     }
 
     /// None = absent. A different user, trigger, elevation or action is a conflict.
     pub fn state(&self, component: &str) -> Result<Option<bool>, String> {
         let (name, exe) = self.target(component);
         self.lookup(&name)?.map(|task| owned(&task, &exe, &self.sid).ok_or_else(||
-            format!("task {name}: {}", crate::t!("другая задача", "unexpected logon task", zh: "登录任务与当前安装不匹配")))).transpose()
+            format!("task {name}: {}", crate::t!("unexpected logon task", "登录任务与当前安装不匹配")))).transpose()
     }
 
     /// CREATE (never CREATE_OR_UPDATE) also protects a task added since preflight.
@@ -130,13 +130,13 @@ mod tests {
             unsafe { task.SetXmlText(&BSTR::from(xml)) }.unwrap();
             owned(&task, exe, &sid)
         };
-        for component in ["topbar", "reshell"] {
-            let exe = Path::new(r"C:\Users\A & B\Programs\WinRust\topbar").join(format!("{component}.exe"));
-            let name = format!("WinRust.{component}.{sid}");
+        for component in ["NativeBar", "NativeBarHost"] {
+            let exe = Path::new(r"C:\Users\A & B\Programs\NativeBar").join(format!("{component}.exe"));
+            let name = format!("{component}.{sid}");
             for enabled in [true, false] {
                 let xml = definition(&name, &exe, &sid, enabled);
                 assert!(!xml.contains("<Delay>"));
-                let check = unsafe { folder.RegisterTask(&BSTR::from("WinRust-test-validate"), &BSTR::from(&xml),
+                let check = unsafe { folder.RegisterTask(&BSTR::from("NativeBar-test-validate"), &BSTR::from(&xml),
                     TASK_VALIDATE_ONLY.0, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v) };
                 if let Err(e) = check { assert!(e.code().is_ok(), "{e}"); }
                 assert_eq!(inspect(&xml, &exe), Some(enabled));

@@ -83,8 +83,8 @@ mod tests {
         let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
         assert!(install_args(&args(&["install", "all", "--yes"])).is_none());
         assert_eq!(
-            install_args(&args(&["install", "--dry-run", "topbar", "--json"])),
-            Some(Ok(PreviewArgs { names: vec!["topbar"] })),
+            install_args(&args(&["install", "--dry-run", "nativebar", "--json"])),
+            Some(Ok(PreviewArgs { names: vec!["nativebar"] })),
         );
         for words in [
             &["install", "all", "--json", "--yes"][..],
@@ -101,8 +101,8 @@ mod tests {
     #[test]
     fn json_keeps_component_order_and_escapes_warnings() {
         assert_eq!(
-            json([("topbar", "Hide the taskbar."), ("other", "\"変更\"\tC:\\Temp\n\u{000b}")]),
-            r#"{"components":[{"order":1,"name":"topbar","warning":"Hide the taskbar."},{"order":2,"name":"other","warning":"\"変更\"\u0009C:\\Temp\u000a\u000b"}]}"#,
+            json([("nativebar", "Hide the taskbar."), ("other", "\"変更\"\tC:\\Temp\n\u{000b}")]),
+            r#"{"components":[{"order":1,"name":"nativebar","warning":"Hide the taskbar."},{"order":2,"name":"other","warning":"\"変更\"\u0009C:\\Temp\u000a\u000b"}]}"#,
         );
     }
 }

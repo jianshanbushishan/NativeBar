@@ -1,21 +1,21 @@
 # src/install
 
-What `topbar` (+ `reshell`) changes in Windows and how that is undone. Used by both the GUI and CLI.
+What `NativeBar` (+ `NativeBarHost`) changes in Windows and how that is undone. Used by both the GUI and CLI.
 **Changing this code changes real systems**: read `docs/agents/gotchas.md` first and do not run `install`, `uninstall`, `update` or
-`rollback` unless a person asked. To see what installing touches: `scripts\install-touches.ps1 topbar` or
-`plugin-launcher install topbar --dry-run --json`.
+`rollback` unless a person asked. To see what installing touches: `scripts\install-touches.ps1 bar` or
+`NativeBar-Admin install nativebar --dry-run --json`.
 
 | File | What |
 |---|---|
 | `mod.rs` | helpers (`out`, `run`, `soft`, `log`), embedded payload unpacking (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
-| `topbar.rs` | installs and uninstalls `topbar.exe` and `reshell.exe` (logon tasks, running process cleanup, restoring stock taskbar) |
+| `bar.rs` | installs and uninstalls `NativeBar.exe` and `NativeBarHost.exe` (logon tasks, running process cleanup, restoring stock taskbar) |
 | `session.rs` | finds the active desktop user's SID and registers per-user scheduled tasks when UAC was answered by another administrator |
 | `sid.rs` | pure SID parsing and interactive session selection (test target) |
 | `shell.rs` | safe PowerShell invocation helper (test target) |
 | `owned.rs` | safe install-directory cleanup leaving unrelated files untouched (test target) |
 | `operation.rs` | shared operation guard, intent and preconditions before the restore point |
 | `put.rs`, `put/journal.rs` | two-file replacement and durable record (test target) |
-| `topbar/recovery.rs` | restore managed startup policy and settings or finish interrupted removal |
+| `bar/recovery.rs` | restore managed startup policy and settings or finish interrupted removal |
 | `sweep.rs` | after uninstall: cleans leftover traces while preserving user settings unless requested (test target) |
 | `winreg.rs` | native Win32 registry helpers |
 

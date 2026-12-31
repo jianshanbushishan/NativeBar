@@ -1,4 +1,4 @@
-//! Shared WinRust installation paths, hashing, and recovery-operation metadata (`%ProgramFiles%\WinRust`).
+//! Shared NativeBar installation paths, hashing, and recovery-operation metadata (`%ProgramFiles%\NativeBar`).
 use std::path::PathBuf;
 
 mod operation;
@@ -10,21 +10,21 @@ pub fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `%ProgramFiles%\WinRust`, where the installed `WinRust.exe` lives.
+/// `%ProgramFiles%\NativeBar`, where the installed `NativeBar-Admin.exe` lives.
 pub fn home() -> PathBuf {
-    PathBuf::from(crate::launch::program_files_dir()).join("WinRust")
+    PathBuf::from(crate::launch::program_files_dir()).join("NativeBar")
 }
 
-/// `%ProgramFiles%\WinRust\WinRust.exe`.
+/// `%ProgramFiles%\NativeBar\NativeBar-Admin.exe`.
 pub fn self_exe() -> PathBuf {
-    home().join("WinRust.exe")
+    home().join("NativeBar-Admin.exe")
 }
 
 /// Returns the executable paths belonging to a component id under `%ProgramFiles%`.
 pub fn component_exe_paths(id: &str) -> Vec<PathBuf> {
     let pf = PathBuf::from(crate::launch::program_files_dir());
     match id {
-        "topbar" => vec![pf.join(r"topbar\topbar.exe"), pf.join(r"topbar\reshell.exe")],
+        "nativebar" => vec![pf.join(r"NativeBar\NativeBar.exe"), pf.join(r"NativeBar\NativeBarHost.exe")],
         _ => vec![],
     }
 }
@@ -34,11 +34,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topbar_component_tracks_topbar_and_reshell() {
+    fn nativebar_component_tracks_bar_and_host() {
         let pf = PathBuf::from(crate::launch::program_files_dir());
         assert_eq!(
-            component_exe_paths("topbar"),
-            vec![pf.join(r"topbar\topbar.exe"), pf.join(r"topbar\reshell.exe")]
+            component_exe_paths("nativebar"),
+            vec![pf.join(r"NativeBar\NativeBar.exe"), pf.join(r"NativeBar\NativeBarHost.exe")]
         );
     }
 }

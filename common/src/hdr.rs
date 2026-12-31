@@ -1,4 +1,4 @@
-//! HDR of the displays through DisplayConfig: WinRust Settings' switch and the bar's shortcut (#2480).
+//! HDR of the displays through DisplayConfig: NativeBar Settings' switch and the bar's shortcut (#2480).
 use std::ptr::null_mut;
 use windows_sys::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,

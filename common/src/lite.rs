@@ -28,8 +28,8 @@ struct Entry {
     name: &'static str,
 }
 
-// Fixed order in the existing WRL1 snapshot. The elevated helper always uses HKLM.
-const BACKUP: Entry = Entry { path: r"SOFTWARE\WinRust\LiteMode", name: "Original" };
+// Fixed order in the existing NBL1 snapshot. The elevated helper always uses HKLM.
+const BACKUP: Entry = Entry { path: r"SOFTWARE\NativeBar\LiteMode", name: "Original" };
 const POLICIES: [Entry; 3] = [
     Entry { path: r"SOFTWARE\Policies\Microsoft\Windows\Windows Search", name: "DisableSearch" },
     Entry { path: r"SOFTWARE\Policies\Microsoft\Windows\Explorer", name: "DisableFileExplorerPrelaunch" },
@@ -49,7 +49,7 @@ const START_BACKUP: Entry = Entry { path: BACKUP.path, name: "NativeStart" };
 
 const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
 const EXPLORER_BACKUP: Entry = Entry { path: BACKUP.path, name: "NativeExplorer" };
-// Fixed order in WRE1. File Explorer's Home preferences are separate from
+// Fixed order in NBE1. File Explorer's Home preferences are separate from
 // Start_TrackDocs. Do not clear history or change Jump Lists or thumbnails.
 const EXPLORER_PREFS: [Entry; 7] = [
     Entry { path: r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", name: "LaunchTo" },
@@ -84,7 +84,7 @@ impl Group {
         match self { Self::Machine => BACKUP, Self::NativeStart => START_BACKUP, Self::NativeExplorer => EXPLORER_BACKUP }
     }
     fn magic(self) -> &'static [u8; 4] {
-        match self { Self::Machine => b"WRL1", Self::NativeStart => b"WRS1", Self::NativeExplorer => b"WRE1" }
+        match self { Self::Machine => b"NBL1", Self::NativeStart => b"NBS1", Self::NativeExplorer => b"NBE1" }
     }
 
     fn target(self, original: &[Value]) -> Snapshot {
@@ -131,7 +131,7 @@ impl Entry {
 type Snapshot = Vec<Value>;
 const MAX_SIZE: usize = 4 + 5 * 5 + 9 + 17 + 32;
 
-// Keep the original WRL1 / WRS1 layout exactly. Each field has a presence byte
+// Keep the original NBL1 / NBS1 layout exactly. Each field has a presence byte
 // and a fixed width, including when missing. Reject foreign types before writing.
 fn encode(group: Group, values: &[Value]) -> Result<Vec<u8>, u32> {
     if values.len() != group.entries().len() { return Err(ERROR_INVALID_DATA); }
@@ -237,6 +237,12 @@ pub fn state() -> Result<State, u32> {
     status(&Registry(Group::Machine, None))
 }
 
+/// A readable, valid backup still permits Restore when the interactive user
+/// cannot query a protected policy. It does not prove the policies are active.
+pub fn has_machine_backup() -> bool {
+    matches!(Registry(Group::Machine, None).backup(), Ok(Some(_)))
+}
+
 pub fn native_start_state() -> Result<State, u32> {
     status(&Registry(Group::NativeStart, None))
 }
@@ -277,12 +283,10 @@ fn change_user(group: Group, enabled: bool) -> Result<(), u32> {
 pub fn native_removal_guard() -> Result<(), String> {
     let path = format!(r"HKCU\{}", START_BACKUP.path);
     if crate::reg::value_exists(&path, START_BACKUP.name).unwrap_or(true) {
-        return Err(crate::t!("Сначала восстановите параметры меню «Пуск» в Studio.",
-            "Restore Windows Start preferences in Studio before uninstalling.", zh: "请先在 Studio 还原原生开始菜单设置，再卸载。").into());
+        return Err(crate::t!("Restore Windows Start preferences in Studio before uninstalling.", "请先在 Studio 还原原生开始菜单设置，再卸载。").into());
     }
     if crate::reg::value_exists(&path, EXPLORER_BACKUP.name).unwrap_or(true) {
-        return Err(crate::t!("Сначала восстановите параметры Проводника в Studio.",
-            "Restore File Explorer preferences in Studio before uninstalling.", zh: "请先在 Studio 还原原生资源管理器设置，再卸载。").into());
+        return Err(crate::t!("Restore File Explorer preferences in Studio before uninstalling.", "请先在 Studio 还原原生资源管理器设置，再卸载。").into());
     }
     Ok(())
 }
@@ -290,8 +294,7 @@ pub fn native_removal_guard() -> Result<(), String> {
 pub fn removal_guard() -> Result<(), String> {
     native_removal_guard()?;
     if state() == Ok(State::Off) { return Ok(()); }
-    Err(crate::t!("Сначала восстановите лёгкий режим в Studio.",
-        "Restore Lite mode in WinRust Studio before uninstalling.", zh: "请先在 WinRust Studio 还原精简设置，再卸载。").into())
+    Err(crate::t!("Restore Lite mode in NativeBar Studio before uninstalling.", "请先在 NativeBar Studio 还原精简设置，再卸载。").into())
 }
 
 /// Called by the elevated helper. The operation mutex also excludes installation,
@@ -305,6 +308,23 @@ pub fn change(enabled: bool) -> Result<(), u32> {
 struct Registry(Group, Option<HANDLE>);
 struct Key(HKEY);
 
+// Reserve application exit codes for access failures so the UAC caller can
+// identify the blocked value without passing arbitrary registry paths via IPC.
+const DENIED: u32 = 0x2000_0100;
+const MACHINE_ENTRIES: [Entry; 4] = [BACKUP, POLICIES[0], POLICIES[1], POLICIES[2]];
+
+pub fn denied_value(code: u32) -> Option<&'static str> {
+    MACHINE_ENTRIES.get(code.checked_sub(DENIED)? as usize).map(|e| e.name)
+}
+
+fn entry_error(entry: Entry, code: u32) -> u32 {
+    if code == ERROR_ACCESS_DENIED
+        && let Some(i) = MACHINE_ENTRIES.iter().position(|e| e.name == entry.name) {
+        return DENIED + i as u32;
+    }
+    code
+}
+
 impl Drop for Key {
     fn drop(&mut self) { unsafe { RegCloseKey(self.0); } }
 }
@@ -313,32 +333,59 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+// Existing keys only require value access. Only a missing path warrants
+// requesting creation rights, and then only on its immediate parent.
+fn open_or_create<K>(
+    path: &str, access: u32,
+    open: &impl Fn(&str, u32) -> Result<K, u32>,
+    create: &impl Fn(&K, &str, u32) -> Result<K, u32>,
+) -> Result<K, u32> {
+    match open(path, access) {
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {
+            let (parent, name) = path.rsplit_once('\\').ok_or(ERROR_PATH_NOT_FOUND)?;
+            let parent = open_or_create(parent, KEY_CREATE_SUB_KEY, open, create)?;
+            create(&parent, name, access)
+        }
+        result => result,
+    }
+}
+
 impl Registry {
-    fn open(&self, entry: Entry, write: bool) -> Result<Option<Key>, u32> {
+    fn open(&self, entry: Entry) -> Result<Option<Key>, u32> {
         let path = wide(entry.path);
         let mut key = null_mut();
         let access = KEY_WOW64_64KEY | KEY_QUERY_VALUE;
         let rc = unsafe {
             let root = self.0.root();
-            match (self.1, write) {
-                (None, true) => return Err(ERROR_ACCESS_DENIED),
-                (None, false) => RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key),
-                (Some(tx), false) => RegOpenKeyTransactedW(root, path.as_ptr(), 0, access, &mut key, tx, null()),
-                (Some(tx), true) => RegCreateKeyTransactedW(
-                    root, path.as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE,
-                    access | KEY_SET_VALUE, null(), &mut key, null_mut(), tx, null(),
-                ),
+            match self.1 {
+                None => RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key),
+                Some(tx) => RegOpenKeyTransactedW(root, path.as_ptr(), 0, access, &mut key, tx, null()),
             }
         };
         match rc {
             0 => Ok(Some(Key(key))),
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND if !write => Ok(None),
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+            error if self.1.is_some() => Err(entry_error(entry, error)),
             error => Err(error),
         }
     }
 
     fn writer(&self, entry: Entry) -> Result<Key, u32> {
-        self.open(entry, true)?.ok_or(ERROR_FILE_NOT_FOUND)
+        let tx = self.1.ok_or(ERROR_ACCESS_DENIED)?;
+        let open = |path: &str, rights| {
+            let mut key = null_mut();
+            let rc = unsafe { RegOpenKeyTransactedW(self.0.root(), wide(path).as_ptr(), 0,
+                KEY_WOW64_64KEY | rights, &mut key, tx, null()) };
+            if rc == 0 { Ok(Key(key)) } else { Err(rc) }
+        };
+        let create = |parent: &Key, name: &str, rights| {
+            let mut key = null_mut();
+            let rc = unsafe { RegCreateKeyTransactedW(parent.0, wide(name).as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE,
+                KEY_WOW64_64KEY | rights, null(), &mut key, null_mut(), tx, null()) };
+            if rc == 0 { Ok(Key(key)) } else { Err(rc) }
+        };
+        open_or_create(entry.path, KEY_QUERY_VALUE | KEY_SET_VALUE, &open, &create)
+            .map_err(|rc| entry_error(entry, rc))
     }
 }
 
@@ -382,7 +429,7 @@ impl Store for Registry {
 
     fn backup(&self) -> Result<Option<Snapshot>, u32> {
         let backup = self.0.backup();
-        let Some(key) = self.open(backup, false)? else { return Ok(None) };
+        let Some(key) = self.open(backup)? else { return Ok(None) };
         match key.read(backup.name)? {
             None => Ok(None),
             Some((REG_BINARY, bytes)) => decode(self.0, &bytes).map(Some),
@@ -393,7 +440,7 @@ impl Store for Registry {
     fn values(&self) -> Result<Snapshot, u32> {
         let mut values = vec![Value::Missing; self.0.entries().len()];
         for (&entry, value) in self.0.entries().iter().zip(&mut values) {
-            if let Some(key) = self.open(entry, false)? {
+            if let Some(key) = self.open(entry)? {
                 *value = key.value(entry)?;
             }
         }
@@ -403,7 +450,7 @@ impl Store for Registry {
     fn save(&mut self, backup: Option<Snapshot>) -> Result<(), u32> {
         let bytes = backup.as_ref().map(|v| encode(self.0, v)).transpose()?;
         let entry = self.0.backup();
-        self.writer(entry)?.write(entry.name, REG_BINARY, bytes.as_deref())
+        self.writer(entry)?.write(entry.name, REG_BINARY, bytes.as_deref()).map_err(|rc| entry_error(entry, rc))
     }
 
     fn replace(&mut self, index: usize, expected: Value, new: Value) -> Result<(), u32> {
@@ -416,7 +463,7 @@ impl Store for Registry {
             Value::Panes(b) => key.write(entry.name, REG_BINARY, Some(&b)),
             Value::Sizer(b) => key.write(entry.name, REG_BINARY, Some(&b)),
             Value::Other => Err(ERROR_INVALID_DATA),
-        }
+        }.map_err(|rc| entry_error(entry, rc))
     }
 }
 
@@ -424,6 +471,46 @@ impl Store for Registry {
 mod tests {
     use super::*;
     use Value::*;
+
+    #[test]
+    fn existing_policy_needs_no_parent_access_and_denial_is_final() {
+        let entry = POLICIES[1];
+        let rights = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        for result in [Ok(()), Err(ERROR_ACCESS_DENIED)] {
+            let actual = open_or_create(entry.path, rights, &|path, requested| {
+                assert_eq!((path, requested), (entry.path, rights));
+                result
+            }, &|_, _, _| panic!("must not create an existing or protected key"));
+            assert_eq!(actual, result);
+        }
+        for entry in MACHINE_ENTRIES {
+            assert_eq!(denied_value(entry_error(entry, ERROR_ACCESS_DENIED)), Some(entry.name));
+            assert_eq!(entry_error(entry, ERROR_RETRY), ERROR_RETRY);
+        }
+        assert_eq!(entry_error(START_BACKUP, ERROR_ACCESS_DENIED), ERROR_ACCESS_DENIED);
+        assert_eq!(denied_value(ERROR_ACCESS_DENIED), None);
+        assert_eq!(denied_value(u32::MAX), None);
+    }
+
+    #[test]
+    fn fresh_install_creates_only_missing_components_with_separate_rights() {
+        let rights = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        let result = open_or_create(BACKUP.path, rights, &|path, requested| {
+            match path {
+                "SOFTWARE" => {
+                    assert_eq!(requested, KEY_CREATE_SUB_KEY);
+                    Ok(path.to_owned())
+                }
+                r"SOFTWARE\NativeBar" => Err(ERROR_FILE_NOT_FOUND),
+                _ => Err(ERROR_PATH_NOT_FOUND),
+            }
+        }, &|parent, name, requested| {
+            assert_eq!(requested, if name == "LiteMode" { rights } else { KEY_CREATE_SUB_KEY });
+            assert!(!name.contains('\\'));
+            Ok(format!(r"{parent}\{name}"))
+        });
+        assert_eq!(result.as_deref(), Ok(BACKUP.path));
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Sim {
@@ -579,7 +666,7 @@ mod tests {
     fn optional_start_uses_a_separate_user_record_and_preserves_existing_opt_outs() {
         assert_eq!(Group::NativeStart.root(), HKEY_CURRENT_USER);
         assert_eq!(Group::Machine.root(), HKEY_LOCAL_MACHINE);
-        assert_eq!(Group::Machine.magic(), b"WRL1");
+        assert_eq!(Group::Machine.magic(), b"NBL1");
         assert_eq!(START_PREFS.map(|e| e.name), ["ShowRecentSection", "ShowRecentList", "Start_IrisRecommendations"]);
         let original = [Missing, Missing, Dword(0)];
         let mut start = Sim { group: Group::NativeStart, ..Sim::new(original) };

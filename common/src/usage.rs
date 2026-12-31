@@ -1,4 +1,4 @@
-//! How often each app was started: `%APPDATA%\topbar-usage.txt`, one "name<TAB>count" line per app, by lower-case name
+//! How often each app was started: `%APPDATA%\nativebar-usage.txt`, one "name<TAB>count" line per app, by lower-case name
 //! (a shortcut's file name, an Apps folder entry's display name). Start (topbar) and the search card (rs-launcher) both
 //! rank apps by it and both count launches into it, so each process rereads the file when the other one changed it,
 //! counts on top of what is on disk, and replaces the file in one step.
@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-const FILE: &str = "topbar-usage.txt";
+const FILE: &str = "nativebar-usage.txt";
 /// How long a read is trusted before the file's time is checked again: sorting asks for hundreds of counts in a row.
 const RECHECK: Duration = Duration::from_secs(1);
 
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_launch_does_not_overwrite_an_unreadable_file() {
-        let path = std::env::temp_dir().join(format!("winrust-usage-unreadable-{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nativebar-usage-unreadable-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut c = Cache::default();
         bump_at(&mut c, &path, "App");
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn overlapping_writers_merge_deltas_and_saturate() {
-        let path = std::env::temp_dir().join(format!("winrust-usage-merge-{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nativebar-usage-merge-{}.txt", std::process::id()));
         std::fs::write(&path, "a\t4\nb\t4294967294\n").unwrap();
         std::thread::scope(|scope| {
             for _ in 0..4 {
@@ -228,10 +228,10 @@ mod tests {
 
     #[test]
     fn write_at_replaces_file_without_leaving_temp_file() {
-        let dir = std::env::temp_dir().join(format!("winrust-usage-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nativebar-usage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("topbar-usage.txt");
+        let path = dir.join("nativebar-usage.txt");
         let counts = HashMap::from([("app".to_string(), 3)]);
         assert!(write_at(&path, &counts));
         assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()), counts);

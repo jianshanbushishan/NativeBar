@@ -17,18 +17,15 @@ use i18n::task::UserLogon;
 use put::{Desktop, Intent, Journal};
 
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const EXES: [&str; 2] = ["topbar.exe", "reshell.exe"];
+const EXES: [&str; 2] = ["NativeBar.exe", "NativeBarHost.exe"];
 
 pub(crate) fn audit_lines() -> Vec<String> {
     vec![
-        r"%LOCALAPPDATA%\Programs\WinRust\topbar\topbar.exe, reshell.exe".into(),
-        t!("Задачи входа без повышения прав, при ошибке — HKCU Run",
-            "Standard-user logon tasks with HKCU Run fallback",
-            zh: "普通权限登录任务，注册失败时使用 HKCU Run").into(),
-        "WinRust.topbar.<SID>, WinRust.reshell.<SID>".into(),
-        r"%APPDATA%\WinRust · %ProgramData%\WinRust".into(),
-        t!("Песочница без автозапуска", "Trial uses temporary files and no startup entries.",
-           zh: "试用仅使用临时目录，不添加登录启动项。").into(),
+        r"%LOCALAPPDATA%\Programs\NativeBar\NativeBar.exe, NativeBarHost.exe".into(),
+        t!("Standard-user logon tasks with HKCU Run fallback", "普通权限登录任务，注册失败时使用 HKCU Run").into(),
+        "NativeBar.<SID>, NativeBarHost.<SID>".into(),
+        r"%APPDATA%\NativeBar · %ProgramData%\NativeBar".into(),
+        t!("Trial uses temporary files and no startup entries.", "试用仅使用临时目录，不添加登录启动项。").into(),
     ]
 }
 
@@ -44,8 +41,7 @@ fn sid() -> Result<String, String> {
 fn check_location(dir: &Path) -> Result<(), String> {
     for path in dir.ancestors().take(3) { owned::plain_dir(path)?; }
     if dir.join(".pending.json").try_exists().map_err(io_error)? {
-        return Err(t!("Сначала восстановите установку через Install.cmd.", "Complete the interrupted ZIP update with Install.cmd first.",
-            zh: "旧版 ZIP 安装尚未完成，请先用原包的 Install.cmd 恢复。").into());
+        return Err(t!("Complete the interrupted ZIP update with Install.cmd first.", "旧版 ZIP 安装尚未完成，请先用原包的 Install.cmd 恢复。").into());
     }
     Ok(())
 }
@@ -66,8 +62,7 @@ pub(crate) fn recovery_pending() -> bool {
 }
 
 fn machine_conflict() -> String {
-    t!("Сначала удалите системную версию WinRust.", "Remove the machine installation with its original installer first.",
-        zh: "检测到机器版或旧版启动项。请先使用原安装器完成恢复或卸载。").into()
+    t!("Remove the machine installation with its original installer first.", "检测到机器版或旧版启动项。请先使用原安装器完成恢复或卸载。").into()
 }
 
 pub(crate) fn begin_operation() -> Result<Operation, String> {
@@ -75,7 +70,7 @@ pub(crate) fn begin_operation() -> Result<Operation, String> {
     i18n::shell_mode::maintenance_guard()?;
     if recovery_pending() { return Err(invalid()); }
     check_location(&bar_dir())?;
-    if i18n::install::recovery_pending() || i18n::install::component_exe_paths("topbar").iter().any(|p| p.try_exists().unwrap_or(true)) {
+    if i18n::install::recovery_pending() || i18n::install::component_exe_paths("nativebar").iter().any(|p| p.try_exists().unwrap_or(true)) {
         return Err(machine_conflict());
     }
     Ok(lock)
@@ -93,14 +88,14 @@ fn check_machine_startup(scheduler: Option<&UserLogon>) -> Result<(), String> {
 
 fn registered(name: &str) -> Result<bool, String> {
     let expected = startup_command(&bar_dir(), name)?;
-    let existing = reg::query_typed(RUN, &format!("WinRust.{name}")).map_err(reg_error)?;
+    let existing = reg::query_typed(RUN, &format!("{name}.User")).map_err(reg_error)?;
     startup_owned(existing, &expected)
 }
 
 fn register_run(wanted: [bool; 2]) -> Result<(), String> {
     for (name, enable) in COMPONENTS.into_iter().zip(wanted) {
         if registered(name)? == enable { continue; }
-        let key = format!("WinRust.{name}");
+        let key = format!("{name}.User");
         if enable {
             reg::set_str_err(RUN, &key, &startup_command(&bar_dir(), name)?, false).map_err(reg_error)?;
         } else {
@@ -117,8 +112,7 @@ fn running(name: &str) -> Result<Option<u32>, String> {
     for pid in processes::pids(name) {
         if process_session(pid) != Some(session) { continue; }
         if !installed_pid(pid, name) || found.replace(pid).is_some() {
-            return Err(t!("Закройте другую копию WinRust.", "Close the other WinRust instance first.",
-                zh: "请先关闭其他正在运行的 WinRust 实例。").into());
+            return Err(t!("Close the other NativeBar instance first.", "请先关闭其他正在运行的 NativeBar 实例。").into());
         }
     }
     Ok(found)
@@ -126,7 +120,7 @@ fn running(name: &str) -> Result<Option<u32>, String> {
 
 fn running_pair() -> Result<[bool; 2], String> {
     let running = [running(EXES[0])?.is_some(), running(EXES[1])?.is_some()];
-    if (!running[0] && bar_window().is_some()) || (!running[1] && i18n::ipc::reshell_is_alive()) { return Err(invalid()); }
+    if (!running[0] && bar_window().is_some()) || (!running[1] && i18n::ipc::host_is_alive()) { return Err(invalid()); }
     Ok(running)
 }
 
@@ -142,12 +136,11 @@ fn start_pair(wanted: [bool; 2]) -> Result<(), String> {
     let mut streak = 0;
     if wait_until(Duration::from_secs(12), || {
         let ok = (!wanted[0] || bar_window().is_some_and(|(w, pid)| installed_pid(pid, EXES[0]) && responds(w)))
-            && (!wanted[1] || (i18n::ipc::reshell_is_alive() && matches!(running(EXES[1]), Ok(Some(_)))));
+            && (!wanted[1] || (i18n::ipc::host_is_alive() && matches!(running(EXES[1]), Ok(Some(_)))));
         streak = if ok { streak + 1 } else { 0 };
         streak >= 3
     }) { return Ok(()); }
-    Err(t!("Не удалось проверить запуск.", "Could not verify startup of the bar and watchdog.",
-        zh: "未能确认任务栏与守护程序已正常启动。").into())
+    Err(t!("Could not verify startup of the bar and watchdog.", "未能确认任务栏与守护程序已正常启动。").into())
 }
 
 struct UserDesktop {
@@ -159,8 +152,7 @@ struct UserDesktop {
 }
 
 fn scheduler_error() -> String {
-    t!("Проверьте службу планировщика задач.", "Cannot verify existing logon tasks. Check Task Scheduler and retry.",
-        zh: "无法核对已有登录任务，请检查任务计划程序服务后重试。").into()
+    t!("Cannot verify existing logon tasks. Check Task Scheduler and retry.", "无法核对已有登录任务，请检查任务计划程序服务后重试。").into()
 }
 
 fn task_states(scheduler: &UserLogon) -> Result<Tasks, String> {
@@ -250,7 +242,7 @@ fn deploy(intent: Intent, preset: Option<WorkspacePreset>, stale: Option<bool>) 
     let existing = managed(&dir)?;
     let pair = put::snapshot(&dir)?;
     if !intent.accepts_pair(pair) || (intent == Intent::Update && !existing) || (intent != Intent::Update && pair[1].is_some())
-        || stale.is_some_and(|s| s != update::StaleCheck::new().is_stale("topbar")) { return Err(invalid()); }
+        || stale.is_some_and(|s| s != update::StaleCheck::new().is_stale("nativebar")) { return Err(invalid()); }
     let mut desktop = UserDesktop::capture(intent, None)?;
     check_machine_startup(desktop.scheduler.as_ref())?;
     if intent != Intent::Update { desktop.profile = Some(InstallProfile::prepare(preset)?); }
@@ -271,15 +263,12 @@ fn deploy(intent: Intent, preset: Option<WorkspacePreset>, stale: Option<bool>) 
         }
         result?;
         if cleanup.is_err() || recovery_pending() {
-            return Ok(t!("Установка завершена. Завершите очистку в установщике.",
-                "Installed. Reopen Setup to finish cleanup.", zh: "安装成功。请返回安装器完成清理。").into());
+            return Ok(t!("Installed. Reopen Setup to finish cleanup.", "安装成功。请返回安装器完成清理。").into());
         }
         Ok(if desktop.using_tasks {
-            t!("WinRust Bar установлен. Настроены задачи входа.", "WinRust Bar is running. Standard-user logon tasks are configured.",
-                zh: "WinRust Bar 已启动，已配置普通权限登录任务。")
+            t!("NativeBar is running. Standard-user logon tasks are configured.", "NativeBar 已启动，已配置普通权限登录任务。")
         } else {
-            t!("WinRust Bar установлен. Автозапуск через HKCU Run.", "WinRust Bar is running. Sign-in uses the HKCU Run fallback.",
-                zh: "WinRust Bar 已启动，登录时将通过 HKCU Run 备用方式启动。")
+            t!("NativeBar is running. Sign-in uses the HKCU Run fallback.", "NativeBar 已启动，登录时将通过 HKCU Run 备用方式启动。")
         }.into())
     })
 }
@@ -317,7 +306,7 @@ fn restore_stock() -> Result<(), String> {
         && wait_until(Duration::from_secs(6), || matches!(running(EXES[0]), Ok(None)) && trial_live::stock_restored()) {
         return Ok(());
     }
-    Err(t!("Проверьте панель Windows.", "Could not confirm Windows taskbar recovery.", zh: "未能确认 Windows 任务栏已恢复。").into())
+    Err(t!("Could not confirm Windows taskbar recovery.", "未能确认 Windows 任务栏已恢复。").into())
 }
 
 pub(crate) fn pause_bar() -> Result<(), String> {
@@ -347,15 +336,13 @@ pub(crate) fn uninstall_from_hub(_keep: bool) -> Result<String, String> {
     // A published removal can only roll forward. Keep repair available if the
     // missing bar is needed to bring back the Windows taskbar first.
     if record.original[0].is_none() && !trial_live::stock_restored() {
-        return Err(t!("Сначала восстановите WinRust Bar через обновление.", "Repair WinRust Bar with Hot-Update before uninstalling.",
-            zh: "请先通过热更新修复 WinRust Bar，再卸载。").into());
+        return Err(t!("Repair NativeBar with Hot-Update before uninstalling.", "请先通过热更新修复 NativeBar，再卸载。").into());
     }
     user_files(|| {
         record.publish(&dir)?;
         desktop.finish_removal(&record)
     })?;
-    Ok(t!("WinRust Bar удалён. Настройки сохранены.", "WinRust Bar was uninstalled. Your settings were kept.",
-        zh: "WinRust Bar 已卸载，个人设置已保留。").into())
+    Ok(t!("NativeBar was uninstalled. Your settings were kept.", "NativeBar 已卸载，个人设置已保留。").into())
 }
 
 pub(crate) fn recover_install() -> Result<(), String> {

@@ -112,18 +112,18 @@ static LAST_DARK: AtomicU8 = AtomicU8::new(8);  // midnight
 impl ColorPreset {
     pub fn title(self) -> &'static str {
         match self.id {
-            "iris" => crate::t!("Ирис", "Iris", zh: "鸢尾紫", tw: "鳶尾紫"),
-            "lake" => crate::t!("Озёрный", "Lake", zh: "湖水蓝", tw: "湖水藍"),
-            "teal" => crate::t!("Бирюза", "Teal", zh: "松石绿", tw: "松石綠"),
-            "sunset" => crate::t!("Закат", "Sunset", zh: "落日橙", tw: "落日橙"),
-            "sakura" => crate::t!("Сакура", "Sakura", zh: "樱花粉", tw: "櫻花粉"),
-            "celadon" => crate::t!("Селадон", "Celadon", zh: "青瓷", tw: "青瓷"),
-            "amber" => crate::t!("Янтарь", "Amber", zh: "琥珀", tw: "琥珀"),
-            "mist" => crate::t!("Туман", "Mist", zh: "薄雾灰", tw: "薄霧灰"),
-            "midnight" => crate::t!("Полночь", "Midnight", zh: "深夜蓝", tw: "深夜藍"),
-            "forest" => crate::t!("Ночной лес", "Forest", zh: "夜森林", tw: "夜森林"),
-            "berry" => crate::t!("Ежевика", "Berry", zh: "暮色莓", tw: "暮色莓"),
-            "graphite" => crate::t!("Графит", "Graphite", zh: "石墨黑", tw: "石墨黑"),
+            "iris" => crate::t!("Iris", "鸢尾紫"),
+            "lake" => crate::t!("Lake", "湖水蓝"),
+            "teal" => crate::t!("Teal", "松石绿"),
+            "sunset" => crate::t!("Sunset", "落日橙"),
+            "sakura" => crate::t!("Sakura", "樱花粉"),
+            "celadon" => crate::t!("Celadon", "青瓷"),
+            "amber" => crate::t!("Amber", "琥珀"),
+            "mist" => crate::t!("Mist", "薄雾灰"),
+            "midnight" => crate::t!("Midnight", "深夜蓝"),
+            "forest" => crate::t!("Forest", "夜森林"),
+            "berry" => crate::t!("Berry", "暮色莓"),
+            "graphite" => crate::t!("Graphite", "石墨黑"),
             _ => self.id,
         }
     }
@@ -137,7 +137,7 @@ impl ColorPreset {
         [self.top, self.rail, self.hover, self.light, self.accent, self.ink, self.sec, u32::MAX]
     }
 
-    /// Applies this preset immediately and notifies all WinRust windows.
+    /// Applies this preset immediately and notifies all NativeBar windows.
     /// Switches AutoDark back to `Fixed` so an active schedule/system look never clashes
     /// with the explicitly chosen preset polarity.
     pub fn try_apply(self) -> io::Result<()> {

@@ -1,5 +1,5 @@
 //! Rich text layout, hit-testing, range rectangles, and drawing helpers on top of DirectWrite.
-//! Keeps `winrust-common` strictly zero-HWND so both the taskbar flyout and desktop sticky notes
+//! Keeps `nativebar-common` strictly zero-HWND so both the taskbar flyout and desktop sticky notes
 //! share identical glyph shaping, caret positioning, selection highlights, and inline styles.
 
 use windows::Win32::Foundation::RECT as WRECT;

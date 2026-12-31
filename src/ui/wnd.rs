@@ -1,11 +1,11 @@
-//! Win32 window host for the WinRust 1.0 Installer Hub (`winrust-ui` + double-buffered Direct2D).
+//! Win32 window host for the NativeBar 1.0 Installer Hub (`nativebar-ui` + double-buffered Direct2D).
 //!
 //! The commit worker is owned until completion. Frame ticks run only for active springs.
 
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use winrust_common::ipc;
-use winrust_ui::{D2dCanvas, RectI, Tokens};
+use nativebar_common::ipc;
+use nativebar_ui::{D2dCanvas, RectI, Tokens};
 
 const ANIM_TIMER: usize = 1;
 const TRIAL_TIMER: usize = 2;
@@ -70,7 +70,7 @@ unsafe fn tick_trial(h: HWND) {
             }
         }),
         Some(TrialTick::End) => {
-            let label = t!("Проверка панели Windows…", "Checking Windows taskbar recovery…", zh: "正在检查 Windows 任务栏恢复状态…").to_string();
+            let label = t!("Checking Windows taskbar recovery…", "正在检查 Windows 任务栏恢复状态…").to_string();
             spawn_mode_job(h, label, || return_to_hub(crate::trial_live::verify_trial_end()));
         }
         Some(TrialTick::Refresh) => check_installation(h),
@@ -112,7 +112,7 @@ unsafe fn sync_animation(h: HWND, any_spring: bool) {
 }
 
 unsafe fn apply_frame_theme(h: HWND) {
-    let dark = i32::from(!winrust_common::style::bar_style().light());
+    let dark = i32::from(!nativebar_common::style::bar_style().light());
     let _ = DwmSetWindowAttribute(h, 20, &dark as *const i32 as *const _, 4);
 }
 
@@ -163,7 +163,7 @@ fn spawn_job(h: HWND, label: String, job: impl FnOnce() -> Result<String, String
 }
 
 fn check_label() -> String {
-    t!("Проверка установленных файлов…", "Checking installed files…", zh: "正在检查已安装文件…").into()
+    t!("Checking installed files…", "正在检查已安装文件…").into()
 }
 
 fn check_installation(h: HWND) {
@@ -264,7 +264,7 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         }
         HubAction::Install | HubAction::KeepAndInstall => {
             let Some(preset) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.selected_preset)) else { return };
-            let lbl = t!("Установка WinRust Bar...", "Installing WinRust Bar...", zh: "正在安装 WinRust Bar...").to_string();
+            let lbl = t!("Installing NativeBar...", "正在安装 NativeBar...").to_string();
             if act == HubAction::KeepAndInstall {
                 let Some(seen) = trial() else { return };
                 spawn_job(h, lbl, move || crate::trial_live::promote_trial(seen));
@@ -273,47 +273,47 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
             }
         }
         HubAction::StartTrial => {
-            let lbl = t!("Запуск 15-минутной песочницы...", "Starting 15-min sandbox trial...", zh: "正在启动 15 分钟零注册表沙盒...").to_string();
+            let lbl = t!("Starting 15-min sandbox trial...", "正在启动 15 分钟零注册表沙盒...").to_string();
             let Some(preset) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.selected_preset)) else { return };
             spawn_job(h, lbl, move || crate::trial_live::start_with_preset(crate::trial::DEFAULT_TRIAL_MINS, preset));
         }
         HubAction::StopTrial => {
             let Some(seen) = trial() else { return };
-            let lbl = t!("Остановка песочницы и возврат панели...", "Stopping sandbox & restoring taskbar...", zh: "正在停止沙盒并恢复原生任务栏...").to_string();
+            let lbl = t!("Stopping sandbox & restoring taskbar...", "正在停止沙盒并恢复原生任务栏...").to_string();
             spawn_job(h, lbl, move || crate::trial_live::discard_trial(Some(seen)));
         }
         HubAction::ResumeTrial => {
             let Some(seen) = trial() else { return };
-            let lbl = t!("Открытие Studio…", "Opening trial in Studio…", zh: "正在用原试用配置打开 Studio…").to_string();
+            let lbl = t!("Opening trial in Studio…", "正在用原试用配置打开 Studio…").to_string();
             spawn_job(h, lbl, move || crate::trial_live::reopen_studio(Some(seen)));
         }
         HubAction::AcceptSaved => {
             let Some(seen) = trial() else { return };
-            let lbl = t!("Проверка настроек…", "Checking saved settings…", zh: "正在检查已保存的设置…").to_string();
+            let lbl = t!("Checking saved settings…", "正在检查已保存的设置…").to_string();
             spawn_mode_job(h, lbl, move || return_to_hub(crate::trial_live::accept_saved(seen)));
         }
         HubAction::RecoverInstall => {
-            let lbl = t!("Восстановление…", "Recovering setup…", zh: "正在恢复上次操作…").to_string();
+            let lbl = t!("Recovering setup…", "正在恢复上次操作…").to_string();
             spawn_mode_job(h, lbl, || return_to_hub(crate::install::recover_install().map(|_| ())));
         }
         HubAction::OpenStudio => {
-            let lbl = t!("Открытие Studio…", "Opening Studio…", zh: "正在打开 Studio…").to_string();
+            let lbl = t!("Opening Studio…", "正在打开 Studio…").to_string();
             spawn_mode_job(h, lbl, || return_to_hub(crate::install::open_installed_studio()));
         }
         HubAction::ResumeBar => {
-            let lbl = t!("Запуск WinRust Bar…", "Resuming WinRust Bar…", zh: "正在恢复 WinRust Bar…").to_string();
+            let lbl = t!("Resuming NativeBar…", "正在恢复 NativeBar…").to_string();
             spawn_mode_job(h, lbl, || return_to_hub(crate::install::resume_bar()));
         }
         HubAction::HotUpdate => {
             let stale = STALE[0].load(Relaxed);
-            let lbl = t!("Горячее обновление WinRust Bar...", "Hot-updating WinRust Bar...", zh: "正在热更新 WinRust Bar...").to_string();
+            let lbl = t!("Hot-updating NativeBar...", "正在热更新 NativeBar...").to_string();
             spawn_job(h, lbl, move || crate::install::update_plugin(0, Some(stale)));
         }
         HubAction::PauseBar => {
-            let lbl = t!("Восстановление панели задач Windows...", "Restoring Windows taskbar...", zh: "正在暂停并恢复原生任务栏...").to_string();
+            let lbl = t!("Restoring Windows taskbar...", "正在暂停并恢复原生任务栏...").to_string();
             spawn_job(h, lbl, || {
                 crate::pause_bar()?;
-                Ok(t!("Панель приостановлена, задача Windows восстановлена.", "WinRust Bar paused and stock taskbar restored.", zh: "已暂停 WinRust Bar 并恢复原生 Windows 任务栏。").into())
+                Ok(t!("NativeBar paused and stock taskbar restored.", "已暂停 NativeBar 并恢复原生 Windows 任务栏。").into())
             });
         }
         HubAction::ToggleKeepSettings => {
@@ -325,7 +325,7 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         }
         HubAction::UninstallArmed => {
             let Some(keep) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.keep_settings)) else { return };
-            let lbl = t!("Удаление WinRust Bar...", "Uninstalling WinRust Bar...", zh: "正在卸载 WinRust Bar...").to_string();
+            let lbl = t!("Uninstalling NativeBar...", "正在卸载 NativeBar...").to_string();
             spawn_job(h, lbl, move || crate::install::uninstall_from_hub(keep));
         }
         HubAction::ToggleAudit => {
@@ -486,7 +486,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 });
                 InvalidateRect(h, null(), 0);
             }
-            0x20 | 0x0D if winrust_ui::focus::first_key_press(lp) => {
+            0x20 | 0x0D if nativebar_ui::focus::first_key_press(lp) => {
                 let hit = HUB.with_borrow(|slot| slot.as_ref()?.focused_action());
                 if let Some(act) = hit {
                     dispatch_hub(h, act);
@@ -498,7 +498,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             if let Some(worker) = JOB.with_borrow_mut(Option::take) {
                 let result = worker.join().unwrap_or_else(|_| HubMode::Done {
                     ok: false,
-                    message: t!("Задача прервана.", "The operation stopped unexpectedly.", zh: "操作意外中断。").into(),
+                    message: t!("The operation stopped unexpectedly.", "操作意外中断。").into(),
                 });
                 finish_job(h, result);
             }
@@ -511,10 +511,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             });
             InvalidateRect(h, null(), 0);
             if wp == 0 {
-                let message = t!("Не удалось сохранить язык. Завершите установку или восстановление и повторите попытку.",
-                    "Could not save the language. Finish any pending setup or recovery and try again.",
-                    zh: "无法保存语言设置。请先完成正在进行的安装或恢复，再重试。");
-                MessageBoxW(h, wide(message).as_ptr(), wide("WinRust").as_ptr(), MB_OK | MB_ICONWARNING);
+                let message = t!("Could not save the language. Finish any pending setup or recovery and try again.", "无法保存语言设置。请先完成正在进行的安装或恢复，再重试。");
+                MessageBoxW(h, wide(message).as_ptr(), wide("NativeBar").as_ptr(), MB_OK | MB_ICONWARNING);
             }
         }
         WM_DESTROY => {
@@ -536,7 +534,7 @@ unsafe fn outer_rect(w: i32, h: i32, dpi: u32) -> RECT {
 
 pub(crate) unsafe fn run_hub_window() {
     let hi = GetModuleHandleW(null());
-    let cls = wide("WinRustHub");
+    let cls = wide("NativeBarSetup");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc),
         hInstance: hi,
@@ -556,7 +554,7 @@ pub(crate) unsafe fn run_hub_window() {
     let hwnd = CreateWindowExW(
         0,
         cls.as_ptr(),
-        wide(if PER_USER { "WinRust Setup" } else { "WinRust Bar 1.0" }).as_ptr(),
+        wide(if PER_USER { "NativeBar Setup" } else { "NativeBar Admin Setup" }).as_ptr(),
         style | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -574,14 +572,14 @@ pub(crate) unsafe fn run_hub_window() {
     let state = initial_state(dpi_scale);
     HUB.with_borrow_mut(|slot| *slot = Some(state));
 
-    winrust_common::icons::apply(hwnd, 1);
+    nativebar_common::icons::apply(hwnd, 1);
     apply_frame_theme(hwnd);
     InvalidateRect(hwnd, null(), 0);
     UpdateWindow(hwnd);
     check_installation(hwnd);
 
     let mut m: MSG = zeroed();
-    while winrust_common::msg::next(&mut m) {
+    while nativebar_common::msg::next(&mut m) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }

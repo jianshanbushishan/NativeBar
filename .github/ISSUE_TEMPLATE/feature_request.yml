@@ -1,14 +1,14 @@
 name: Feature request
-description: Suggest an improvement or new feature for WinRust
+description: Suggest an improvement or new feature for NativeBar
 labels: [enhancement]
 body:
   - type: dropdown
     id: component
     attributes:
       label: Component
-      description: Which part of WinRust is this for?
+      description: Which part of NativeBar is this for?
       options:
-        - topbar
+        - nativebar
         - rust-explorer
         - installer
         - rust-search

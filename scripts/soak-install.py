@@ -15,8 +15,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/soak-install"
-NAMES = ("topbar.exe", "reshell.exe")
-PENDING = "WinRust-topbar.recovery"
+NAMES = ("NativeBar.exe", "NativeBarHost.exe")
+PENDING = "NativeBar-NativeBar.recovery"
 
 # Instrument copies only. A child parks at a selected boundary. The parent can
 # then test contention and terminate that exact process without unwinding.
@@ -38,7 +38,7 @@ impl InstallProfile {
         let changes = vec![
             Setting { area: Area::Shared, name: "style.txt", value: Some(b"changed".to_vec()) },
             Setting { area: Area::User, name: KEYS, value: Some(vec![0, 255]) },
-            Setting { area: Area::User, name: "topbar-todos.txt", value: None },
+            Setting { area: Area::User, name: "NativeBar-todos.txt", value: None },
         ];
         Self::prepare_in(shortcuts::lock_save()?, store, changes)
     }
@@ -50,8 +50,8 @@ mod put;
 mod owned;
 use std::{fs, path::{Path, PathBuf}};
 use put::{Desktop, Intent, Journal};
-use winrust_common::{hit, install::Operation, profile::InstallProfile};
-const NAMES: [&str; 2] = ["topbar.exe", "reshell.exe"];
+use nativebar_common::{hit, install::Operation, profile::InstallProfile};
+const NAMES: [&str; 2] = ["NativeBar.exe", "NativeBarHost.exe"];
 type Outcome = Result<(), String>;
 
 struct Fixture(Option<InstallProfile>);
@@ -79,7 +79,7 @@ fn main() -> Outcome {
     assert!(Path::new("sandbox").is_file());
     let mode = std::env::args().nth(1).unwrap();
     if mode == "contend" { assert!(Operation::acquire().is_err()); return Ok(()); }
-    if mode == "pending" { assert!(winrust_common::install::recovery_pending()); return Ok(()); }
+    if mode == "pending" { assert!(nativebar_common::install::recovery_pending()); return Ok(()); }
     let _guard = Operation::acquire()?;
     let remove = |j: Journal| j.finish_removal(live, root, || {
         fs::write("desktop", "removed").unwrap();
@@ -119,7 +119,7 @@ fn main() -> Outcome {
     }
     hit("cleared");
     owned::discard_stage(root)?;
-    assert!(!winrust_common::install::recovery_pending());
+    assert!(!nativebar_common::install::recovery_pending());
     Ok(())
 }
 """
@@ -149,9 +149,9 @@ def build(folder):
         (src / name).parent.mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "src/install" / name, src / name)
     tag = uuid.uuid4().hex
-    inject(src / "install/operation.rs", r"Global\WinRust.Topbar.Operation.v1", rf"Local\WR-install-{tag}")
+    inject(src / "install/operation.rs", r"Global\NativeBar.Operation.v1", rf"Local\NB-install-{tag}")
     inject(src / "install/operation.rs", "crate::launch::program_files_dir()", '"."')
-    inject(src / "shortcuts/store.rs", "WinRust-ShortcutsSave", f"WR-save-{tag}")
+    inject(src / "shortcuts/store.rs", "NativeBar-ShortcutsSave", f"WR-save-{tag}")
     append(src / "lib.rs", HIT)
     profile = src / "profile/workspace/install.rs"
     append(profile, PROFILE)
@@ -168,7 +168,7 @@ def build(folder):
         (src / "owned.rs", "remove_file(file)?;", '&format!("delete-{}", file.file_name().unwrap().to_string_lossy())'),
         (src / "owned.rs", "remove_file(&marker)?;", '"marker"'),
     ]:
-        hook = "crate" if path == profile else "winrust_common"
+        hook = "crate" if path == profile else "nativebar_common"
         inject(path, anchor, f"{anchor} {hook}::hit({label});")
     target = folder / "target"
     subprocess.run(["cargo", "build", "--offline", "--bin", "soak", "--target-dir", target],
@@ -188,10 +188,10 @@ def cases():
     yield "update", "committed", "prune0"
     yield "profile", "apply-setting", ""
     yield "profile", "verify", "undo-setting"
-    for cut in ("preparing", "remove-desktop", "remove-tasks", "delete-topbar.exe", "delete-reshell.exe", "cleared"):
+    for cut in ("preparing", "remove-desktop", "remove-tasks", "delete-NativeBar.exe", "delete-NativeBarHost.exe", "cleared"):
         yield "remove", cut, ""
-    yield "remove", "remove-tasks", "delete-topbar.exe"
-    yield "remove", "delete-topbar.exe", "delete-reshell.exe"
+    yield "remove", "remove-tasks", "delete-NativeBar.exe"
+    yield "remove", "delete-NativeBar.exe", "delete-NativeBarHost.exe"
 
 
 def files(base):
@@ -200,11 +200,11 @@ def files(base):
 
 def run(exe, base, mode, cut, retry):
     env = dict(os.environ, FIXTURE=str(base), TMP=str(base), TEMP=str(base), APPDATA=str(base),
-               LOCALAPPDATA=str(base), WINRUST_TEST_ROOT=str(base))
+               LOCALAPPDATA=str(base), NATIVEBAR_TEST_ROOT=str(base))
     for folder in ("live", "shared", "user"):
         (base / folder).mkdir()
     seed = {"sandbox": b"", "desktop": b"old", "tasks": b"old", "live/notes": b"keep",
-            "shared/style.txt": b"", "user/topbar-todos.txt": b"original"}
+            "shared/style.txt": b"", "user/NativeBar-todos.txt": b"original"}
     if mode in ("update", "remove"):
         seed.update({f"live/{name}": f"old-{name}".encode() for name in NAMES})
     for name, data in seed.items():
@@ -245,7 +245,7 @@ def run(exe, base, mode, cut, retry):
         # Restore the exact bytes after a rejected record. A legitimate retry
         # must work without manually deleting any journal or original backup.
         damaged = base / (PENDING if mode == "install" else
-                          "user/WinRust/shortcuts.txt" if mode == "profile" else "WinRust-reshell.previous")
+                          "user/NativeBar/shortcuts.txt" if mode == "profile" else "NativeBar-NativeBarHost.previous")
         data = damaged.read_bytes()
         if mode == "update":
             damaged.rename(base / "saved")
@@ -267,13 +267,13 @@ def run(exe, base, mode, cut, retry):
         seed.update(tasks=b"new", desktop=b"new")
         seed.update({f"live/{name}": f"new-{name}".encode() for name in NAMES})
         if mode == "profile":
-            seed.update({"shared/style.txt": b"changed", "user/WinRust/shortcuts.txt": bytes([0, 255])})
-            del seed["user/topbar-todos.txt"]
+            seed.update({"shared/style.txt": b"changed", "user/NativeBar/shortcuts.txt": bytes([0, 255])})
+            del seed["user/NativeBar-todos.txt"]
     for attempt in range(2):
         if attempt:
             worker("recover")
         result = files(base)
-        if result != seed or (base / "WinRust-topbar.staging").exists():
+        if result != seed or (base / "NativeBar-NativeBar.staging").exists():
             raise RuntimeError(f"recovery {attempt + 1} expected {seed!r}, found {result!r}")
 
 

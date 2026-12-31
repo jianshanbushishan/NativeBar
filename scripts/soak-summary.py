@@ -64,7 +64,7 @@ def summarize(path):
         elapsed = (float(rows[-1][time])-float(rows[0][time]))/scale
         delta_ms = (float(rows[-1][cpu])-float(rows[0][cpu]))/scale
         print(f"  {' '.join(key)} n={len(rows)} span_s={elapsed:.2f} cpu_ms={delta_ms:.2f}")
-        if observer and key[0] == "topbar":
+        if observer and key[0] == "NativeBar":
             failures = sum(r["Ping"] != "1" for r in rows)
             gaps = [float(b[time])-float(a[time]) for a, b in zip(rows, rows[1:])]
             print(f"    missed_WM_NULL={failures} max_gap_s={max(gaps, default=0):.2f}")

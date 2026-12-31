@@ -284,7 +284,7 @@ fn now_epoch_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Marks an outgoing `AppsUseLightTheme`/`SystemUsesLightTheme` registry update initiated by WinRust
+/// Marks an outgoing `AppsUseLightTheme`/`SystemUsesLightTheme` registry update initiated by NativeBar
 /// so incoming `WM_SETTINGCHANGE ("ImmersiveColorSet")` echoes within 1.2s do not clear overrides or oscillate.
 pub fn mark_self_theme_write() {
     LAST_SELF_WRITE_MS.store(now_epoch_ms().max(1), Relaxed);
@@ -397,9 +397,9 @@ fn natural_slot_is_light(cfg: &AutoDarkConfig) -> bool {
 }
 
 /// Returns `Some((effective_style, effective_opacity, is_day_slot))` when AutoDark is active
-/// (`FollowSystem` or `Schedule`) and `WINRUST_STYLE` env preview override is not set.
+/// (`FollowSystem` or `Schedule`) and `NATIVEBAR_STYLE` env preview override is not set.
 pub fn active_look() -> Option<(Style, u8, bool)> {
-    if std::env::var_os("WINRUST_STYLE").is_some() {
+    if std::env::var_os("NATIVEBAR_STYLE").is_some() {
         return None;
     }
     let mut g = STATE.lock().unwrap();

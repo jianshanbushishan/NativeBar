@@ -1,8 +1,8 @@
-//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), styles, shortcuts, Win+D.
-//! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
+//! Code shared by the NativeBar programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), styles, shortcuts, Win+D.
+//! Use it with `#[macro_use] extern crate nativebar_common;` at the crate root.
 //!
-//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt", "zh", ..., "uk"); until one is picked, the
-//! Windows display language (English if untranslated). Every program follows a switch live: the file is read again at
+//! The language of %ProgramData%\NativeBar\lang.txt ("en", "zh"); until one is picked, the
+//! Windows display language (English if not Chinese). Every program follows a switch live: the file is read again at
 //! most once a second, and the switch broadcasts `style::msg()`.
 
 mod i18n;
@@ -43,7 +43,6 @@ pub mod shell_mode;
 pub mod shortcuts;
 pub mod startmenu;
 pub mod style;
-pub mod tables;
 #[cfg(feature = "tasks")]
 pub mod task;
 pub mod touch;
@@ -51,7 +50,7 @@ pub mod usage;
 mod utf16;
 pub mod window_list;
 
-pub use i18n::{Lang, lang, with_language, oem_to_utf8, reload_lang, set_lang};
+pub use i18n::{Lang, lang, scoped_lang, with_language, oem_to_utf8, reload_lang, set_lang};
 #[cfg(test)]
 use i18n::file;
 
@@ -99,11 +98,11 @@ pub fn win11() -> bool {
     windows_build() >= 22000
 }
 
-/// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests keep their Russian expectations.
+/// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests default to English.
 #[macro_export]
 macro_rules! lang {
     () => {
-        if cfg!(test) { $crate::Lang::Ru } else { $crate::lang() }
+        if cfg!(test) { $crate::scoped_lang().unwrap_or($crate::Lang::En) } else { $crate::lang() }
     };
 }
 
@@ -115,118 +114,67 @@ macro_rules! en {
     };
 }
 
-/// `dot!()`: true where the decimal separator is a dot (English, Japanese, Chinese); Russian and Portuguese use a comma.
+/// `dot!()`: true where the decimal separator is a dot (both English and Chinese use `.`).
 #[macro_export]
 macro_rules! dot {
     () => {
-        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw | $crate::Lang::Ko | $crate::Lang::Ar)
+        true
     };
 }
 
-/// `t!("русский", "english", ar: "العربية", ja: "日本語", pt: "português", ..)`: a text in the current language.
+/// `t!("english", "简体中文")`: a text in the current language.
 /// `t!(@lang language, ...)` uses a view's sampled language, including in headless previews.
 #[macro_export]
 macro_rules! t {
-    ($ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {
-        $crate::t!(@lang $crate::lang!(), $ru, $en $(, $k: $v)*)
+    (@lang $language:expr, $en:expr, $zh:expr $(,)?) => {
+        if $language == $crate::Lang::Zh { $zh } else { $en }
     };
-    (@lang $language:expr, $ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {{
-        let l = $language;
-        #[allow(clippy::never_loop)]
-        'text: loop {
-            $( if l == $crate::__lang!($k) { break 'text $v; } )*
-            break 'text if l == $crate::Lang::Ru { $ru } else { $en };
-        }
+    (@lang $language:expr, $en:expr $(,)?) => {{
+        let _ = $language;
+        $en
     }};
+    ($en:expr, $zh:expr $(,)?) => {
+        $crate::t!(@lang $crate::lang!(), $en, $zh)
+    };
+    ($en:expr $(,)?) => {
+        $en
+    };
 }
 
-/// `tf!("русский {}", "english {}", ar: "العربية {}", ja: "日本語 {}", .., args...)`: format! in the current language.
+/// `tf!("english {}", "简体中文 {}", args...)`: format! in the current language.
 #[macro_export]
 macro_rules! tf {
-    (@arms $ru:literal $en:literal [$($acc:tt)*] , $k:ident : $v:literal $($rest:tt)*) => {
-        $crate::tf!(@arms $ru $en [$($acc)* ($k $v)] $($rest)*)
-    };
-    (@arms $ru:literal $en:literal $arms:tt $($args:tt)*) => {
-        $crate::tf!(@pick $ru $en $arms [$($args)*])
-    };
-    (@pick $ru:literal $en:literal [$(($k:ident $v:literal))*] $args:tt) => {{
-        let l = $crate::lang!();
-        #[allow(clippy::never_loop)]
-        'text: loop {
-            $( if l == $crate::__lang!($k) { break 'text $crate::tf!(@fmt $v $args); } )*
-            break 'text if l == $crate::Lang::Ru { $crate::tf!(@fmt $ru $args) } else { $crate::tf!(@fmt $en $args) };
+    ($en:literal, $zh:literal $(, $a:expr)* $(,)?) => {
+        if $crate::lang!() == $crate::Lang::Zh {
+            format!($zh $(, $a)*)
+        } else {
+            format!($en $(, $a)*)
         }
-    }};
-    (@fmt $f:literal [$(, $a:expr)* $(,)?]) => {
-        format!($f $(, $a)*)
     };
-    ($ru:literal, $en:literal $($rest:tt)*) => {
-        $crate::tf!(@arms $ru $en [] $($rest)*)
-    };
-}
-
-/// The language a `t!`/`tf!` arm is named after.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __lang {
-    (ja) => { $crate::Lang::Ja };
-    (pt) => { $crate::Lang::Pt };
-    (zh) => { $crate::Lang::Zh };
-    (cs) => { $crate::Lang::Cs };
-    (tw) => { $crate::Lang::ZhTw };
-    (ko) => { $crate::Lang::Ko };
-    (tr) => { $crate::Lang::Tr };
-    (fr) => { $crate::Lang::Fr };
-    (de) => { $crate::Lang::De };
-    (es) => { $crate::Lang::Es };
-    (uk) => { $crate::Lang::Uk };
-    (ar) => { $crate::Lang::Ar };
-    (pl) => { $crate::Lang::Pl };
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tests_run_in_russian() {
-        assert_eq!(t!("да", "yes", ar: "نعم", pl: "tak"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ar: "{} قطعة", pl: "{} szt.", 3), "3 шт");
-        assert_eq!(t!("да", "yes", ar: "نعم", ja: "はい", pt: "sim", zh: "是", uk: "так", pl: "tak"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ar: "{} قطعة", ja: "{} 個", pt: "{} un.", zh: "{} 个", uk: "{} шт", pl: "{} szt.", 3), "3 шт");
+    fn tests_run_in_english() {
+        assert_eq!(t!("yes", "是"), "yes");
+        assert_eq!(tf!("{} pcs", "{} 个", 3), "3 pcs");
+        crate::with_language(crate::Lang::Zh, || {
+            assert_eq!(t!("yes", "是"), "是");
+            assert_eq!(tf!("{} pcs", "{} 个", 3), "3 个");
+        });
     }
 
     #[test]
     fn lang_codes() {
         use super::Lang;
-        assert_eq!(Lang::parse(" pt-BR "), Lang::Pt);
         assert_eq!(Lang::parse("ZH-cn"), Lang::Zh);
         assert_eq!(Lang::parse("zh_Hans"), Lang::Zh);
-        assert_eq!(Lang::Zh.next(), Lang::Cs);
-        assert_eq!(Lang::Cs.next(), Lang::Es);
-        assert_eq!(Lang::Es.next(), Lang::De);
-        assert_eq!(Lang::De.next(), Lang::Fr);
-        assert_eq!(Lang::Fr.next(), Lang::Tr);
-        assert_eq!(Lang::Tr.next(), Lang::ZhTw);
-        assert_eq!(Lang::ZhTw.next(), Lang::Ko);
-        assert_eq!(Lang::Ko.next(), Lang::Uk);
-        assert_eq!(Lang::Uk.next(), Lang::Ar);
-        assert_eq!(Lang::Ar.next(), Lang::Pl);
-        assert_eq!(Lang::Pl.next(), Lang::En);
-        assert_eq!(Lang::parse("pl-PL"), Lang::Pl);
-        assert_eq!(Lang::parse("ar-SA"), Lang::Ar);
-        assert_eq!(Lang::parse("ar"), Lang::Ar);
-        assert_eq!(Lang::parse("uk-UA"), Lang::Uk);
-        assert_eq!(Lang::parse("uk"), Lang::Uk);
-        assert_eq!(Lang::parse("ko-KR"), Lang::Ko);
-        assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
-        assert_eq!(Lang::parse("tr"), Lang::Tr);
-        assert_eq!(Lang::parse("fr"), Lang::Fr);
-        assert_eq!(Lang::parse("de"), Lang::De);
-        assert_eq!(Lang::parse("es"), Lang::Es);
-        assert_eq!(Lang::parse("cs-CZ"), Lang::Cs);
-        assert_eq!(Lang::parse("JA"), Lang::Ja);
-        assert_eq!(Lang::parse("ru"), Lang::Ru);
+        assert_eq!(Lang::parse("zh-TW"), Lang::Zh);
+        assert_eq!(Lang::parse("en-US"), Lang::En);
         assert_eq!(Lang::parse("x"), Lang::En);
-        assert_eq!(Lang::Pt.next(), Lang::Zh);
+        assert_eq!(Lang::En.next(), Lang::Zh);
+        assert_eq!(Lang::Zh.next(), Lang::En);
     }
 
     fn known_folder(id: &windows_sys::core::GUID) -> String {
@@ -242,7 +190,7 @@ mod tests {
 
     #[test]
     fn system_folders_ignore_bogus_environment() {
-        let root = std::env::temp_dir().join(format!("winrust-system-folders-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nativebar-system-folders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bogus_pf = root.join("ProgramFiles");
         let bogus_pd = root.join("ProgramData");
@@ -252,27 +200,27 @@ mod tests {
             std::fs::write(path, text).unwrap();
         };
         for rel in [
-            r"WinRust\WinRust.exe",
-            r"WinRust\version.txt",
-            r"topbar\topbar.exe",
+            r"NativeBar\NativeBar-Admin.exe",
+            r"NativeBar\version.txt",
+            r"NativeBar\NativeBar.exe",
             r"PowerShell\7\pwsh.exe",
             r"bogus-only\probe.exe",
         ] {
             make(&bogus_pf.join(rel), "decoy");
         }
         for rel in [
-            r"WinRust\lang.txt",
-            r"WinRust\style.txt",
-            r"WinRust\shortcuts.txt",
+            r"NativeBar\lang.txt",
+            r"NativeBar\style.txt",
+            r"NativeBar\shortcuts.txt",
         ] {
             make(&bogus_pd.join(rel), "game");
         }
         make(&bogus_win.join("explorer.exe"), "decoy");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "tests::system_folders_ignore_bogus_environment_child"])
-            .env("WINRUST_TEST_BOGUS_PF", &bogus_pf)
-            .env("WINRUST_TEST_BOGUS_PD", &bogus_pd)
-            .env("WINRUST_TEST_BOGUS_WIN", &bogus_win)
+            .env("NATIVEBAR_TEST_BOGUS_PF", &bogus_pf)
+            .env("NATIVEBAR_TEST_BOGUS_PD", &bogus_pd)
+            .env("NATIVEBAR_TEST_BOGUS_WIN", &bogus_win)
             .status()
             .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -290,19 +238,19 @@ mod tests {
         let real_pf_path = PathBuf::from(&real_pf);
         let real_pd_path = PathBuf::from(&real_pd);
         let real_win_path = PathBuf::from(&real_win);
-        let bogus_pf = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PF").expect("bogus ProgramFiles"));
-        let bogus_pd = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PD").expect("bogus ProgramData"));
-        let bogus_win = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_WIN").expect("bogus Windows"));
+        let bogus_pf = PathBuf::from(std::env::var_os("NATIVEBAR_TEST_BOGUS_PF").expect("bogus ProgramFiles"));
+        let bogus_pd = PathBuf::from(std::env::var_os("NATIVEBAR_TEST_BOGUS_PD").expect("bogus ProgramData"));
+        let bogus_win = PathBuf::from(std::env::var_os("NATIVEBAR_TEST_BOGUS_WIN").expect("bogus Windows"));
         unsafe {
             std::env::set_var("ProgramFiles", &bogus_pf);
             std::env::set_var("ProgramData", &bogus_pd);
             std::env::set_var("SystemRoot", &bogus_win);
             std::env::set_var("windir", &bogus_win);
-            std::env::remove_var("WINRUST_TEST_BOGUS_PF");
-            std::env::remove_var("WINRUST_TEST_BOGUS_PD");
-            std::env::remove_var("WINRUST_TEST_BOGUS_WIN");
-            std::env::remove_var("WINRUST_TEST_ROOT");
-            std::env::remove_var("WINRUST_SHORTCUTS");
+            std::env::remove_var("NATIVEBAR_TEST_BOGUS_PF");
+            std::env::remove_var("NATIVEBAR_TEST_BOGUS_PD");
+            std::env::remove_var("NATIVEBAR_TEST_BOGUS_WIN");
+            std::env::remove_var("NATIVEBAR_TEST_ROOT");
+            std::env::remove_var("NATIVEBAR_SHORTCUTS");
             std::env::remove_var("APPDATA");
         }
         assert_eq!(std::env::var_os("ProgramFiles").as_deref(), Some(bogus_pf.as_os_str()));
@@ -317,19 +265,19 @@ mod tests {
         assert_eq!(super::launch::windows_dir(), real_win);
         assert_eq!(super::launch::system_program("explorer.exe"), format!(r"{real_win}\explorer.exe"));
         assert_eq!(super::launch::system_program("pwsh"), format!(r"{real_pf}\PowerShell\7\pwsh.exe"));
-        assert_eq!(super::install::home(), real_pf_path.join("WinRust"));
-        assert_eq!(super::install::self_exe(), real_pf_path.join(r"WinRust\WinRust.exe"));
+        assert_eq!(super::install::home(), real_pf_path.join("NativeBar"));
+        assert_eq!(super::install::self_exe(), real_pf_path.join(r"NativeBar\NativeBar-Admin.exe"));
         assert_eq!(
-            super::install::component_exe_paths("topbar"),
-            vec![real_pf_path.join(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\reshell.exe")]
+            super::install::component_exe_paths("nativebar"),
+            vec![real_pf_path.join(r"NativeBar\NativeBar.exe"), real_pf_path.join(r"NativeBar\NativeBarHost.exe")]
         );
-        assert_eq!(super::style::data_dir(), Some(real_pd_path.join("WinRust")));
-        assert_eq!(super::style::data_file("style.txt"), Some(real_pd_path.join(r"WinRust\style.txt")));
-        assert_eq!(super::file(), Some(real_pd_path.join(r"WinRust\lang.txt")));
-        assert_eq!(super::shortcuts::file(), Some(real_pd_path.join(r"WinRust\shortcuts.txt")));
-        assert_eq!(super::shortcuts::program_file(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\topbar.exe"));
+        assert_eq!(super::style::data_dir(), Some(real_pd_path.join("NativeBar")));
+        assert_eq!(super::style::data_file("style.txt"), Some(real_pd_path.join(r"NativeBar\style.txt")));
+        assert_eq!(super::file(), Some(real_pd_path.join(r"NativeBar\lang.txt")));
+        assert_eq!(super::shortcuts::file(), Some(real_pd_path.join(r"NativeBar\shortcuts.txt")));
+        assert_eq!(super::shortcuts::program_file(r"NativeBar\NativeBar.exe"), real_pf_path.join(r"NativeBar\NativeBar.exe"));
         assert!(!super::shortcuts::pf(r"bogus-only\probe.exe"), "bogus ProgramFiles probe must not be found");
-        assert_eq!(super::shortcuts::pf(r"topbar\topbar.exe"), real_pf_path.join(r"topbar\topbar.exe").is_file());
+        assert_eq!(super::shortcuts::pf(r"NativeBar\NativeBar.exe"), real_pf_path.join(r"NativeBar\NativeBar.exe").is_file());
     }
 
     #[test]

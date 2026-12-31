@@ -8,10 +8,10 @@ With the interface set to Simplified Chinese, open the taskbar clock to see the 
 
 ## Official notices and offline use
 
-WinRust includes the State Council General Office schedules for [2024](https://www.gov.cn/zhengce/content/202310/content_6911527.htm), [2025](https://www.gov.cn/zhengce/content/202411/content_6986382.htm), [2026](https://www.gov.cn/zhengce/content/202511/content_7047090.htm) and [2027](https://www.gov.cn/zhengce/content/202611/content_7085101.htm).
+NativeBar includes the State Council General Office schedules for [2024](https://www.gov.cn/zhengce/content/202310/content_6911527.htm), [2025](https://www.gov.cn/zhengce/content/202411/content_6986382.htm), [2026](https://www.gov.cn/zhengce/content/202511/content_7047090.htm) and [2027](https://www.gov.cn/zhengce/content/202611/content_7085101.htm).
 
 While the bar runs in Simplified Chinese, it checks the [Chinese government policy index](https://www.gov.cn/zhengce/zuixin/ZUIXINZHENGCE.json) every 24 hours for the current and following year's annual notices. These HTTPS requests include no calendar selections, reminders or location. The background worker validates each full year separately. Updated dates appear on the next repaint.
 
-If a request fails or the notice format changes, WinRust keeps the last validated schedule and retries after six hours while running. Years without a published schedule still show the lunar calendar and festivals. Festival names alone never generate days off or make-up days.
+If a request fails or the notice format changes, NativeBar keeps the last validated schedule and retries after six hours while running. Years without a published schedule still show the lunar calendar and festivals. Festival names alone never generate days off or make-up days.
 
-The cache lives in `%APPDATA%\topbar-cn-holidays.txt`. Trial sessions keep their own cache in the trial directory. The old `topbar-days.txt` example is not an input to this calendar.
+The cache lives in `%APPDATA%\nativebar-cn-holidays.txt`. Trial sessions keep their own cache in the trial directory. The old `nativebar-days.txt` example is not an input to this calendar.

@@ -15,9 +15,9 @@ const art = readFileSync(join(root, "scripts/icons/art.js"), "utf8").replace(/^m
 const app = (id, dir, n = 1) => [id, `${dir}app.ico`, `${dir}app.rc`, n];
 const APPS = [
   app("app", ""),
-  app("topbar", "plugins/topbar/"),
-  ["studio", "assets/icons/studio/studio.ico", "plugins/topbar/app.rc", 2],
-  app("reshell", "ReShell/", 0),
+  app("topbar", "apps/bar/"),
+  ["studio", "assets/icons/studio/studio.ico", "apps/bar/app.rc", 2],
+  app("reshell", "apps/host/", 0),
 ];
 
 // The looks, in the order of common/src/icons.rs: the styles' palettes (common/src/style.rs). `own`: the style is
@@ -35,7 +35,7 @@ const EXE_SIZES = [16, 24, 32, 48, 64, 128, 256], WINDOW_SIZES = [16, 20, 24, 32
 const jobs = [];
 for (const [id, exe, , n] of APPS) {
   jobs.push({ file: exe, id, v: "C", look: PAGE_LIGHT, sizes: EXE_SIZES });
-  if (n) VARIANTS.forEach(v => LOOKS.forEach((look, l) => jobs.push({ file: `assets/icons/${id}/${v.toLowerCase()}${l}.ico`, id, v, look, sizes: WINDOW_SIZES })));
+  if (n) VARIANTS.forEach(v => LOOKS.forEach((look, l) => jobs.push({ file: `assets/icons/${id === "topbar" ? "bar" : id}/${v.toLowerCase()}${l}.ico`, id, v, look, sizes: WINDOW_SIZES })));
 }
 
 const page = `<!doctype html><meta charset="utf-8"><pre id="out"></pre><script>
@@ -66,7 +66,7 @@ ${art}
 })().catch(e => { document.getElementById("out").textContent = "FAIL " + e; });
 <\/script>`;
 
-const tmp = mkdtempSync(join(tmpdir(), "winrust-icons-"));
+const tmp = mkdtempSync(join(tmpdir(), "nativebar-icons-"));
 writeFileSync(join(tmp, "page.html"), page);
 const edge = join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe");
 const dom = execFileSync(edge, ["--headless=new", "--disable-gpu", `--user-data-dir=${join(tmp, "profile")}`, "--virtual-time-budget=600000",
@@ -101,7 +101,7 @@ const MARK = "// window icons by style and variant (scripts/make-icons.mjs): id 
 for (const rc of new Set(APPS.filter(a => a[3]).map(a => a[2]))) {
   const path = join(root, rc);
   const lines = APPS.filter(a => a[2] === rc).flatMap(([id, , , n]) => VARIANTS.flatMap((v, vi) => LOOKS.map((_, l) =>
-    `${n * 100 + vi * 10 + l} ICON "${relative(dirname(path), join(root, "assets/icons", id, `${v.toLowerCase()}${l}.ico`)).replace(/\\/g, "/")}"`)));
+    `${n * 100 + vi * 10 + l} ICON "${relative(dirname(path), join(root, "assets/icons", id === "topbar" ? "bar" : id, `${v.toLowerCase()}${l}.ico`)).replace(/\\/g, "/")}"`)));
   const keep = readFileSync(path, "utf8").split(MARK)[0].trimEnd();
   writeFileSync(path, `${keep}\n\n${MARK}\n${lines.join("\n")}\n`);
 }

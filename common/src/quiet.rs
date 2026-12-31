@@ -1,4 +1,4 @@
-//! "Do not disturb": one switch for everything WinRust shows by itself, kept as a file that is there while it is on.
+//! "Do not disturb": one switch for everything NativeBar shows by itself, kept as a file that is there while it is on.
 //! The notification centre (wintools) and the bar's quick settings turn the same one.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -6,7 +6,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 
 fn flag() -> Option<PathBuf> {
     if let Some(root) = crate::ipc::sandbox_config_root() { return Some(root.join("notifications.quiet")); }
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\notifications.quiet"))
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"NativeBar\notifications.quiet"))
 }
 
 pub fn on() -> bool {
@@ -30,7 +30,7 @@ pub fn msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
     match M.load(Relaxed) {
         0 => {
-            let n: Vec<u16> = "WinRustQuietChanged\0".encode_utf16().collect();
+            let n: Vec<u16> = "NativeBarQuietChanged\0".encode_utf16().collect();
             let m = unsafe { RegisterWindowMessageW(n.as_ptr()) };
             M.store(m, Relaxed);
             m

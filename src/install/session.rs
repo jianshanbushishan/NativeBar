@@ -1,9 +1,9 @@
 //! Who the per-user settings belong to. UAC can be answered with another administrator's password: the installer then runs as
 //! that account, and its HKCU, `$PROFILE` and scheduled-task user are the wrong ones. The right account is the one whose
 //! explorer.exe (or, with Explorer replaced, topbar / rust-explorer) runs in this session; its SID goes to every child in
-//! WINRUST_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
+//! NATIVEBAR_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
 use crate::*;
-use winrust_common::task::{name_sid, process_sid};
+use nativebar_common::task::{name_sid, process_sid};
 use std::sync::OnceLock;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
 
 pub(crate) struct Session {
     pub sid: String,
-    /// The elevated token belongs to someone else: only then is WINRUST_SID set, so the usual case keeps using plain HKCU.
+    /// The elevated token belongs to someone else: only then is NATIVEBAR_SID set, so the usual case keeps using plain HKCU.
     pub other: bool,
 }
 
@@ -51,7 +51,7 @@ fn wts_user(session: u32) -> Option<String> {
 /// process list (WMI is not always reachable from an elevated installer) it answered "no shell" although the shell was
 /// right there.
 fn shell_sid(session: u32) -> Option<String> {
-    const NAMES: [&str; 4] = ["explorer.exe", "topbar.exe", "rust-explorer.exe", "rs-shell.exe"];
+    const NAMES: [&str; 4] = ["explorer.exe", "NativeBar.exe", "rust-explorer.exe", "rs-shell.exe"];
     let mut best: Option<(usize, bool, String)> = None; // (rank of the name, same session, SID)
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -87,11 +87,11 @@ fn detect() -> Result<Session, String> {
         // The session table first: it is a query about the session, not an enumeration, so it answers even where
         // walking the process list does not (a restricted token, an unreachable WMI, an unknown shell executable).
         let sid = wts_user(session).and_then(|a| name_sid(&a)).or_else(|| shell_sid(session));
-        let token = process_sid(GetCurrentProcessId()).ok_or_else(|| t!("не удалось прочитать SID учётной записи установщика", "could not read the installer's own account SID", ar: "تعذر قراءة SID لحساب المثبّت نفسه", ja: "インストーラーのアカウント SID を読み取れませんでした", pt: "não foi possível ler o SID da conta do instalador", zh: "无法读取安装程序自身账户的 SID", es: "no se pudo leer el SID de la cuenta del propio instalador", de: "Die SID des Installationskontos konnte nicht gelesen werden", fr: "impossible de lire le SID du compte de l’installeur", tr: "Yükleyicinin kendi hesap SID’sini okuyamadı", tw: "無法讀取安裝程式自身帳戶的 SID", uk: "не вдалося прочитати SID облікового запису інсталятора", pl: "nie udało się odczytać SID konta instalatora").to_string())?;
+        let token = process_sid(GetCurrentProcessId()).ok_or_else(|| t!("could not read the installer's own account SID", "无法读取安装程序自身账户的 SID").to_string())?;
         // Neither way worked: change nothing, since the elevated account may be another admin's (init_soft lets uninstall go on).
-        let sid = sid.ok_or_else(|| t!("не удалось определить пользователя сеанса", "could not determine the signed-in user", ar: "تعذر تحديد المستخدم المسجّل دخوله", ja: "サインイン中のユーザーを特定できませんでした", pt: "não foi possível identificar o usuário conectado", zh: "无法确定登录用户", es: "no se pudo determinar el usuario que inició sesión", de: "Der angemeldete Benutzer konnte nicht ermittelt werden", fr: "impossible de déterminer l’utilisateur connecté", tr: "Oturum açmış kullanıcı belirlenemedi", tw: "無法判斷已登入的使用者", uk: "не вдалося визначити користувача сеансу", pl: "nie udało się ustalić zalogowanego użytkownika").to_string())?;
+        let sid = sid.ok_or_else(|| t!("could not determine the signed-in user", "无法确定登录用户").to_string())?;
         if matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
-            return Err(t!("оболочка сеанса запущена не от обычного пользователя (SYSTEM или служба)", "the session shell does not run as a normal user (SYSTEM or a service)", ar: "لا تعمل صدفة الجلسة كمستخدم عادي (SYSTEM أو خدمة)", ja: "セッションのシェルが通常のユーザーとして実行されていません (SYSTEM またはサービス)", pt: "o shell da sessão não roda como um usuário comum (SYSTEM ou um serviço)", zh: "会话外壳未以普通用户身份运行（SYSTEM 或服务）", es: "el shell de la sesión no se ejecuta como un usuario normal (SYSTEM o un servicio)", de: "Die Sitzungs-Shell läuft nicht als normaler Benutzer (SYSTEM oder ein Dienst)", fr: "l’interpréteur de commandes de la session ne s’exécute pas sous un compte utilisateur normal (SYSTEM ou service)", tr: "Oturum kabuğu normal kullanıcı olarak çalışmıyor (SYSTEM veya bir hizmet)", tw: "工作階段殼層並非以一般使用者身分執行（而是 SYSTEM 或服務）", uk: "оболонка сеансу запущена не від звичайного користувача (SYSTEM або служба)", pl: "powłoka sesji nie działa jako zwykły użytkownik (SYSTEM lub usługa)").into());
+            return Err(t!("the session shell does not run as a normal user (SYSTEM or a service)", "会话外壳未以普通用户身份运行（SYSTEM 或服务）").into());
         }
         Ok(Session { other: sid != token, sid })
     }
@@ -111,11 +111,11 @@ pub(crate) fn init() -> Result<&'static Session, String> {
 /// account's own HKCU is used and the failure becomes a warning.
 pub(crate) fn init_soft() {
     if let Err(e) = init() {
-        soft(t!("пользователь сеанса не определён, настройки пользователя убираются у текущей учётной записи", "signed-in user unknown, per-user settings are removed from the current account", ar: "المستخدم المسجّل دخوله غير معروف، وتُزال الإعدادات الخاصة بالمستخدم من الحساب الحالي", ja: "サインイン中のユーザーが不明なため、ユーザーごとの設定は現在のアカウントから削除されます", pt: "usuário conectado desconhecido; as configurações por usuário são removidas da conta atual", zh: "登录用户未知，将从当前账户移除用户设置", es: "usuario de la sesión desconocido; la configuración por usuario se quita de la cuenta actual", de: "Angemeldeter Benutzer unbekannt, die benutzerbezogenen Einstellungen werden aus dem aktuellen Konto entfernt", fr: "utilisateur connecté inconnu : les paramètres propres à l’utilisateur sont supprimés du compte actuel", tr: "Oturum açmış kullanıcı bilinmiyor; kullanıcıya özel ayarlar mevcut hesaptan kaldırılıyor", tw: "未知的登入使用者，將從目前帳戶移除個別使用者設定", uk: "користувача сеансу не визначено, налаштування користувача прибираються з поточного облікового запису", pl: "zalogowany użytkownik nieznany, ustawienia użytkownika są usuwane z bieżącego konta"), Err(e));
+        soft(t!("signed-in user unknown, per-user settings are removed from the current account", "登录用户未知，将从当前账户移除用户设置"), Err(e));
     }
 }
 
-/// The SID scheduled tasks are registered for: the desktop user's (WINRUST_SID), else this process's own.
+/// The SID scheduled tasks are registered for: the desktop user's (NATIVEBAR_SID), else this process's own.
 pub(crate) fn task_sid() -> String {
     env::var(i18n::reg::SID_ENV).ok().filter(|s| i18n::reg::valid_sid(s)).or_else(|| process_sid(std::process::id())).unwrap_or_default()
 }

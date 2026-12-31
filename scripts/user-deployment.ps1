@@ -1,10 +1,10 @@
 # Dot-sourced by user-install.ps1 in an ordinary interactive user session.
-$components = 'reshell','topbar'
+$components = 'NativeBarHost','NativeBar'
 $runKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$taskSource = 'WinRust.User.Logon.v1'
+$taskSource = 'NativeBar.User.Logon.v1'
 
-function Get-WinRustTaskFolder {
+function Get-NativeBarTaskFolder {
     try {
         $scheduler = New-Object -ComObject Schedule.Service
         $scheduler.Connect()
@@ -12,7 +12,7 @@ function Get-WinRustTaskFolder {
     } catch { return $null }
 }
 
-function Get-WinRustTask($folder, $name) {
+function Get-NativeBarTask($folder, $name) {
     try { return $folder.GetTask($name) }
     catch {
         if ($_.Exception.GetBaseException().HResult -in 0x80070002,0x80070003) { return $null }
@@ -20,33 +20,33 @@ function Get-WinRustTask($folder, $name) {
     }
 }
 
-function Get-WinRustMachineConflict($folder) {
+function Get-NativeBarMachineConflict($folder) {
     $machine = [Environment]::GetFolderPath('ProgramFiles')
     $warning = 'Machine installation detected. Remove it once using the original administrator setup before installing this user copy. No changes made.'
     foreach ($suffix in 'recovery','preparing','committed','staging') {
-        if (Test-Path -LiteralPath "$machine\WinRust-topbar.$suffix") {
+        if (Test-Path -LiteralPath "$machine\NativeBar.$suffix") {
             return 'Finish recovery in the original machine installer first.'
         }
     }
     foreach ($component in $components) {
-        if (Test-Path -LiteralPath "$machine\topbar\$component.exe") { return $warning }
+        if (Test-Path -LiteralPath "$machine\NativeBar\$component.exe") { return $warning }
         if ($null -ne [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$runKey",$component,$null)) {
             return "Existing $component Run entry detected. Resolve the old startup entry first."
         }
-        if ($folder -and (Get-WinRustTask $folder $component)) { return $warning }
+        if ($folder -and (Get-NativeBarTask $folder $component)) { return $warning }
     }
 }
 
-function Test-WinRustAccount($account) {
+function Test-NativeBarAccount($account) {
     if ($account -eq $userSid) { return $true }
     if (!$account -or $account -like 'S-1-*') { return $false }
     # Scheduler can return DOMAIN\user in place of a SID.
     return [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier]).Value -eq $userSid
 }
 
-function Get-WinRustTaskState($folder, $component, $exe) {
-    $name = "WinRust.$component.$userSid"
-    $registered = Get-WinRustTask $folder $name
+function Get-NativeBarTaskState($folder, $component, $exe) {
+    $name = "$component.$userSid"
+    $registered = Get-NativeBarTask $folder $name
     if (!$registered) { return 'absent' }
     $xml = [xml]$registered.Xml
     $task = $xml.Task
@@ -55,9 +55,9 @@ function Get-WinRustTaskState($folder, $component, $exe) {
     $action = $task.Actions.Exec
     $settings = $task.Settings
     if ($task.RegistrationInfo.Source -cne $taskSource -or
-        $task.Principals.ChildNodes.Count -ne 1 -or !(Test-WinRustAccount $principal.UserId) -or
+        $task.Principals.ChildNodes.Count -ne 1 -or !(Test-NativeBarAccount $principal.UserId) -or
         $principal.LogonType -ne 'InteractiveToken' -or ($principal.RunLevel -and $principal.RunLevel -ne 'LeastPrivilege') -or
-        $task.Triggers.ChildNodes.Count -ne 1 -or !(Test-WinRustAccount $trigger.UserId) -or
+        $task.Triggers.ChildNodes.Count -ne 1 -or !(Test-NativeBarAccount $trigger.UserId) -or
         ($trigger.Delay -and $trigger.Delay -ne 'PT0S') -or $trigger.Repetition -or
         $trigger.StartBoundary -or $trigger.EndBoundary -or $trigger.Enabled -eq 'false' -or
         $task.Actions.ChildNodes.Count -ne 1 -or ![string]::Equals($action.Command,$exe,[StringComparison]::OrdinalIgnoreCase) -or
@@ -72,13 +72,13 @@ function Get-WinRustTaskState($folder, $component, $exe) {
     return 'enabled'
 }
 
-function Set-WinRustTaskState($folder, $component, $exe, $wanted) {
-    $current = Get-WinRustTaskState $folder $component $exe
+function Set-NativeBarTaskState($folder, $component, $exe, $wanted) {
+    $current = Get-NativeBarTaskState $folder $component $exe
     if ($current -eq $wanted) { return }
-    $name = "WinRust.$component.$userSid"
+    $name = "$component.$userSid"
     if ($wanted -eq 'absent') {
         $folder.DeleteTask($name, 0)
-        if ((Get-WinRustTaskState $folder $component $exe) -ne 'absent') { throw "Could not remove $name." }
+        if ((Get-NativeBarTaskState $folder $component $exe) -ne 'absent') { throw "Could not remove $name." }
         return
     }
     if ($current -ne 'absent') { throw "Task $name changed during installation." }
@@ -100,55 +100,55 @@ function Set-WinRustTaskState($folder, $component, $exe, $wanted) {
 "@
     # TASK_CREATE (never overwrite a race winner), TASK_LOGON_INTERACTIVE_TOKEN.
     $null = $folder.RegisterTask($name, $xml, 2, $null, $null, 3, $null)
-    if ((Get-WinRustTaskState $folder $component $exe) -ne $wanted) { throw "Could not verify $name." }
+    if ((Get-NativeBarTaskState $folder $component $exe) -ne $wanted) { throw "Could not verify $name." }
 }
 
-function Set-WinRustLogon($folder, $dir, $prior, $remove) {
+function Set-NativeBarLogon($folder, $dir, $prior, $remove) {
     $useTasks = !$remove -and $null -ne $folder
     if ($useTasks) {
         foreach ($name in $components) {
-            if ((Get-WinRustTaskState $folder $name "$dir\$name.exe") -ne $prior.tasks[$name]) {
+            if ((Get-NativeBarTaskState $folder $name "$dir\$name.exe") -ne $prior.tasks[$name]) {
                 throw "Task $name changed during installation."
             }
         }
         try {
             foreach ($name in $components) {
                 $wanted = if ($prior.tasks[$name] -eq 'disabled') { 'disabled' } else { 'enabled' }
-                Set-WinRustTaskState $folder $name "$dir\$name.exe" $wanted
+                Set-NativeBarTaskState $folder $name "$dir\$name.exe" $wanted
             }
         } catch {
             # Never bypass a deliberately disabled task via Run.
             if ($prior.tasks.Values -contains 'disabled' -or
-                (Get-WinRustTaskState $folder $name "$dir\$name.exe") -ne 'absent') { throw }
+                (Get-NativeBarTaskState $folder $name "$dir\$name.exe") -ne 'absent') { throw }
             $useTasks = $false
         }
     }
     if ($useTasks) {
         foreach ($name in $components) {
             $expected = if ($prior.tasks[$name] -eq 'disabled') { 'disabled' } else { 'enabled' }
-            if ((Get-WinRustTaskState $folder $name "$dir\$name.exe") -ne $expected) {
+            if ((Get-NativeBarTaskState $folder $name "$dir\$name.exe") -ne $expected) {
                 throw "Cannot verify logon task for $name."
             }
         }
     }
     if (!$useTasks -and $folder) {
         foreach ($name in $components) {
-            Set-WinRustTaskState $folder $name "$dir\$name.exe" 'absent'
+            Set-NativeBarTaskState $folder $name "$dir\$name.exe" 'absent'
         }
     }
     foreach ($name in $components) {
-        Set-WinRustStartup $name "$dir\$name.exe" (!$remove -and !$useTasks)
+        Set-NativeBarStartup $name "$dir\$name.exe" (!$remove -and !$useTasks)
     }
     if ($remove) { return 'Removed startup entries.' }
     if ($useTasks) { return 'Using standard-user logon tasks.' }
     return 'Using HKCU Run fallback.'
 }
 
-function Get-WinRustStartup($component, $exe) {
+function Get-NativeBarStartup($component, $exe) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runKey)
     if (!$key) { return $false }
     try {
-        $name = "WinRust.$component"
+        $name = "$component.User"
         if ($key.GetValueNames() -notcontains $name) { return $false }
         if ($key.GetValueKind($name) -ne 'String' -or $key.GetValue($name) -ne ('"' + $exe + '"')) {
             throw "Unexpected startup command for $name. Refusing to overwrite it."
@@ -157,32 +157,32 @@ function Get-WinRustStartup($component, $exe) {
     } finally { $key.Dispose() }
 }
 
-function Set-WinRustStartup($component, $exe, $enable) {
-    if ((Get-WinRustStartup $component $exe) -eq $enable) { return }
+function Set-NativeBarStartup($component, $exe, $enable) {
+    if ((Get-NativeBarStartup $component $exe) -eq $enable) { return }
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runKey)
     try {
-        $name = "WinRust.$component"
+        $name = "$component.User"
         if ($enable) { $key.SetValue($name, ('"' + $exe + '"'), 'String') }
         else { $key.DeleteValue($name, $false) }
     } finally { $key.Dispose() }
 }
 
-function Initialize-WinRustWindows {
-    if ('WinRustDesktop' -as [type]) { return }
+function Initialize-NativeBarWindows {
+    if ('NativeBarDesktop' -as [type]) { return }
     Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public static class WinRustDesktop {
+public static class NativeBarDesktop {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string name, IntPtr title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
         IntPtr hwnd, uint message, UIntPtr wp, IntPtr lp, uint flags, uint timeout, out UIntPtr reply);
     public static bool Contact(uint pid, bool drain) {
-        IntPtr hwnd = FindWindow("topbar", IntPtr.Zero);
+        IntPtr hwnd = FindWindow("NativeBar", IntPtr.Zero);
         uint owner;
         if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid) return false;
-        uint message = drain ? RegisterWindowMessage("WinRustDrainBarV1") : 0;
+        uint message = drain ? RegisterWindowMessage("NativeBarDrainV1") : 0;
         if (drain && message == 0) return false;
         UIntPtr reply;
         return SendMessageTimeout(hwnd, message, (UIntPtr)pid, IntPtr.Zero, 3, 250, out reply) != IntPtr.Zero
@@ -192,7 +192,7 @@ public static class WinRustDesktop {
 "@
 }
 
-function Get-WinRustProcesses($dir) {
+function Get-NativeBarProcesses($dir) {
     $running = @{}
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     foreach ($component in $components) {
@@ -207,30 +207,30 @@ function Get-WinRustProcesses($dir) {
     return $running
 }
 
-function Stop-WinRustDesktop($running) {
-    $bar = $running.topbar
+function Stop-NativeBarDesktop($running) {
+    $bar = $running.NativeBar
     if ($bar) {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!$bar.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {
-            $null = [WinRustDesktop]::Contact($bar.Id, $true)
+            $null = [NativeBarDesktop]::Contact($bar.Id, $true)
             if ($bar.WaitForExit(100)) { break }
         }
         if (!$bar.WaitForExit(2000)) { throw 'Check Studio and note saves. The taskbar could not confirm exit.' }
     }
-    $guard = $running.reshell
+    $guard = $running.NativeBarHost
     if ($guard -and !$guard.HasExited) {
         $guard.Kill()
         if (!$guard.WaitForExit(3000)) { throw 'Watchdog did not exit.' }
     }
 }
 
-function Start-WinRustDesktop($dir, $wanted) {
-    $running = Get-WinRustProcesses $dir
+function Start-NativeBarDesktop($dir, $wanted) {
+    $running = Get-NativeBarProcesses $dir
     foreach ($component in $components) {
         if ($wanted.$component -and !$running.$component) {
             $launch = @{ FilePath = "$dir\$component.exe"; WorkingDirectory = $dir; PassThru = $true }
             # SW_HIDE must not suppress the first ShowWindow of the actual bar.
-            if ($component -eq 'reshell') { $launch.WindowStyle = 'Hidden' }
+            if ($component -eq 'NativeBarHost') { $launch.WindowStyle = 'Hidden' }
             $running[$component] = Start-Process @launch
         }
     }
@@ -238,10 +238,10 @@ function Start-WinRustDesktop($dir, $wanted) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 12) {
         Start-Sleep -Milliseconds 100
-        $ok = !$wanted.topbar -or (!$running.topbar.HasExited -and [WinRustDesktop]::Contact($running.topbar.Id,$false))
-        if ($wanted.reshell) {
+        $ok = !$wanted.NativeBar -or (!$running.NativeBar.HasExited -and [NativeBarDesktop]::Contact($running.NativeBar.Id,$false))
+        if ($wanted.NativeBarHost) {
             $heartbeat = $null
-            if ($running.reshell.HasExited -or ![Threading.Mutex]::TryOpenExisting('Local\winrust-reshell-heartbeat',[ref]$heartbeat)) {
+            if ($running.NativeBarHost.HasExited -or ![Threading.Mutex]::TryOpenExisting('Local\NativeBar-host-heartbeat',[ref]$heartbeat)) {
                 $ok = $false
             }
             if ($heartbeat) { $heartbeat.Dispose() }
@@ -252,7 +252,7 @@ function Start-WinRustDesktop($dir, $wanted) {
     throw 'Taskbar or watchdog startup failed verification.'
 }
 
-function Undo-WinRustDeployment($dir, $journal, $folder) {
+function Undo-NativeBarDeployment($dir, $journal, $folder) {
     $prior = Get-Content -Raw -Encoding UTF8 -LiteralPath $journal | ConvertFrom-Json
     # Legacy and scheduler-offline operations never modified tasks.
     $hasTasks = $prior.PSObject.Properties.Name -contains 'tasks'
@@ -261,14 +261,14 @@ function Undo-WinRustDeployment($dir, $journal, $folder) {
     foreach ($name in $components) {
         if ($prior.installed -isnot [bool] -or $prior.running.$name -isnot [bool] -or
             $prior.startup.$name -isnot [bool]) { throw "Invalid recovery record. Keep $journal and backups." }
-        $null = Get-WinRustStartup $name "$dir\$name.exe"
+        $null = Get-NativeBarStartup $name "$dir\$name.exe"
         if ($hasTasks) {
             if ($prior.sid -cne $userSid -or $prior.tasks.$name -isnot [string] -or
                 $prior.tasks.$name -cnotin 'absent','enabled','disabled') { throw "Invalid recovery record. Keep $journal and backups." }
-            $null = Get-WinRustTaskState $folder $name "$dir\$name.exe"
+            $null = Get-NativeBarTaskState $folder $name "$dir\$name.exe"
         }
     }
-    Stop-WinRustDesktop (Get-WinRustProcesses $dir)
+    Stop-NativeBarDesktop (Get-NativeBarProcesses $dir)
     foreach ($name in $components) {
         $exe = "$dir\$name.exe"
         if (Test-Path -LiteralPath "$exe.old") {
@@ -280,40 +280,40 @@ function Undo-WinRustDeployment($dir, $journal, $folder) {
             throw "Cannot locate backup of $exe. Keep $journal for recovery."
         }
         [IO.File]::Delete("$exe.new")
-        if ($hasTasks) { Set-WinRustTaskState $folder $name $exe $prior.tasks.$name }
-        Set-WinRustStartup $name $exe $prior.startup.$name
+        if ($hasTasks) { Set-NativeBarTaskState $folder $name $exe $prior.tasks.$name }
+        Set-NativeBarStartup $name $exe $prior.startup.$name
     }
-    Start-WinRustDesktop $dir $prior.running
+    Start-NativeBarDesktop $dir $prior.running
     [IO.File]::Delete($journal)
 }
 
-function Get-WinRustLiteBackups($hive) {
+function Get-NativeBarLiteBackups($hive) {
     # A malformed backup still belongs to the user. Check names without decoding values.
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, 'Registry64')
     try {
-        $key = $base.OpenSubKey('Software\WinRust\LiteMode')
+        $key = $base.OpenSubKey('Software\NativeBar\LiteMode')
         if ($key) {
             try { return $key.GetValueNames() } finally { $key.Dispose() }
         }
     } finally { $base.Dispose() }
 }
 
-function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
+function Invoke-NativeBarDeployment($dir, $payload, $remove, $folder) {
     if ($remove) {
-        $backups = Get-WinRustLiteBackups CurrentUser
+        $backups = Get-NativeBarLiteBackups CurrentUser
         if ($backups -contains 'NativeStart') {
-            throw 'Restore Windows Start preferences in WinRust Studio before uninstalling.'
+            throw 'Restore Windows Start preferences in NativeBar Studio before uninstalling.'
         }
         if ($backups -contains 'NativeExplorer') {
-            throw 'Restore File Explorer preferences in WinRust Studio before uninstalling.'
+            throw 'Restore File Explorer preferences in NativeBar Studio before uninstalling.'
         }
-        if ((Get-WinRustLiteBackups LocalMachine) -contains 'Original') {
-            throw 'Restore Lite mode in WinRust Studio before uninstalling.'
+        if ((Get-NativeBarLiteBackups LocalMachine) -contains 'Original') {
+            throw 'Restore Lite mode in NativeBar Studio before uninstalling.'
         }
     }
-    Initialize-WinRustWindows
+    Initialize-NativeBarWindows
     # Restrict our changes to an owned directory. Reject junctions to avoid
-    # writing through a redirected Programs, WinRust or topbar directory.
+    # writing through a redirected Programs or NativeBar directory.
     $parent = Split-Path $dir
     foreach ($path in (Split-Path $parent), $parent, $dir) {
         if ((Test-Path -LiteralPath $path) -and
@@ -321,20 +321,20 @@ function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
             throw "Refusing redirected path $path"
         }
     }
-    $marker = "$dir\.winrust-user"
+    $marker = "$dir\.nativebar-user"
     $journal = "$dir\.pending.json"
     if (!(Test-Path -LiteralPath $marker)) {
         if ($remove) { throw 'No per-user installation found.' }
         if ((Test-Path -LiteralPath $dir) -and (Get-ChildItem -Force -LiteralPath $dir)) {
-            throw "Directory is not managed by WinRust. Check $dir"
+            throw "Directory is not managed by NativeBar. Check $dir"
         }
-    } elseif ([IO.File]::ReadAllText($marker) -cne 'WinRust-user-v1') {
+    } elseif ([IO.File]::ReadAllText($marker) -cne 'NativeBar-user-v1') {
         throw "Unknown installation in $dir"
     }
-    if (Test-Path -LiteralPath $journal) { Undo-WinRustDeployment $dir $journal $folder }
+    if (Test-Path -LiteralPath $journal) { Undo-NativeBarDeployment $dir $journal $folder }
 
-    $running = Get-WinRustProcesses $dir
-    $installed = Test-Path -LiteralPath "$dir\topbar.exe" -PathType Leaf
+    $running = Get-NativeBarProcesses $dir
+    $installed = Test-Path -LiteralPath "$dir\NativeBar.exe" -PathType Leaf
     $prior = @{ installed = $installed; startup = @{}; running = @{} }
     if ($folder) { $prior.tasks = @{}; $prior.sid = $userSid }
     foreach ($name in $components) {
@@ -342,9 +342,9 @@ function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
         if ((Test-Path -LiteralPath $exe -PathType Leaf) -ne $installed) { throw "Incomplete installation in $dir" }
         if (!$remove -and !(Test-Path -LiteralPath "$payload\$name.exe" -PathType Leaf)) { throw "Missing $name payload" }
         if ($exe.Length -gt 257) { throw 'Path too long for a Run command.' }
-        $prior.startup[$name] = Get-WinRustStartup $name $exe
+        $prior.startup[$name] = Get-NativeBarStartup $name $exe
         if ($folder) {
-            $prior.tasks[$name] = Get-WinRustTaskState $folder $name $exe
+            $prior.tasks[$name] = Get-NativeBarTaskState $folder $name $exe
         } elseif (($installed -or $remove) -and !$prior.startup[$name]) {
             throw 'Cannot verify existing logon tasks. Check Task Scheduler and retry.'
         }
@@ -352,7 +352,7 @@ function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
     }
     if (!(Test-Path -LiteralPath $marker)) {
         $null = [IO.Directory]::CreateDirectory($dir)
-        [IO.File]::WriteAllText($marker, 'WinRust-user-v1')
+        [IO.File]::WriteAllText($marker, 'NativeBar-user-v1')
     }
     # Backups without a pending record belong to a completed operation.
     foreach ($name in $components) {
@@ -372,10 +372,10 @@ function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
     # must never trigger a second stop attempt or a forced taskbar exit.
     [IO.File]::Move("$journal.tmp", $journal)
     try {
-        Stop-WinRustDesktop $running
+        Stop-NativeBarDesktop $running
     } catch {
         [IO.File]::Delete($journal)
-        Start-WinRustDesktop $dir $prior.running
+        Start-NativeBarDesktop $dir $prior.running
         throw
     }
     try {
@@ -384,13 +384,13 @@ function Invoke-WinRustDeployment($dir, $payload, $remove, $folder) {
             if ($installed) { [IO.File]::Move($exe, "$exe.old") }
             if (!$remove) { [IO.File]::Move("$exe.new", $exe) }
         }
-        $logon = Set-WinRustLogon $folder $dir $prior $remove
-        if (!$remove) { Start-WinRustDesktop $dir @{ topbar = $true; reshell = $true } }
+        $logon = Set-NativeBarLogon $folder $dir $prior $remove
+        if (!$remove) { Start-NativeBarDesktop $dir @{ NativeBar = $true; NativeBarHost = $true } }
         [IO.File]::Delete($journal)
     } catch {
         $reason = $_.Exception.Message
-        if (Test-Path -LiteralPath $journal) { Undo-WinRustDeployment $dir $journal $folder }
-        else { Start-WinRustDesktop $dir $prior.running }
+        if (Test-Path -LiteralPath $journal) { Undo-NativeBarDeployment $dir $journal $folder }
+        else { Start-NativeBarDesktop $dir $prior.running }
         throw "Restored prior installation. $reason"
     }
     if ($remove) {

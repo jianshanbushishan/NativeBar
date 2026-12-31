@@ -1,4 +1,4 @@
-//! Group Policy (GPO) values that WinRust must honor.
+//! Group Policy (GPO) values that NativeBar must honor.
 //!
 //! - `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoSetTaskbar`
 
@@ -9,7 +9,7 @@ pub struct ShellPolicy {
     pub no_set_taskbar: bool,
 }
 
-/// Reads the policy values for the signed-in user (honors WINRUST_SID like the rest of winrust-common).
+/// Reads the policy values for the signed-in user (honors NATIVEBAR_SID like the rest of nativebar-common).
 pub fn read_shell_policy() -> ShellPolicy {
     let no_set_taskbar = crate::reg::get_dword(
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",

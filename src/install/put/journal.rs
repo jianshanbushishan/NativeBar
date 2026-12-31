@@ -7,11 +7,11 @@ use windows_sys::Win32::{
     Security::{Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}, SECURITY_ATTRIBUTES},
     Storage::FileSystem::*,
 };
-use winrust_common::install::{PENDING, DONE, Operation};
+use nativebar_common::install::{PENDING, DONE, Operation};
 
 const MAX: usize = 17 * 1024 * 1024;
-const MAGIC: &[u8; 4] = b"WRJ1";
-pub(super) const NAMES: [&str; 2] = ["topbar.exe", "reshell.exe"];
+const MAGIC: &[u8; 4] = b"NBJ1";
+pub(super) const NAMES: [&str; 2] = ["NativeBar.exe", "NativeBarHost.exe"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Identity([u64; 3]);
@@ -70,7 +70,7 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
 }
 
 fn invalid() -> String {
-    winrust_common::t!("Повреждена запись восстановления", "Invalid recovery record", zh: "恢复记录无效").into()
+    nativebar_common::t!("Invalid recovery record", "恢复记录无效").into()
 }
 
 impl Journal {
@@ -87,13 +87,13 @@ impl Journal {
             }
         }
         out.extend(&self.desktop);
-        out.extend(winrust_common::install::sha256_hex(&out).as_bytes());
+        out.extend(nativebar_common::install::sha256_hex(&out).as_bytes());
         Ok(out)
     }
 
     fn decode(bytes: &[u8], committed: bool) -> Result<Self, String> {
         let (record, digest) = bytes.split_at_checked(bytes.len().checked_sub(64).ok_or_else(invalid)?).ok_or_else(invalid)?;
-        if winrust_common::install::sha256_hex(record).as_bytes() != digest { return Err(invalid()); }
+        if nativebar_common::install::sha256_hex(record).as_bytes() != digest { return Err(invalid()); }
         let mut data = record.strip_prefix(MAGIC).ok_or_else(invalid)?;
         let intent = match data.split_off_first() {
             Some(1) => Intent::Install,

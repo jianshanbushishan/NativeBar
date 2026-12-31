@@ -1,0 +1,102 @@
+//! Windows Tools grouping, AppsFolder resolution, and catalog sorting.
+
+use super::*;
+use super::loader::Apartment;
+
+/// The Start menu folder a shortcut sits in (the first one below "Programs").
+pub(super) fn group_of(path: &str) -> Option<&str> {
+    path.split_once(r"\Start Menu\Programs\")?.1.split_once('\\').map(|p| p.0)
+}
+
+/// What Windows' own Start does with an entry of the list.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(in crate::fly) enum Shown {
+    App,
+    Tool, // one of Windows' own tools: in the Windows Tools folder, as Windows 11 keeps them
+    No,   // a manual, web link, installer or uninstaller: Windows' Start does not list it
+}
+
+/// How Windows' own Start shows an entry. `folder`: its Start menu folder (None at the top), `target`: what it opens, in lower
+/// case (the Apps folder id when it has no shortcut, "" when the shortcut names no file), `windir`: %SystemRoot% in lower case,
+/// `shortcut`: the entry is a .lnk of the Start menu folders.
+pub(in crate::fly) fn shown_like_windows(folder: Option<&str>, name: &str, target: &str, windir: &str, shortcut: bool) -> Shown {
+    const TOOLS: [&str; 7] = ["administrative tools", "accessories", "system tools", "windows powershell", "windows accessories", "windows administrative tools", "windows system"];
+    const NOT_APPS: [&str; 16] = ["txt", "rtf", "pdf", "chm", "hlp", "htm", "html", "md", "doc", "docx", "xps", "log", "ini", "nfo", "msi", "url"];
+    let folder = folder.map(str::to_lowercase);
+    if folder.as_deref().is_some_and(|f| f == "startup" || f == "maintenance") {
+        return Shown::No;
+    }
+    let t = target.trim_matches('"');
+    let file = t.rsplit(['\\', '/']).next().unwrap_or(t);
+    let doc = file.rsplit_once('.').is_some_and(|(_, ext)| NOT_APPS.contains(&ext));
+    if t.starts_with("http://") || t.starts_with("https://") || doc || file.starts_with("unins") {
+        return Shown::No; // unins000.exe, uninstall.exe, uninst.exe
+    }
+    if (folder.is_none() && name.eq_ignore_ascii_case("Administrative Tools")) || t == "microsoft.windows.administrativetools" {
+        return Shown::No; // the shortcut and the Apps folder item for the folder that the Windows Tools row stands for
+    }
+    if folder.as_deref().is_some_and(|f| TOOLS.contains(&f)) {
+        return Shown::Tool; // the old folders of Windows' tools
+    }
+    // Windows' programs the Apps folder lists without any shortcut (Services, Print Management, the Control Panel items), by
+    // path or by its known-folder ids (System32, SysWOW64, Windows). A shortcut keeps its place: a Visual Studio prompt is cmd.exe,
+    // WSL and Windows Sandbox sit in the Windows folder too, and Windows' Start lists them as apps.
+    const WIN_IDS: [&str; 3] = [r"{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}\", r"{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}\", r"{f38bf404-1d43-42f2-9305-67de0b28fc23}\"];
+    let in_windir = !windir.is_empty() && t.strip_prefix(windir).is_some_and(|r| r.starts_with('\\'));
+    if !shortcut && (in_windir || WIN_IDS.iter().any(|i| t.starts_with(i))) {
+        return Shown::Tool;
+    }
+    Shown::App
+}
+
+/// Does the text of a `.url` file start a program, as the shortcuts of game launchers do (`steam://rungameid/…`)? A web
+/// link, a mail address or a file is no app.
+pub(in crate::fly) fn url_starts_app(text: &str) -> bool {
+    let url = text.lines().map(str::trim)
+        .skip_while(|l| !l.eq_ignore_ascii_case("[InternetShortcut]")).skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .find_map(|l| l.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("URL")).map(|(_, v)| v.trim()));
+    let Some((scheme, _)) = url.and_then(|u| u.split_once(':')) else { return false };
+    scheme.len() > 1 // "C:\…" is a path
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && !["http", "https", "ftp", "file", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
+/// The file an Apps folder item of a desktop app opens, in lower case: its id is that path, often below a known folder
+/// ("{6D809377-6AF0-444B-8957-A3773F02200E}\VideoLAN\VLC\vlc.exe" is in Program Files). None for packaged apps and AUMIDs.
+#[cfg(test)]
+pub(in crate::fly) fn apps_folder_target(id: &str) -> Option<String> {
+    folder_target(id, &mut Default::default())
+}
+
+fn folder_target(id: &str, roots: &mut std::collections::HashMap<String, String>) -> Option<String> {
+    if id.get(1..3) == Some(r":\") {
+        return Some(id.to_lowercase());
+    }
+    let (guid, rest) = id.strip_prefix('{')?.split_once(r"}\")?;
+    let base = if let Some(base) = roots.get(guid) { base } else { unsafe {
+        use windows::Win32::{System::Com::{CLSIDFromString, CoTaskMemFree}, UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+        let g = CLSIDFromString(windows::core::PCWSTR(wide(&format!("{{{guid}}}")).as_ptr())).ok()?;
+        let p = SHGetKnownFolderPath(&g, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        roots.entry(guid.to_string()).or_insert(s?)
+    }};
+    Some(format!(r"{base}\{rest}").to_lowercase())
+}
+
+// Resolve shortcut aliases while the Start Menu folders are still being read.
+pub(super) fn catalog() -> Vec<(String, String, Option<String>)> {
+    let _com = Apartment::new();
+    let mut roots = Default::default();
+    apps_folder().into_iter().map(|(name, id)| {
+        let target = folder_target(&id, &mut roots);
+        (name, id, target)
+    }).collect()
+}
+
+/// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists). Shared with the
+/// search card, which finds Store apps by the same list.
+pub fn apps_folder() -> Vec<(String, String)> {
+    nativebar_common::apps::apps_folder()
+}

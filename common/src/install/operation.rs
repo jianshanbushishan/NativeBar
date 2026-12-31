@@ -8,11 +8,11 @@ use windows_sys::Win32::{
 pub struct Operation(HANDLE);
 
 impl Operation {
-    pub const STAGE: &str = "WinRust-topbar.staging";
-    pub const PREPARING: &str = "WinRust-topbar.preparing";
+    pub const STAGE: &str = "NativeBar.staging";
+    pub const PREPARING: &str = "NativeBar.preparing";
 
     pub fn acquire() -> Result<Self, String> {
-        Self::lock(r"Global\WinRust.Topbar.Operation.v1")
+        Self::lock(r"Global\NativeBar.Operation.v1")
     }
 
     fn lock(name: &str) -> Result<Self, String> {
@@ -25,7 +25,7 @@ impl Operation {
             }
             CloseHandle(h);
         }
-        Err(crate::t!("WinRust занят", "Another WinRust operation is in progress", zh: "另一个 WinRust 操作正在进行").into())
+        Err(crate::t!("Another NativeBar operation is in progress", "另一个 NativeBar 操作正在进行").into())
     }
 }
 
@@ -35,8 +35,8 @@ impl Drop for Operation {
     }
 }
 
-pub const PENDING: &str = "WinRust-topbar.recovery";
-pub const DONE: &str = "WinRust-topbar.committed";
+pub const PENDING: &str = "NativeBar.recovery";
+pub const DONE: &str = "NativeBar.committed";
 
 pub fn recovery_pending() -> bool {
     let root = std::path::PathBuf::from(crate::launch::program_files_dir());
@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn another_launcher_cannot_enter_until_the_guard_drops() {
-        let name = format!(r"Local\WinRust-test-{}", std::process::id());
+        let name = format!(r"Local\NativeBar-test-{}", std::process::id());
         let guard = Operation::lock(&name).unwrap();
         let busy = || std::thread::scope(|s| s.spawn(|| Operation::lock(&name).is_err()).join().unwrap());
         assert!(busy());

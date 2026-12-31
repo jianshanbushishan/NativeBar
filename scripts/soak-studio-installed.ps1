@@ -2,7 +2,7 @@
 # Opens real windows on the interactive desktop. No product launch, global input,
 # settings edits or desktop switches. -Cycles 0 only validates the target.
 param(
-    [Parameter(Mandatory)][int]$TopbarId,
+    [Parameter(Mandatory)][int]$NativeBarId,
     [ValidateRange(0,120)][int]$Cycles = 0,
     [ValidateRange(1,600)][int]$Settle = 30,
     [string]$Log = 'target\studio-interactive.csv'
@@ -43,38 +43,38 @@ public static class InstalledStudio {
             throw new Exception("Studio request failed: " + msg + ", Win32 " + Marshal.GetLastWin32Error());
     }
     public static void Open(IntPtr h, uint anchor) {
-        uint id = RegisterWindowMessage("WinRustOpenBarSettings");
+        uint id = RegisterWindowMessage("NativeBarOpenSettings");
         if(id==0) throw new Exception("Studio IPC unavailable");
         Send(h,id,anchor);
     }
 }
 "@
 
-$bar = Get-Process -Id $TopbarId
-$installed = Join-Path $env:ProgramFiles 'topbar\topbar.exe'
-if ($bar.Path -ne $installed) { throw "Expected installed topbar.exe" }
+$bar = Get-Process -Id $NativeBarId
+$installed = Join-Path $env:ProgramFiles 'NativeBar\NativeBar.exe'
+if ($bar.Path -ne $installed) { throw "Expected installed NativeBar.exe" }
 $hash = (Get-FileHash -LiteralPath $installed).Hash
-$main = [InstalledStudio]::Window('topbar',$TopbarId)
+$main = [InstalledStudio]::Window('NativeBar',$NativeBarId)
 [InstalledStudio]::Send($main,0,0)
 function Get-StudioWindow {
-    [InstalledStudio]::Window('WinRustBarSettings',$TopbarId)
+    [InstalledStudio]::Window('NativeBarStudio',$NativeBarId)
 }
 function Confirm-ClosedStudio {
     if ((Get-StudioWindow) -ne [IntPtr]::Zero) { throw 'Studio already open. Leaving it alone.' }
-    if ($bar.HasExited -or [InstalledStudio]::Window('topbar',$TopbarId) -ne $main) { throw 'Topbar changed' }
+    if ($bar.HasExited -or [InstalledStudio]::Window('NativeBar',$NativeBarId) -ne $main) { throw 'NativeBar changed' }
 }
 Confirm-ClosedStudio
-Write-Host "Installed topbar PID $TopbarId SHA256 $hash"
+Write-Host "Installed NativeBar PID $NativeBarId SHA256 $hash"
 if ($Cycles -eq 0) { return }
 if (Test-Path -LiteralPath $Log) { throw "Log exists: $Log" }
 
 $timer = [Diagnostics.Stopwatch]::StartNew()
 function Write-StudioSample([string]$phase, [int]$cycle, [int]$dpi=0) {
     $bar.Refresh()
-    if ($bar.HasExited) { throw 'Topbar exited' }
+    if ($bar.HasExited) { throw 'NativeBar exited' }
     [pscustomobject]@{
         Seconds=[Math]::Round($timer.Elapsed.TotalSeconds,3)
-        Process=$TopbarId; SHA256=$hash; Phase=$phase; Cycle=$cycle; Dpi=$dpi
+        Process=$NativeBarId; SHA256=$hash; Phase=$phase; Cycle=$cycle; Dpi=$dpi
         Private=$bar.PrivateMemorySize64; WorkingSet=$bar.WorkingSet64
         Handles=$bar.HandleCount; Threads=$bar.Threads.Count
         User=[InstalledStudio]::GetGuiResources($bar.Handle,1)

@@ -1,6 +1,6 @@
-//! One place for every configurable keyboard shortcut of the WinRust programs.
+//! One place for every configurable keyboard shortcut of the NativeBar programs.
 //!
-//! The choices live in %APPDATA%\WinRust\shortcuts.txt (`id = Ctrl+Alt+T`, only the lines that differ from the defaults;
+//! The choices live in %APPDATA%\NativeBar\shortcuts.txt (`id = Ctrl+Alt+T`, only the lines that differ from the defaults;
 //! `none` disables a shortcut). Programs read them through `get` (re-reads the file at most once a second) or, inside a
 //! low-level keyboard hook where no file access is allowed, through `cached`. A change broadcasts `msg()`: every program
 //! calls `reload()` and re-registers what it registered.
@@ -10,7 +10,7 @@
 //!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
 //!   `Win+1..9` bar apps and `Win+0` for the tenth in standalone mode, `CapsLock`/volume OSD).
-//! - Non-interactive recovery utility (`ReShell`).
+//! - Non-interactive recovery utility (`NativeBarHost`).
 use crate::t;
 
 mod catalog;
@@ -164,7 +164,7 @@ impl Shortcut {
         if self.is_none() { "none".into() } else { self.parts().join("+") }
     }
     pub fn display(self) -> String {
-        if self.is_none() { t!("Отключено", "Disabled", ar: "معطّل", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", tw: "已停用", uk: "Вимкнено", fr: "Désactivé", de: "Deaktiviert", tr: "Devre dışı", pl: "Wyłączone").to_string() } else { self.format() }
+        if self.is_none() { t!("Disabled", "已禁用").to_string() } else { self.format() }
     }
 }
 
@@ -213,10 +213,10 @@ mod tests {
         t[Action::BarToggle as usize] = sc(C | S, 0x54);
         t[Action::BarHdr as usize] = NONE;
         let text = format_table(&t);
-        assert_eq!(text, "topbar.toggle = Ctrl+Shift+T\ntopbar.hdr = none\n");
+        assert_eq!(text, "nativebar.toggle = Ctrl+Shift+T\nnativebar.hdr = none\n");
         assert_eq!(parse_table(&text), t);
-        assert_eq!(parse_table("# c\nbogus = x\ntopbar.toggle = Q\ntopbar.hdr = Ctrl+Shift+E\n")[Action::BarHdr as usize], sc(C | S, 0x45));
-        assert_eq!(parse_table("topbar.toggle = Q")[Action::BarToggle as usize], Action::BarToggle.default(), "bare letter refused for a global one");
+        assert_eq!(parse_table("# c\nbogus = x\nnativebar.toggle = Q\nnativebar.hdr = Ctrl+Shift+E\n")[Action::BarHdr as usize], sc(C | S, 0x45));
+        assert_eq!(parse_table("nativebar.toggle = Q")[Action::BarToggle as usize], Action::BarToggle.default(), "bare letter refused for a global one");
     }
 
     #[test]

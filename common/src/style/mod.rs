@@ -1,4 +1,4 @@
-//! The UI style shared by the WinRust programs: %ProgramData%\WinRust\style.txt holds its name (the topbar settings window writes it).
+//! The UI style shared by the NativeBar programs: %ProgramData%\NativeBar\style.txt holds its name (the topbar settings window writes it).
 //! Programs re-read it within a second of a change and repaint at once on the broadcast `set_style` sends (`msg()`).
 use std::{
     io,
@@ -68,10 +68,10 @@ impl Style {
     /// The name the user sees.
     pub fn title(self) -> &'static str {
         match self {
-            Style::Normal => crate::t!("Обычный", "Normal", ar: "عادي", ja: "通常", pt: "Normal", zh: "正常", es: "Normal", tw: "標準", ko: "기본", uk: "Звичайний", de: "Normal", pl: "Zwykły"),
-            Style::Dock => crate::t!("Плавающий док", "Floating dock", ar: "رصيف عائم", ja: "フローティング ドック", pt: "Dock flutuante", zh: "悬浮停靠", es: "Dock flotante", de: "Schwebendes Dock", fr: "Dock flottant", tr: "Yüzen dock", tw: "浮動 Dock", ko: "플로팅 도크", uk: "Плавучий док", pl: "Pływający dok"),
-            Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ar: "Windows 11 فاتح", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", es: "Windows 11 claro", tw: "Windows 11 淺色", uk: "Windows 11 (світла)", de: "Windows 11 (hell)", pl: "Windows 11 (jasny)"),
-            Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ar: "Windows 11 داكن", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", es: "Windows 11 oscuro", tw: "Windows 11 深色", uk: "Windows 11 (темна)", de: "Windows 11 (dunkel)", pl: "Windows 11 (ciemny)"),
+            Style::Normal => crate::t!("Normal", "正常"),
+            Style::Dock => crate::t!("Floating dock", "悬浮停靠"),
+            Style::Win11Light => crate::t!("Windows 11 Light", "Windows 11 浅色"),
+            Style::Win11Dark => crate::t!("Windows 11 Dark", "Windows 11 深色"),
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
@@ -113,7 +113,7 @@ pub fn reload() {
 
 fn reload_manual_style() {
     crate::reload_lang(); // the same broadcast also announces a language switch
-    let name = std::env::var("WINRUST_STYLE").ok().or_else(|| read_file("style.txt"));
+    let name = std::env::var("NATIVEBAR_STYLE").ok().or_else(|| read_file("style.txt"));
     store(Style::parse(&name.unwrap_or_default()));
 }
 
@@ -140,7 +140,7 @@ fn try_set_style_quiet(s: Style) -> io::Result<()> {
     Ok(())
 }
 
-/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
+/// Switches this process, writes the choice and tells the other NativeBar windows to repaint in it.
 pub(crate) fn try_set_style(s: Style) -> io::Result<()> {
     try_set_style_quiet(s)?;
     broadcast();
@@ -167,7 +167,7 @@ pub fn msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
     match M.load(Relaxed) {
         0 => {
-            let n: Vec<u16> = "WinRustStyleChanged\0".encode_utf16().collect();
+            let n: Vec<u16> = "NativeBarStyleChanged\0".encode_utf16().collect();
             let m = unsafe { RegisterWindowMessageW(n.as_ptr()) };
             M.store(m, Relaxed);
             m
@@ -297,7 +297,7 @@ mod tests {
             for bad in ["C:\\", "sub\\dir\\", "dir\\."] {
                 assert_eq!(write_atomic_bytes(Path::new(bad), b"x").unwrap_err().kind(), io::ErrorKind::InvalidInput, "bad={bad:?}");
             }
-            let dir = std::env::temp_dir().join(format!("winrust-atomic-nonutf8-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("nativebar-atomic-nonutf8-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let name = std::ffi::OsString::from_wide(&[b'a' as u16, 0xD800, b'.' as u16, b't' as u16, b'x' as u16, b't' as u16]);
             let target = dir.join(&name);

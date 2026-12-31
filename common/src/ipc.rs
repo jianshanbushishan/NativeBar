@@ -1,4 +1,4 @@
-//! Lightweight cross-process IPC anchors, ReShell watchdog heartbeat probe, and sandbox trial lease helpers.
+//! Lightweight cross-process IPC anchors, NativeBarHost watchdog heartbeat probe, and sandbox trial lease helpers.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows_sys::Win32::{
@@ -70,24 +70,24 @@ fn reg_msg(slot: &AtomicU32, name: &str) -> u32 {
 
 pub fn open_studio_msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
-    reg_msg(&M, "WinRustOpenBarSettings")
+    reg_msg(&M, "NativeBarOpenSettings")
 }
 
 pub fn reload_opts_msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
-    reg_msg(&M, "WinRustReloadBarOpts")
+    reg_msg(&M, "NativeBarReloadOpts")
 }
 
 pub fn sandbox_stop_msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
-    reg_msg(&M, "WinRustSandboxStop")
+    reg_msg(&M, "NativeBarSandboxStop")
 }
 
 /// Setup sends this only to the validated bar window. Acknowledgement means the
 /// request was queued, never that it is safe to replace files. Wait for exit.
 pub fn drain_bar_msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
-    reg_msg(&M, "WinRustDrainBarV1")
+    reg_msg(&M, "NativeBarDrainV1")
 }
 
 /// Older bars have no drain message but commit through the same profile mutex.
@@ -97,7 +97,7 @@ pub fn with_profile_idle<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     Ok(f())
 }
 
-/// Broadcasts a request for `topbar` to open WinRust Studio scrolled to `anchor`.
+/// Broadcasts a request for `topbar` to open NativeBar Studio scrolled to `anchor`.
 pub fn request_open_studio(anchor: StudioAnchor) {
     let m = open_studio_msg();
     if m != 0 {
@@ -113,12 +113,12 @@ pub fn request_stop_sandbox() {
     }
 }
 
-/// Named session mutex held by `reshell.exe` while the crash-recovery watchdog is active.
-pub const RESHELL_HEARTBEAT_MUTEX: &str = "Local\\winrust-reshell-heartbeat";
+/// Named session mutex held by `NativeBarHost.exe` while the crash-recovery watchdog is active.
+pub const HOST_HEARTBEAT_MUTEX: &str = "Local\\NativeBar-host-heartbeat";
 
-/// Zero-cost (< 5 µs) probe checking whether `reshell.exe` holds its session watchdog mutex.
-pub fn reshell_is_alive() -> bool {
-    for name in [RESHELL_HEARTBEAT_MUTEX, "Local\\reshell-hotkeys"] {
+/// Zero-cost (< 5 µs) probe checking whether `NativeBarHost.exe` holds its session watchdog mutex.
+pub fn host_is_alive() -> bool {
+    for name in [HOST_HEARTBEAT_MUTEX, "Local\\NativeBar-host"] {
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let h = unsafe { OpenMutexW(SYNCHRONIZE_ACCESS, 0, wide.as_ptr()) };
         if !h.is_null() {
@@ -130,13 +130,13 @@ pub fn reshell_is_alive() -> bool {
 }
 
 /// Shared sandbox trial directory resolved against the interactive user's profile so elevated
-/// `plugin-launcher.exe` and de-elevated `topbar.exe --sandbox` always agree on the lease path.
+/// `NativeBar-Admin.exe` and de-elevated `NativeBar.exe --sandbox` always agree on the lease path.
 pub fn sandbox_trial_dir() -> std::path::PathBuf {
     static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| crate::launch::user_profile()
         .map(|p| p.join(r"AppData\Local\Temp"))
         .unwrap_or_else(std::env::temp_dir)
-        .join("WinRust-Trial")).clone()
+        .join("NativeBar-Trial")).clone()
 }
 
 pub fn sandbox_lease_path() -> std::path::PathBuf {
@@ -155,7 +155,7 @@ pub fn sandbox_config_root() -> Option<std::path::PathBuf> {
     ROOT.get_or_init(|| {
         let mut args = crate::launch::args();
         let exe = args.next()?;
-        let is_bar = std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("topbar.exe");
+        let is_bar = std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("NativeBar.exe");
         (is_bar && args.any(|arg| arg == "--sandbox")).then(sandbox_profile_dir)
     }).clone()
 }
@@ -166,7 +166,7 @@ pub(crate) fn parse_lease_remaining(text: &str, now_secs: u64) -> Option<u64> {
     (deadline > 0).then(|| deadline.saturating_sub(now_secs))
 }
 
-/// Writes the sandbox trial deadline atomically so `topbar` and `plugin-launcher` share countdown state.
+/// Writes the sandbox trial deadline atomically so `topbar` and `NativeBar-Admin` share countdown state.
 pub fn write_sandbox_lease(duration_secs: u64) -> std::io::Result<()> {
     let path = sandbox_lease_path();
     let deadline = if duration_secs == 0 {
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn lease_parser_and_heartbeat_mutex_are_well_formed() {
-        assert!(RESHELL_HEARTBEAT_MUTEX.starts_with("Local\\") && RESHELL_HEARTBEAT_MUTEX.len() > 6);
+        assert!(HOST_HEARTBEAT_MUTEX.starts_with("Local\\") && HOST_HEARTBEAT_MUTEX.len() > 6);
         assert_eq!(parse_lease_remaining("1900\n", 1000), Some(900));
         assert_eq!(parse_lease_remaining("900", 1000), Some(0));
         assert_eq!(parse_lease_remaining("0", 1000), None);

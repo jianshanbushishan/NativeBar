@@ -35,7 +35,7 @@ jobs:
         with:
           script: |
             const allowed = new Set([
-              'topbar',
+              'nativebar',
               'rust-explorer',
               'installer',
               'rust-search',

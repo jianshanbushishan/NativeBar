@@ -1,5 +1,5 @@
 //! Single source of truth for the bar's numeric settings. The enum order indexes
-//! topbar's in-memory slots. The variant spelling is the stable WRP2 wire name.
+//! topbar's in-memory slots. The variant spelling is the stable NBP2 wire name.
 macro_rules! options {
     ($($opt:ident => $file:literal,)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,32 +14,32 @@ macro_rules! options {
 }
 
 options! {
-    NoTaskView => "topbar-no-taskview.txt",
-    FontPct => "topbar-font-percent.txt",
-    OwnMonitor => "topbar-own-monitor.txt",
-    NeverCombine => "topbar-never-combine.txt",
-    FitContent => "topbar-fit-content.txt",
-    IndicatorStyle => "topbar-indicator-style.txt",
-    GroupClick => "topbar-group-click.txt",
-    Spacing => "topbar-spacing.txt",
-    MidNew => "topbar-mid-click.txt",
-    SecondNoStart => "topbar-second-no-start.txt",
-    SecondNoPins => "topbar-second-no-pins.txt",
-    SecondNoTray => "topbar-second-no-tray.txt",
-    SecondNoClock => "topbar-second-no-clock.txt",
-    NoClock => "topbar-no-clock.txt",
-    SideTitles => "topbar-side-titles.txt",
-    HideStartPower => "topbar-hide-start-power.txt",
-    StartLogo => "topbar-start-icon.txt",
-    CalNoNotifs => "topbar-cal-no-notifs.txt",
-    WheelBright => "topbar-wheel-brightness.txt",
-    ShowLunar => "topbar-show-lunar.txt",
-    StartOpacity => "topbar-start-opacity.txt",
-    CalOpacity => "topbar-cal-opacity.txt",
-    NotesPos => "topbar-notes-pos.txt",
-    HideBarPomo => "topbar-hide-bar-pomo.txt",
-    NotesOpacity => "topbar-notes-opacity.txt",
-    DesktopNotesOpacity => "topbar-desktop-notes-opacity.txt",
+    NoTaskView => "nativebar-no-taskview.txt",
+    FontPct => "nativebar-font-percent.txt",
+    OwnMonitor => "nativebar-own-monitor.txt",
+    NeverCombine => "nativebar-never-combine.txt",
+    FitContent => "nativebar-fit-content.txt",
+    IndicatorStyle => "nativebar-indicator-style.txt",
+    GroupClick => "nativebar-group-click.txt",
+    Spacing => "nativebar-spacing.txt",
+    MidNew => "nativebar-mid-click.txt",
+    SecondNoStart => "nativebar-second-no-start.txt",
+    SecondNoPins => "nativebar-second-no-pins.txt",
+    SecondNoTray => "nativebar-second-no-tray.txt",
+    SecondNoClock => "nativebar-second-no-clock.txt",
+    NoClock => "nativebar-no-clock.txt",
+    SideTitles => "nativebar-side-titles.txt",
+    HideStartPower => "nativebar-hide-start-power.txt",
+    StartLogo => "nativebar-start-icon.txt",
+    CalNoNotifs => "nativebar-cal-no-notifs.txt",
+    WheelBright => "nativebar-wheel-brightness.txt",
+    ShowLunar => "nativebar-show-lunar.txt",
+    StartOpacity => "nativebar-start-opacity.txt",
+    CalOpacity => "nativebar-cal-opacity.txt",
+    NotesPos => "nativebar-notes-pos.txt",
+    HideBarPomo => "nativebar-hide-bar-pomo.txt",
+    NotesOpacity => "nativebar-notes-opacity.txt",
+    DesktopNotesOpacity => "nativebar-desktop-notes-opacity.txt",
 }
 
 /// Union of the options explicitly configured by at least one built-in workspace.

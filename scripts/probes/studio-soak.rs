@@ -53,7 +53,7 @@ unsafe impl GlobalAlloc for CountingSystem {
 #[test]
 fn studio_lifetime() {
     unsafe {
-        let name = wide(&format!("WinRustStudioSoak-{}-{}", std::process::id(), GetTickCount64()));
+        let name = wide(&format!("NativeBarStudioSoak-{}-{}", std::process::id(), GetTickCount64()));
         let desk = CreateDesktopW(name.as_ptr(), null(), null(), 0,
             DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS, null());
         assert!(!desk.is_null());
@@ -102,7 +102,7 @@ unsafe fn dpi(h: HWND, value: i32) {
 
 unsafe fn measure() {
     let root = std::path::PathBuf::from(std::env::var_os("WR_STUDIO_ROOT").unwrap());
-    assert_eq!(winrust_common::style::data_dir().unwrap(), root.join("shared"));
+    assert_eq!(nativebar_common::style::data_dir().unwrap(), root.join("shared"));
     let mut file = std::fs::File::create_new(std::env::var_os("WR_STUDIO_REPORT").unwrap()).unwrap();
     let drag = std::env::var("WR_DRAG").unwrap() == "1";
     let hold: u64 = std::env::var("WR_HOLD").unwrap().parse().unwrap();

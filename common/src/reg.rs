@@ -1,4 +1,4 @@
-//! Native Windows registry reads and writes with `WINRUST_SID` cross-account HKCU redirection.
+//! Native Windows registry reads and writes with `NATIVEBAR_SID` cross-account HKCU redirection.
 
 /// A REG_DWORD read natively; None when missing or of another type.
 pub fn get_dword(path: &str, name: &str) -> Option<u32> {
@@ -33,7 +33,7 @@ pub fn subkeys(path: &str) -> Vec<String> {
 }
 
 /// `HKLM\x` -> (HKEY_LOCAL_MACHINE, "x" as UTF-16). None for an unknown root.
-/// When `WINRUST_SID` is set (cross-account UAC), `HKCU\...` targets `HKU\<sid>\...` like `user_args` (#642).
+/// When `NATIVEBAR_SID` is set (cross-account UAC), `HKCU\...` targets `HKU\<sid>\...` like `user_args` (#642).
 fn split(path: &str) -> Option<(windows_sys::Win32::System::Registry::HKEY, Vec<u16>)> {
     let sid = std::env::var(SID_ENV).ok().filter(|s| valid_sid(s));
     split_for(path, sid.as_deref())
@@ -208,7 +208,7 @@ pub(crate) fn raw(path: &str, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
 
 /// Set by the installer for its children when the signed-in user is not the elevated account (UAC was answered with another
 /// administrator): the SID of the signed-in user. Per-user keys then go to `HKU\<sid>`, not to the elevated account's HKCU.
-pub const SID_ENV: &str = "WINRUST_SID";
+pub const SID_ENV: &str = "NATIVEBAR_SID";
 
 pub fn valid_sid(s: &str) -> bool {
     s.strip_prefix("S-1-").is_some_and(|rest| {
@@ -269,8 +269,8 @@ mod tests {
 
     #[test]
     fn native_write_query_typed_and_delete() {
-        let k = r"HKCU\Software\winrust-reg-typed-test-9a2e";
-        let sub = r"HKCU\Software\winrust-reg-typed-test-9a2e\child";
+        let k = r"HKCU\Software\nativebar-reg-typed-test-9a2e";
+        let sub = r"HKCU\Software\nativebar-reg-typed-test-9a2e\child";
         assert_eq!(query_typed(k, "missing"), Ok(None));
         assert!(set_dword(k, "a", 7) && get_dword(k, "a") == Some(7));
         assert!(set_dword(k, "a", 0x8000_0001) && get_dword(k, "a") == Some(0x8000_0001));
@@ -300,6 +300,6 @@ mod tests {
         assert!(get_dword(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentMajorVersionNumber").is_some_and(|v| v >= 10));
         assert_eq!(get_dword(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName"), None, "REG_SZ is not a DWORD");
         assert!(subkeys(r"HKLM\SOFTWARE").iter().any(|k| k == "Microsoft"));
-        assert!(subkeys(r"HKLM\SOFTWARE\no-such-key-winrust").is_empty());
+        assert!(subkeys(r"HKLM\SOFTWARE\no-such-key-nativebar").is_empty());
     }
 }

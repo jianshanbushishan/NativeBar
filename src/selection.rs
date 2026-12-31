@@ -35,15 +35,15 @@ mod tests {
 
     #[test]
     fn install_order_expands_defaults_and_deduplicates_in_table_order() {
-        let plugins = ["topbar"];
+        let plugins = ["nativebar"];
         let defaults = || [0].into_iter();
         let find = |name: &str| plugins.iter().position(|&plugin| plugin == name);
-        assert_eq!(install_order(&["all", "topbar"], defaults, find), Ok(vec![0]));
-        assert_eq!(install_order(&["topbar", "unknown"], defaults, find), Err("unknown"));
+        assert_eq!(install_order(&["all", "nativebar"], defaults, find), Ok(vec![0]));
+        assert_eq!(install_order(&["nativebar", "unknown"], defaults, find), Err("unknown"));
     }
 
     #[test]
-    fn fresh_install_preselects_topbar() {
+    fn fresh_install_preselects_nativebar() {
         assert!(preselected(false, true));
         assert!(preselected(true, false));
         assert!(!preselected(false, false));

@@ -7,8 +7,8 @@ fn main() {
     println!("cargo:rerun-if-changed=payload.txt");
     println!("cargo:rerun-if-changed=setup.rc");
     println!("cargo:rerun-if-changed=setup.manifest");
-    embed_resource::compile_for("app.rc", ["plugin-launcher"], embed_resource::NONE).manifest_required().unwrap();
-    embed_resource::compile_for("setup.rc", ["WinRust-Setup"], embed_resource::NONE).manifest_required().unwrap();
+    embed_resource::compile_for("app.rc", ["NativeBar-Admin"], embed_resource::NONE).manifest_required().unwrap();
+    embed_resource::compile_for("setup.rc", ["NativeBar-Setup"], embed_resource::NONE).manifest_required().unwrap();
 
     // payload.txt -> `static PAYLOAD: [(&str, &[u8]); N]` with every listed exe from payload\ embedded. Not a `const`: each
     // use of one may carry its own copy, and with ThinLTO the installer held every exe three times (139 MB instead of 47).

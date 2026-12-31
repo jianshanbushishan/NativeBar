@@ -1,8 +1,8 @@
 //! A Program Files directory can predate the install. Never recurse into it (#3400).
 use std::{fs, io::ErrorKind, os::windows::fs::MetadataExt, path::{Path, PathBuf}, thread};
-use winrust_common::install::Operation;
+use nativebar_common::install::Operation;
 
-const MARKER: &str = ".WinRust-payload-v1";
+const MARKER: &str = ".NativeBar-payload-v1";
 
 /// Only the operation lock holder may unpack. One reserved path lets recovery
 /// find an incomplete extraction without globbing directories by PID.
@@ -19,7 +19,7 @@ pub(crate) fn discard_stage(root: &Path) -> Result<(), String> {
     let marker = dir.join(MARKER);
     match fs::symlink_metadata(&marker) {
         Ok(m) if m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0 => {
-            for name in ["topbar.exe", "reshell.exe"] { remove_file(&dir.join(name))?; }
+            for name in ["NativeBar.exe", "NativeBarHost.exe"] { remove_file(&dir.join(name))?; }
             remove_file(&marker)?;
         }
         Err(e) if e.kind() == ErrorKind::NotFound => (), // died before creating or after deleting the marker
@@ -72,7 +72,7 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("winrust-owned-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("nativebar-owned-{name}-{}", std::process::id()));
         fs::create_dir(&d).unwrap();
         d
     }
@@ -81,14 +81,14 @@ mod tests {
     fn repeated_stage_cleanup_preserves_unmarked_payloads_and_unrelated_files() {
         let root = dir("stage");
         let stage = create_stage(&root).unwrap();
-        fs::write(stage.join("topbar.exe"), "half unpacked").unwrap();
+        fs::write(stage.join("NativeBar.exe"), "half unpacked").unwrap();
         fs::write(stage.join("notes"), "keep").unwrap();
         assert!(discard_stage(&root).is_err());
-        assert!(!stage.join("topbar.exe").exists());
+        assert!(!stage.join("NativeBar.exe").exists());
         assert_eq!(fs::read(stage.join("notes")).unwrap(), b"keep");
-        fs::write(stage.join("topbar.exe"), "unmarked").unwrap();
+        fs::write(stage.join("NativeBar.exe"), "unmarked").unwrap();
         assert!(discard_stage(&root).is_err());
-        assert_eq!(fs::read(stage.join("topbar.exe")).unwrap(), b"unmarked");
+        assert_eq!(fs::read(stage.join("NativeBar.exe")).unwrap(), b"unmarked");
         fs::remove_dir_all(root).unwrap();
     }
 

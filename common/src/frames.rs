@@ -95,12 +95,12 @@ fn deliver(due: Vec<Entry>, retry_at: Instant) {
 pub unsafe fn next(h: HWND, id: usize) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if !RUNNING.swap(true, Relaxed) {
-        if std::thread::Builder::new().name("winrust-frames".into()).spawn(pace).is_err() {
+        if std::thread::Builder::new().name("nativebar-frames".into()).spawn(pace).is_err() {
             RUNNING.store(false, Relaxed); // out of memory: an ordinary timer this time, and try again on the next frame
             unsafe { SetTimer(h, id, 16, None) };
             return;
         }
-        let _ = std::thread::Builder::new().name("winrust-frames-wd".into()).spawn(watchdog);
+        let _ = std::thread::Builder::new().name("nativebar-frames-wd".into()).spawn(watchdog);
     }
     unsafe { KillTimer(h, id) };
     let mut q = WAITING.lock().unwrap_or_else(|e| e.into_inner());

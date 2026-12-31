@@ -4,21 +4,21 @@ $root = Split-Path $PSScriptRoot
 & "$PSScriptRoot\build-plugins.ps1"
 $target = Join-Path $root 'target'
 $stage = Join-Path $target ('user-package-' + [Guid]::NewGuid().ToString('N'))
-$zip = Join-Path $target 'WinRust-user.zip'
+$zip = Join-Path $target 'NativeBar-user.zip'
 try {
     $null = [IO.Directory]::CreateDirectory("$stage\scripts")
     $null = [IO.Directory]::CreateDirectory("$stage\payload")
     foreach ($script in 'update-plugin','user-install','user-deployment') {
         [IO.File]::Copy("$PSScriptRoot\$script.ps1", "$stage\scripts\$script.ps1")
     }
-    foreach ($name in 'topbar','reshell') {
+    foreach ($name in 'NativeBar','NativeBarHost') {
         [IO.File]::Copy("$root\payload\$name.exe", "$stage\payload\$name.exe")
     }
     $commands = @{ Install = '-Prebuilt'; Preview = '-DryRun'; Uninstall = '-Uninstall' }
     foreach ($name in $commands.Keys) {
         $lines = @(
             '@echo off'
-            ('"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\update-plugin.ps1" topbar ' + $commands[$name])
+            ('"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\update-plugin.ps1" nativebar ' + $commands[$name])
             'if errorlevel 1 (pause & exit /b 1)'
             'if /i "%~n0"=="Preview" pause'
         )
