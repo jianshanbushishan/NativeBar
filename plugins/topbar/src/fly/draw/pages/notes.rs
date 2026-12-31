@@ -1,12 +1,16 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 //! Painter for the Taskbar Quick Notes flyout (`fly::Kind::Notes`).
-//! Mirrors the WinRust V2 frosted-glass shell and renders all 12 topbar `COLOR_PRESETS` swatches.
+//! Renders the 12 WinRust `COLOR_PRESETS` themes, minimalist inline-format toolbar (B/I/U/S/HL/Tx + MD hint),
+//! DirectWrite rich-text body, floating selection popover, and in-window context menu.
 
 use super::*;
 use crate::fly::notes_panel::{
     self, NotesFocus, compute_edit_layout, compute_list_layout, filtered_notes, to_phys,
 };
-use crate::notes::{self, is_checklist, note_palette, note_summary, parse_checklist};
+use crate::notes::{
+    self, doc::mark, note_palette, note_summary,
+    rich_view::{paint_line_editor, paint_rich_body, paint_rich_caret, paint_selection_popover},
+};
 use winrust_common::style::COLOR_PRESETS;
 
 unsafe fn draw_swatch_dot(dc: HDC, rc: RECT, color: u32, ring: Option<u32>, rad: i32) {
@@ -51,6 +55,14 @@ pub(in crate::fly::draw) unsafe fn paint_notes(
     } else {
         paint_list(dc, &gt, over, f_txt, f_small, f_glyph, f_title, f_semi, f_tiny);
     }
+    if let Some(msg) = notes_panel::active_toast() {
+        winrust_common::dwrite::flush_text_frame();
+        let (w, h) = notes_panel::panel_size();
+        let rc = r(w / 2 - 86, h - 94, w / 2 + 86, h - 68);
+        draw_bordered_pill(dc, rc, gt.card_bg, gt.pill_accent_border, sc(14));
+        SelectObject(dc, f_tiny);
+        text(dc, &msg, rc, gt.ink, DT_CENTER);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,7 +83,6 @@ unsafe fn paint_list(
     let total = notes::list().len();
     let pinned_n = notes::pinned_count();
 
-    // Header
     let status = notes::status();
     let can_edit = notes::can_edit();
     notes_panel::remember_list(&ll, over, can_edit, undo);
@@ -115,15 +126,15 @@ unsafe fn paint_list(
         let sbr = to_phys(sb);
         let focused = notes_panel::focus() == NotesFocus::Search;
         draw_bordered_pill(dc, sbr, gt.card_bg, if focused { gt.accent } else { gt.card_border }, sc(14));
-        SelectObject(dc, f_small);
         let q = notes_panel::search_query();
-        let pre = if focused { notes_panel::preedit() } else { String::new() };
         let disp = inset(sbr, sc(8));
-        if q.is_empty() && pre.is_empty() {
-            text(dc, t!("Поиск по заметкам…", "Search notes…", zh: "搜索标题或内容…"), disp, gt.sec, DT_LEFT);
-        } else {
-            text(dc, &format!("{q}{pre}"), disp, gt.ink, DT_LEFT);
-        }
+        notes_panel::with_state(|st| {
+            paint_line_editor(
+                dc, &st.search_ed, &q,
+                t!("Поиск по заметкам…", "Search notes…", zh: "搜索标题或内容…"),
+                disp, f_small, sc(12), 400, gt.ink, gt.sec, gt.accent, focused, SCALE.get(),
+            );
+        });
         if let Some(fa) = ll.filter_all {
             let far = to_phys(fa);
             let sel = notes_panel::filter_color().is_none();
@@ -156,7 +167,6 @@ unsafe fn paint_list(
             let hot = notes_panel::card_hot(over, note.id);
             let crc = to_phys(*card);
             draw_glass_card(dc, crc, if hot { gt.hover_card } else { gt.card_bg }, if hot { gt.hover_card } else { gt.card_bg }, 90.0, if hot { gt.pill_accent_border } else { gt.card_border }, sc(20), gt);
-            // Left vertical accent stripe matching the note's topbar theme preset
             fill(dc, r(card.left + 1, card.top + 8, card.left + 5, card.bottom - 8), np.accent, sc(4));
 
             SelectObject(dc, f_semi);
@@ -182,9 +192,9 @@ unsafe fn paint_list(
             text(dc, &note.updated_at, r(mx, card.top + 48, mx + 74, card.bottom - 4), gt.sec, DT_LEFT);
             mx += 76;
             if let Some((done, all)) = chk && mx + 44 < meta_end {
-                let chip = r(mx, card.top + 48, mx + 46, card.bottom - 6);
+                let chip = r(mx, card.top + 48, mx + 48, card.bottom - 6);
                 fill(dc, chip, mix(gt.card_bg, np.accent, 0.16), sc(8));
-                text(dc, &format!("{done}/{all}"), chip, np.accent, DT_CENTER);
+                text(dc, &format!("☑ {done}/{all}"), chip, np.accent, DT_CENTER);
             }
 
             if hot {
@@ -204,18 +214,15 @@ unsafe fn paint_list(
     }
     RestoreDC(dc, clip);
 
-    // Undo toast bar
     if let (Some(ub), Some(btn)) = (ll.undo_bar, ll.undo_btn) {
         draw_bordered_pill(dc, to_phys(ub), gt.card_bg, gt.pill_accent_border, sc(16));
         SelectObject(dc, f_tiny);
-        let msg = t!("Заметка удалена", "Note deleted", zh: "已删除便笺");
-        text(dc, msg, r(ub.left + 12, ub.top, btn.left - 8, ub.bottom), gt.ink, DT_LEFT);
+        text(dc, t!("Заметка удалена", "Note deleted", zh: "已删除便笺"), r(ub.left + 12, ub.top, btn.left - 8, ub.bottom), gt.ink, DT_LEFT);
         let br = to_phys(btn);
         fill(dc, br, gt.accent, br.bottom - br.top);
         text(dc, t!("Отмена", "Undo", zh: "撤销"), br, gt.on_accent, DT_CENTER);
     }
 
-    // Footer
     fill(dc, r(0, ll.footer_top, ll.w, ll.footer_top + 1), gt.divider, 0);
     SelectObject(dc, f_tiny);
     let hint = notes_panel::shortcut_hint();
@@ -237,7 +244,7 @@ unsafe fn paint_editor(
     over: Option<Act>,
     note: &notes::StickyNote,
     f_txt: HFONT,
-    f_small: HFONT,
+    _f_small: HFONT,
     f_glyph: HFONT,
     f_semi: HFONT,
     f_tiny: HFONT,
@@ -247,7 +254,10 @@ unsafe fn paint_editor(
     let np = note_palette(note.color);
     let copied = notes_panel::recently_copied(note.id);
     let focused = notes_panel::focus();
-    let pre = notes_panel::preedit();
+    let rl = notes_panel::body_layout(note, el.body_rc);
+    let (active_marks, can_undo, can_redo, sel_len, scroll_y) = notes_panel::with_state(|s| {
+        (s.body_ed.active_marks(), s.body_ed.can_undo(), s.body_ed.can_redo(), s.body_ed.selected_len(), s.scroll_y)
+    });
 
     // Accent strip + Header
     fill(dc, r(0, 0, el.w, 3), np.accent, 0);
@@ -256,6 +266,15 @@ unsafe fn paint_editor(
     SelectObject(dc, f_tiny);
     text(dc, t!("‹ Все", "‹ All", zh: "‹ 全部"), bk, gt.ink, DT_CENTER);
 
+    SelectObject(dc, f_glyph);
+    let urc = to_phys(el.undo_btn);
+    if can_undo && over == Some(Act::NotesUndoText) { fill(dc, urc, gt.hover_shell, sc(10)); }
+    text(dc, "\u{E7A7}", urc, if can_undo { gt.ink } else { mix(gt.sec, gt.shell_top, 0.5) }, DT_CENTER);
+    let rrc = to_phys(el.redo_btn);
+    if can_redo && over == Some(Act::NotesRedoText) { fill(dc, rrc, gt.hover_shell, sc(10)); }
+    text(dc, "\u{E7A6}", rrc, if can_redo { gt.ink } else { mix(gt.sec, gt.shell_top, 0.5) }, DT_CENTER);
+
+    SelectObject(dc, f_tiny);
     let pin_rc = to_phys(el.pin_btn);
     draw_bordered_pill(dc, pin_rc, if note.pinned { gt.pill_accent_bg } else { gt.pill_bg }, if note.pinned { gt.accent } else { gt.card_border }, sc(14));
     text(dc, if note.pinned { t!("На экране", "On Desktop", zh: "已在桌面") } else { t!("На экран", "Pin to Desk", zh: "贴到桌面") }, pin_rc, if note.pinned { gt.accent } else { gt.ink }, DT_CENTER);
@@ -268,88 +287,126 @@ unsafe fn paint_editor(
     if over == Some(Act::NotesDelete(note.id)) { fill(dc, dl_rc, mix(gt.shell_top, BAD, 0.2), sc(12)); }
     text(dc, "\u{E74D}", dl_rc, gt.sec, DT_CENTER);
 
-    // Paper editor surface tinted with the chosen topbar theme preset
+    // Paper surface
     fill_gradient_round(dc, to_phys(el.paper), np.bg_top, np.bg_bot, 90.0, 0);
-    SelectObject(dc, f_semi);
-    let title_shown = if focused == NotesFocus::Title && !pre.is_empty() {
-        format!("{}{pre}", note.title)
-    } else if note.title.is_empty() {
-        t!("Без заголовка", "Untitled note", zh: "无标题便笺").to_string()
-    } else {
-        note.title.clone()
-    };
+
+    // Title (with selection & caret)
     let trc = to_phys(el.title_rc);
-    text(dc, &title_shown, trc, if note.title.is_empty() && pre.is_empty() { np.sec } else { np.ink }, DT_LEFT);
-    if focused == NotesFocus::Title {
-        let (tw, _) = winrust_common::dwrite::measure_text(dc, if note.title.is_empty() { &pre } else { &title_shown }, 0, DT_SINGLELINE | DT_NOPREFIX);
-        let cx = (trc.left + tw + sc(1)).min(trc.right);
-        fill(dc, RECT { left: cx, top: trc.top + sc(5), right: cx + sc(1).max(1), bottom: trc.bottom - sc(5) }, np.accent, 0);
+    notes_panel::with_state(|s| {
+        paint_line_editor(
+            dc, &s.title_ed, &note.title,
+            t!("Без заголовка", "Untitled note", zh: "无标题便笺"),
+            trc, f_semi, sc(14), 600, np.ink, np.sec, np.accent, focused == NotesFocus::Title, SCALE.get(),
+        );
+    });
+
+    // Meta row (timestamp + word/todo stats)
+    let (_, chk) = note_summary(note);
+    let chars = notes_panel::with_state(|s| s.body_ed.doc.visible_char_count());
+    let stats = match chk {
+        Some((d, t)) => format!("{chars} {} · ☑ {d}/{t}", t!("зн.", "chars", zh: "字")),
+        None => format!("{chars} {}", t!("зн.", "chars", zh: "字")),
+    };
+    SelectObject(dc, f_tiny);
+    let mrc = to_phys(el.meta_rc);
+    let meta_col = mix(np.sec, np.bg_top, 0.22);
+    text(dc, &note.updated_at, mrc, meta_col, DT_LEFT);
+    text(dc, &stats, mrc, meta_col, DT_RIGHT);
+
+    // Minimalist single-row format toolbar: B / I / U / S / Highlight / Tx + MD toggle
+    let bar_rc = to_phys(el.fmt_bar);
+    let bar_bg = if np.dark { mix(np.bg_top, rgb(255, 255, 255), 0.04) } else { mix(np.bg_top, rgb(255, 255, 255), 0.55) };
+    draw_bordered_pill(dc, bar_rc, bar_bg, np.border, sc(14));
+    let face = winrust_common::style::ui_face();
+    let f_bold = CreateFontW(-sc(12), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    let f_ital = CreateFontW(-sc(12), 0, 0, 0, 600, 1, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    for &(rc, act, lbl) in &el.fmt_btns {
+        let prc = to_phys(rc);
+        let is_on = matches!(act, Act::NotesFormat(b) if focused == NotesFocus::Body && active_marks & b != 0);
+        let is_hov = over == Some(act);
+        if is_on {
+            fill(dc, prc, mix(bar_bg, np.accent, 0.2), sc(6));
+        } else if is_hov {
+            fill(dc, prc, mix(bar_bg, np.ink, 0.08), sc(6));
+        }
+        let is_hl = act == Act::NotesFormat(mark::HIGHLIGHT);
+        let fg = if is_on { np.accent } else if is_hl { rgb(180, 130, 12) } else { np.ink };
+        SelectObject(dc, if act == Act::NotesFormat(mark::ITALIC) { f_ital } else { f_bold });
+        winrust_common::dwrite::draw_text(dc, lbl, prc, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if act == Act::NotesFormat(mark::UNDERLINE) {
+            let y = prc.bottom - sc(6);
+            fill(dc, RECT { left: prc.left + sc(8), top: y, right: prc.right - sc(8), bottom: y + 1 }, fg, 0);
+        } else if act == Act::NotesFormat(mark::STRIKE) {
+            let y = (prc.top + prc.bottom) / 2;
+            fill(dc, RECT { left: prc.left + sc(7), top: y, right: prc.right - sc(7), bottom: y + 1 }, fg, 0);
+        } else if is_hl {
+            let bar = RECT { left: prc.left + sc(6), top: prc.bottom - sc(6), right: prc.right - sc(6), bottom: prc.bottom - sc(3) };
+            fill(dc, bar, if np.dark { rgb(245, 200, 75) } else { rgb(255, 224, 92) }, 2);
+        }
+    }
+    winrust_common::dwrite::flush_text_frame();
+    DeleteObject(f_bold);
+    DeleteObject(f_ital);
+
+    let md_on = notes_panel::md_hint_open();
+    let md_rc = to_phys(el.md_hint_btn);
+    if md_on || over == Some(Act::NotesMdHintToggle) {
+        fill(dc, md_rc, if md_on { mix(bar_bg, np.accent, 0.2) } else { mix(bar_bg, np.ink, 0.08) }, sc(6));
+    }
+    SelectObject(dc, f_tiny);
+    text(dc, "MD", md_rc, if md_on { np.accent } else { np.sec }, DT_CENTER);
+
+    if let Some(sheet) = el.md_sheet_rc {
+        let src = to_phys(sheet);
+        draw_bordered_pill(dc, src, bar_bg, np.border, sc(12));
+        SelectObject(dc, f_tiny);
+        text(dc, "# 标题 · [] 待办 · [x] 已办 · - 列表 · 1. 编号 · > 引用 · `代码`", inset(src, sc(4)), np.sec, DT_CENTER);
     }
 
-    let clip = SaveDC(dc);
+    // Rich-text body
+    winrust_common::dwrite::flush_text_frame();
     let brc = to_phys(el.body_rc);
-    IntersectClipRect(dc, brc.left, brc.top, brc.right, brc.bottom);
-    if is_checklist(&note.content) {
-        let items = parse_checklist(&note.content);
-        for (i, br, tr) in &el.check_rows {
-            let Some((done, txt)) = items.get(*i) else { continue };
-            let box_p = to_phys(*br);
-            if *done {
-                fill(dc, box_p, np.accent, box_p.bottom - box_p.top);
-                SelectObject(dc, f_tiny);
-                text(dc, "✓", box_p, np.on_accent, DT_CENTER);
-            } else {
-                fill_outline_alpha(dc, box_p, 0, argb(np.sec, 255), 1.4, box_p.bottom - box_p.top);
-            }
-            SelectObject(dc, f_small);
-            let item_focus = focused == NotesFocus::CheckItem(*i);
-            let shown = if item_focus && !pre.is_empty() { format!("{txt}{pre}") } else { txt.clone() };
-            let fg = if *done { mix(np.sec, np.bg_top, 0.35) } else { np.ink };
-            let tp = to_phys(*tr);
-            text(dc, &shown, tp, fg, DT_LEFT);
-            if *done && !txt.is_empty() {
-                let (tw, _) = winrust_common::dwrite::measure_text(dc, txt, 0, DT_SINGLELINE | DT_NOPREFIX);
-                let my = (tp.top + tp.bottom) / 2;
-                fill(dc, RECT { left: tp.left, top: my, right: (tp.left + tw).min(tp.right), bottom: my + 1 }, fg, 0);
-            }
-            if item_focus {
-                let (tw, _) = winrust_common::dwrite::measure_text(dc, &shown, 0, DT_SINGLELINE | DT_NOPREFIX);
-                let cx = (tp.left + tw + sc(1)).min(tp.right);
-                fill(dc, RECT { left: cx, top: tp.top + sc(6), right: cx + sc(1).max(1), bottom: tp.bottom - sc(6) }, np.accent, 0);
-            }
-        }
-    } else {
-        SelectObject(dc, f_txt);
-        let shown = notes_panel::plain_text(note);
-        let metrics = notes::PlainMetrics::measure(&shown, brc.right - brc.left, sc(13));
-        let max = metrics.max_scroll(brc.bottom - brc.top, SCALE.get());
-        let top = brc.top - sc(notes_panel::scroll_y().min(max));
-        let pad = RECT { top, bottom: brc.bottom.max(top + metrics.height), ..brc };
-        let (text, color) = if shown.is_empty() {
-            (t!("Записать мысль…", "Jot down a note…", zh: "随手记下灵感、清单或临时片段…"), np.sec)
-        } else {
-            (shown.as_str(), np.ink)
-        };
-        winrust_common::dwrite::draw_text_clipped(dc, text, pad, brc, color, notes::BODY_FLAGS);
-        if focused == NotesFocus::Body && let Some(caret) = metrics.caret(pad, brc, sc(1).max(1)) {
-            fill(dc, caret, np.accent, 0);
-        }
+    let sel = notes_panel::with_state(|s| (focused == NotesFocus::Body && s.body_ed.has_sel()).then(|| s.body_ed.sel_range()));
+    paint_rich_body(
+        dc, &rl, brc, scroll_y, sel, focused == NotesFocus::Body, &np,
+        t!("Записать мысль…", "Jot down a note…", zh: "随手记下灵感… 输入 # / [] / - / 1. / > / `代码` 自动渲染"),
+        f_txt, f_tiny,
+    );
+    if focused == NotesFocus::Body && sel.is_none() {
+        let caret = notes_panel::with_state(|s| s.body_ed.cursor);
+        paint_rich_caret(dc, &rl, caret, brc, scroll_y, &np);
     }
-    RestoreDC(dc, clip);
 
-    // Footer: all 12 topbar COLOR_PRESETS swatches (2x6) + checklist toggle
+    // Footer: 12 WinRust COLOR_PRESETS swatches + selection-aware copy button
     fill(dc, r(0, el.footer_top, el.w, el.footer_top + 1), gt.divider, 0);
     for (sr, idx) in &el.swatches {
         let active = note.color == *idx;
         draw_swatch_dot(dc, to_phys(*sr), COLOR_PRESETS[*idx as usize].accent, active.then_some(gt.ink), sc(7).max(5));
     }
-    let mrc = to_phys(el.mode_btn);
-    let is_cl = is_checklist(&note.content);
-    draw_bordered_pill(dc, mrc, if is_cl { gt.pill_accent_bg } else { gt.pill_bg }, if is_cl { gt.accent } else { gt.card_border }, sc(14));
+    let cs_rc = to_phys(el.copy_sel_btn);
+    draw_bordered_pill(dc, cs_rc, if over == Some(Act::NotesCopy(note.id)) { gt.hover_card } else { gt.pill_bg }, gt.card_border, sc(12));
     SelectObject(dc, f_tiny);
-    if notes_panel::too_long() {
-        let rc = r(156, el.mode_btn.top, el.mode_btn.left - 4, el.mode_btn.bottom);
-        text(dc, notes::length_error(), rc, gt.ink, DT_CENTER);
+    let copy_lbl = if sel_len > 0 {
+        tf!("Коп. ({sel_len})", "Copy ({sel_len})", zh: "复制选中 ({sel_len})")
+    } else if notes_panel::too_long() {
+        notes::length_error().to_string()
+    } else {
+        t!("Копировать", "Copy All", zh: "复制全文").to_string()
+    };
+    text(dc, &copy_lbl, cs_rc, gt.ink, DT_CENTER);
+    text(dc, COLOR_PRESETS[note.color as usize % COLOR_PRESETS.len()].title(), to_phys(el.theme_lbl_rc), gt.sec, DT_CENTER);
+
+    // Floating selection popover (above selected text, minimal B/I/U/S/H | Copy)
+    if let Some(pop) = notes_panel::current_popover(note, &el, &rl) {
+        winrust_common::dwrite::flush_text_frame();
+        let hov = notes_panel::with_state(|s| s.pop_hover);
+        paint_selection_popover(dc, &pop, &np, active_marks, hov, SCALE.get());
     }
-    text(dc, if is_cl { t!("Текст", "Text", zh: "转文本") } else { t!("Список", "List", zh: "清单") }, mrc, if is_cl { gt.accent } else { gt.ink }, DT_CENTER);
+    // In-window right-click context menu
+    notes_panel::with_state(|s| {
+        if let Some(ref menu) = s.ctx_menu {
+            winrust_common::dwrite::flush_text_frame();
+            menu.paint(dc, &np, s.ctx_hover, SCALE.get());
+        }
+    });
 }

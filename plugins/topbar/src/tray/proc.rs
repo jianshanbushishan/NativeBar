@@ -6,6 +6,27 @@ pub(super) use super::appbar::appbar_answer;
 pub(super) use super::appbar::{appbar_request, taskbar_strip};
 use super::msg::{TRAY_DATA, tray_update};
 
+pub(super) unsafe fn invalidate_frame(index: usize) {
+    paint::invalidate_tray_frame(index);
+    let fly = TRAYFLY.get();
+    if IsWindowVisible(fly) != 0 {
+        let order = over_idx();
+        if let Some(slot) = order.iter().position(|&i| i == index) {
+            InvalidateRect(fly, &overflow_icon_bounds(slot, order.len().min(6)), 0);
+        }
+    }
+}
+
+/// Use the existing status sweep. Release the mutable borrow before consulting tray layout.
+pub(crate) unsafe fn recover_blinks(now: u64) {
+    let expired = TAPPS.with_borrow_mut(|icons| {
+        icons.iter_mut().enumerate().filter_map(|(i, x)| {
+            (x.blink.recover(now) && !x.hidden).then_some(i)
+        }).collect::<Vec<_>>()
+    });
+    for index in expired { invalidate_frame(index); }
+}
+
 /// WM_COPYDATA (dwData 3) from Shell_NotifyIconGetRect: u32 magic, u32 op, size, pad, hWnd@16 uID@20 guid@24.
 /// Op 1 wants the icon's left / top, op 2 its width / height, packed in one LRESULT.
 pub(super) fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
@@ -163,14 +184,7 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         if c.dw == 1 && c.cb as usize >= TRAY_DATA && !c.p.is_null() {
             let (ok, changed, frame) = tray_update(std::slice::from_raw_parts(c.p, c.cb as usize));
             if let Some(index) = frame {
-                paint::invalidate_tray_frame(index);
-                let fly = TRAYFLY.get();
-                if IsWindowVisible(fly) != 0 {
-                    let order = over_idx();
-                    if let Some(slot) = order.iter().position(|&i| i == index) {
-                        InvalidateRect(fly, &overflow_icon_bounds(slot, order.len().min(6)), 0);
-                    }
-                }
+                invalidate_frame(index);
             } else if changed {
                 settings::tray_changed();
                 second::invalidate();

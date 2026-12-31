@@ -9,12 +9,12 @@ into a private copy of the registry that the real session never sees. HKLM is re
 
 - Start the installer (`install`, `update`) through `explorer.exe` (a shortcut, or `explorer.exe <bat>`). `scripts\update-plugin.ps1` does that itself.
 - `reg query HKCU\...` from such a shell shows the copy, not the truth. To read the real value, run a `.bat` through `explorer.exe`.
-- The per-user script refuses elevation and uses HKCU Run. The legacy machine installer runs elevated and may run as another administrator: `src/install/session.rs` finds the real user and writes
+- Both per-user installers refuse elevation and prefer SID-scoped interactive logon tasks with HKCU Run as a fallback. The legacy machine installer runs elevated and may run as another administrator. `src/install/session.rs` finds the real user and writes
   their HKCU through `i18n::reg::user_args`.
 
 ## Programs that run elevated
 
-`topbar` defaults to a limited interactive logon task. Studio can opt in to elevation for future sign-ins.
+`topbar` defaults to a limited interactive logon task. Only the machine installation supports opting in to elevation through Studio.
 Only a marked highest-level task for the same user and installed binary carries that choice across updates.
 An elevated task runs without a UAC prompt at logon, using the user's environment and files:
 

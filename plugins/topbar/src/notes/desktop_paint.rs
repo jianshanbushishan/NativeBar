@@ -1,12 +1,18 @@
 //! Painting helpers for native floating desktop Sticky Notes (`desktop.rs`).
+//! Uses shared `rich_view` for DirectWrite rich-text body, single-line title editing,
+//! floating selection popover, and in-window context menu.
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::{
-    ACCENT_H, CHECK_ROW_H, FOOT_H, Focus, HEAD_H, Hit, WinState, body_top, swatch_rect,
+    ACCENT_H, FOOT_H, Focus, HEAD_H, Hit, WinState,
+    desktop_input::{FOOT_MARKS, body_layout, body_rect, body_top, foot_copy_rect, foot_del_rect, foot_fmt_rect, popover_for, swatch_rect, title_rect},
 };
 use crate::{
     bar_state::GOOD,
-    notes::{BODY_FLAGS, is_checklist, length_error, note_palette, parse_checklist},
+    notes::{
+        StickyNote, doc::mark, length_error, note_palette,
+        rich_view::{paint_line_editor, paint_rich_body, paint_rich_caret, paint_selection_popover},
+    },
     paint::fill,
     wide,
 };
@@ -19,7 +25,7 @@ use windows_sys::Win32::{
             FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC,
             GdipCreateLineBrushFromRectWithAngle, GdipCreatePath, GdipCreatePen1,
             GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
-            GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
+            GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse,
             GdipSetPenEndCap, GdipSetPenStartCap, GdipSetPixelOffsetMode, GdipSetSmoothingMode,
             GpBrush, GpGraphics, GpLineGradient, GpPath, GpPen, GpSolidFill, LineCapRound,
             PixelOffsetModeHalf, RectF, SmoothingModeAntiAlias, UnitPixel, WrapModeTileFlipXY,
@@ -27,7 +33,6 @@ use windows_sys::Win32::{
     },
 };
 use winrust_common::style::{COLOR_PRESETS, mix, rgb, style, ui_face};
-use crate::notes::StickyNote;
 
 fn argb(c: u32, a: u8) -> u32 {
     ((a as u32) << 24) | ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255)
@@ -47,7 +52,7 @@ unsafe fn draw_grad(dc: HDC, rc: RECT, c0: u32, c1: u32) {
     GdipDeleteGraphics(g);
 }
 
-unsafe fn draw_round_outline(dc: HDC, rc: RECT, fill_c: Option<u32>, stroke_c: Option<u32>, stroke_w: f32, diam: f32) {
+unsafe fn draw_round_outline(dc: HDC, rc: RECT, stroke_c: u32, stroke_w: f32, diam: f32) {
     let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
     if w <= 1.0 || h <= 1.0 { return; }
     let mut g: *mut GpGraphics = null_mut();
@@ -63,19 +68,10 @@ unsafe fn draw_round_outline(dc: HDC, rc: RECT, fill_c: Option<u32>, stroke_c: O
         GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
         GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
         GdipClosePathFigure(path);
-        if let Some(fc) = fill_c {
-            let mut br: *mut GpSolidFill = null_mut();
-            if GdipCreateSolidFill(argb(fc, 255), &mut br) == 0 && !br.is_null() {
-                GdipFillPath(g, br as *mut GpBrush, path);
-                GdipDeleteBrush(br as *mut GpBrush);
-            }
-        }
-        if let Some(sc_col) = stroke_c {
-            let mut pen: *mut GpPen = null_mut();
-            if GdipCreatePen1(argb(sc_col, 255), stroke_w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
-                GdipDrawPath(g, pen, path);
-                GdipDeletePen(pen);
-            }
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(argb(stroke_c, 255), stroke_w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
         }
         GdipDeletePath(path);
     }
@@ -127,8 +123,10 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
     let face = ui_face();
     let gface = winrust_common::style::icon_face();
     let f_semi = CreateFontW(-s.sc(12), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    let f_bold = CreateFontW(-s.sc(11), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    let f_ital = CreateFontW(-s.sc(11), 0, 0, 0, 600, 1, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
     let f_body = CreateFontW(-s.sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
-    let f_tiny = CreateFontW(-s.sc(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    let f_tiny = CreateFontW(-s.sc(10), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
     let f_ico = CreateFontW(-s.sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(gface).as_ptr());
     SetBkMode(dc, TRANSPARENT as i32);
 
@@ -159,6 +157,22 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
         else if s.hover == hit { fill(dc, rc, hover_bg, s.sc(8)); }
     }
 
+    // Header icons
+    SelectObject(dc, f_ico);
+    winrust_common::dwrite::draw_text(dc, "\u{E710}", new_rc, np.ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    for (_, left, glyph, _, col) in head_btns {
+        let rc = RECT { left, top: btn_top, right: left + s.sc(24), bottom: btn_bot };
+        winrust_common::dwrite::draw_text(dc, glyph, rc, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    // Title with full mouse selection & caret
+    let tr = title_rect(s, w);
+    paint_line_editor(
+        dc, &s.title_ed, &note.title,
+        t!("Без заголовка", "Untitled note", zh: "无标题便笺"),
+        tr, f_semi, s.sc(12), 600, np.ink, np.sec, np.accent, s.focus == Focus::Title, s.scale,
+    );
+
     if !note.folded {
         if s.color_open {
             let pal_rc = RECT { left: 0, top: s.sc(ACCENT_H + HEAD_H), right: w, bottom: body_top(s) };
@@ -170,36 +184,66 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
                 draw_dot(dc, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, s.sc(7), pr.accent, active.then_some(np.ink));
             }
         }
-        let bt = body_top(s);
-        let foot_top = h - s.sc(FOOT_H);
-        if is_checklist(&note.content) {
-            let clip = SaveDC(dc);
-            IntersectClipRect(dc, 0, bt, w, foot_top);
-            let items = parse_checklist(&note.content);
-            for (i, (done, _)) in items.iter().enumerate() {
-                let offset = 6 + i as i32 * CHECK_ROW_H - s.scroll_y;
-                let row_t = bt + s.sc(offset);
-                let row_b = bt + s.sc(offset + CHECK_ROW_H);
-                if row_b <= bt || row_t >= foot_top { continue; }
-                let box_rc = RECT { left: s.sc(12), top: row_t + s.sc(6), right: s.sc(26), bottom: row_t + s.sc(20) };
-                if *done {
-                    draw_round_outline(dc, box_rc, Some(np.accent), None, 1.0, s.sc(14) as f32);
-                } else {
-                    draw_round_outline(dc, box_rc, None, Some(np.sec), 1.4, s.sc(14) as f32);
-                }
-            }
-            RestoreDC(dc, clip);
+
+        // Rich-text body
+        let brc = body_rect(s, w, h);
+        let rl = body_layout(s, brc.right - brc.left);
+        let sel = (s.focus == Focus::Body && s.body_ed.has_sel()).then(|| s.body_ed.sel_range());
+        paint_rich_body(
+            dc, &rl, brc, s.scroll_y, sel, s.focus == Focus::Body, &np,
+            t!("Записать мысль…", "Jot down a note…", zh: "随手记点什么… 支持 # / [] / - / > / `代码`"),
+            f_body, f_tiny,
+        );
+        if s.focus == Focus::Body && sel.is_none() {
+            paint_rich_caret(dc, &rl, s.body_ed.cursor, brc, s.scroll_y, &np);
         }
 
-        // Footer bar backgrounds & resize grip
+        // Compact footer: B/I/U/S/HL + selection-aware Copy + Delete + Resize grip
+        let foot_top = h - s.sc(FOOT_H);
         fill(dc, RECT { left: 0, top: foot_top, right: w, bottom: foot_top + 1 }, np.border, 0);
-        let mode_rc = RECT { left: s.sc(8), top: foot_top + s.sc(4), right: s.sc(58), bottom: h - s.sc(4) };
-        let copy_rc = RECT { left: s.sc(62), top: foot_top + s.sc(4), right: s.sc(118), bottom: h - s.sc(4) };
-        let del_rc = RECT { left: w - s.sc(42), top: foot_top + s.sc(4), right: w - s.sc(18), bottom: h - s.sc(4) };
-        if s.hover == Hit::ModeToggle { fill(dc, mode_rc, hover_bg, s.sc(6)); }
+        let active_marks = if s.focus == Focus::Body { s.body_ed.active_marks() } else { 0 };
+        let labels = ["B", "I", "U", "S", "H"];
+        for (i, &bit) in FOOT_MARKS.iter().enumerate() {
+            let rc = foot_fmt_rect(s, h, i);
+            let on = active_marks & bit != 0;
+            if on { fill(dc, rc, mix(np.bg_bot, np.accent, 0.22), s.sc(5)); }
+            else if s.hover == Hit::FormatBtn(bit) { fill(dc, rc, hover_bg, s.sc(5)); }
+            let is_hl = bit == mark::HIGHLIGHT;
+            let fg = if on { np.accent } else if is_hl { rgb(180, 130, 12) } else { np.sec };
+            SelectObject(dc, if bit == mark::ITALIC { f_ital } else { f_bold });
+            winrust_common::dwrite::draw_text(dc, labels[i], rc, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if bit == mark::UNDERLINE {
+                let y = rc.bottom - s.sc(5);
+                fill(dc, RECT { left: rc.left + s.sc(6), top: y, right: rc.right - s.sc(6), bottom: y + 1 }, fg, 0);
+            } else if bit == mark::STRIKE {
+                let y = (rc.top + rc.bottom) / 2;
+                fill(dc, RECT { left: rc.left + s.sc(5), top: y, right: rc.right - s.sc(5), bottom: y + 1 }, fg, 0);
+            } else if is_hl {
+                let bar = RECT { left: rc.left + s.sc(4), top: rc.bottom - s.sc(5), right: rc.right - s.sc(4), bottom: rc.bottom - s.sc(2) };
+                fill(dc, bar, if np.dark { rgb(245, 200, 75) } else { rgb(255, 224, 92) }, 2);
+            }
+        }
+
+        let copy_rc = foot_copy_rect(s, w, h);
+        let del_rc = foot_del_rect(s, w, h);
         if s.hover == Hit::Copy { fill(dc, copy_rc, hover_bg, s.sc(6)); }
         if s.hover == Hit::Delete { fill(dc, del_rc, mix(np.bg_bot, rgb(220, 68, 68), 0.2), s.sc(6)); }
+        SelectObject(dc, f_tiny);
+        let sel_len = if s.focus == Focus::Body { s.body_ed.selected_len() } else { 0 };
+        let cp_lbl = if s.copied {
+            t!("ОК", "Copied", zh: "已复制").to_string()
+        } else if s.too_long {
+            length_error().to_string()
+        } else if sel_len > 0 {
+            tf!("({sel_len})", "({sel_len})", zh: "复制({sel_len})")
+        } else {
+            t!("Коп.", "Copy", zh: "复制").to_string()
+        };
+        winrust_common::dwrite::draw_text(dc, &cp_lbl, copy_rc, if s.copied { GOOD } else { np.sec }, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, f_ico);
+        winrust_common::dwrite::draw_text(dc, "\u{E74D}", del_rc, np.sec, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+        // Resize grip
         let mut g: *mut GpGraphics = null_mut();
         if GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null() {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -213,123 +257,23 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
             }
             GdipDeleteGraphics(g);
         }
-    }
 
-    // Batched DirectWrite text pass for crisp rendering and low paint cost.
-    winrust_common::dwrite::begin_text_frame(dc, w, h);
-    SelectObject(dc, f_ico);
-    winrust_common::dwrite::draw_text(dc, "\u{E710}", new_rc, np.ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    for (_, left, glyph, _, col) in head_btns {
-        let rc = RECT { left, top: btn_top, right: left + s.sc(24), bottom: btn_bot };
-        winrust_common::dwrite::draw_text(dc, glyph, rc, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    }
-
-    let title_rc = RECT { left: s.sc(34), top: s.sc(ACCENT_H), right: col_l - s.sc(6), bottom: s.sc(ACCENT_H + HEAD_H) };
-    SelectObject(dc, f_semi);
-    let shown_title = if s.focus == Focus::Title && !s.preedit.is_empty() {
-        format!("{}{}", note.title, s.preedit)
-    } else if note.title.is_empty() {
-        t!("Без заголовка", "Untitled note", zh: "无标题便笺").to_string()
-    } else {
-        note.title.clone()
-    };
-    let t_col = if note.title.is_empty() && s.preedit.is_empty() { np.sec } else { np.ink };
-    winrust_common::dwrite::draw_text(dc, &shown_title, title_rc, t_col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-    let mut pending_caret: Option<RECT> = None;
-    let mut pending_strikes: Vec<RECT> = Vec::new();
-    if s.focus == Focus::Title {
-        let (tw, _) = winrust_common::dwrite::measure_text(dc, if note.title.is_empty() { &s.preedit } else { &shown_title }, 0, DT_SINGLELINE | DT_NOPREFIX);
-        let cx = (title_rc.left + tw + 1).min(title_rc.right);
-        pending_caret = Some(RECT { left: cx, top: s.sc(ACCENT_H + 9), right: cx + s.sc(1).max(1), bottom: s.sc(ACCENT_H + HEAD_H - 9) });
-    }
-
-    if !note.folded {
-        let bt = body_top(s);
-        let foot_top = h - s.sc(FOOT_H);
-        let clip = SaveDC(dc);
-        IntersectClipRect(dc, 0, bt, w, foot_top);
-        SelectObject(dc, f_body);
-        if is_checklist(&note.content) {
-            let items = parse_checklist(&note.content);
-            for (i, (done, text)) in items.iter().enumerate() {
-                let offset = 6 + i as i32 * CHECK_ROW_H - s.scroll_y;
-                let row_t = bt + s.sc(offset);
-                let row_b = bt + s.sc(offset + CHECK_ROW_H);
-                if row_b <= bt || row_t >= foot_top { continue; }
-                let box_rc = RECT { left: s.sc(12), top: row_t + s.sc(6), right: s.sc(26), bottom: row_t + s.sc(20) };
-                if *done {
-                    SelectObject(dc, f_tiny);
-                    winrust_common::dwrite::draw_text(dc, "✓", box_rc, np.on_accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    SelectObject(dc, f_body);
-                }
-                let tx_rc = RECT { left: s.sc(34), top: row_t, right: w - s.sc(12), bottom: row_b };
-                let focused = s.focus == Focus::Check(i);
-                let shown = if focused && !s.preedit.is_empty() { format!("{text}{}", s.preedit) } else { text.clone() };
-                let fg = if *done { mix(np.sec, np.bg_top, 0.35) } else { np.ink };
-                winrust_common::dwrite::draw_text(dc, &shown, tx_rc, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                if *done && !text.is_empty() {
-                    let (tw, _) = winrust_common::dwrite::measure_text(dc, text, 0, DT_SINGLELINE | DT_NOPREFIX);
-                    let mid = (row_t + row_b) / 2;
-                    pending_strikes.push(RECT { left: tx_rc.left, top: mid, right: (tx_rc.left + tw).min(tx_rc.right), bottom: mid + 1 });
-                }
-                if focused && row_t >= bt && row_b <= foot_top {
-                    let (tw, _) = winrust_common::dwrite::measure_text(dc, &shown, 0, DT_SINGLELINE | DT_NOPREFIX);
-                    let cx = (tx_rc.left + tw + 1).min(tx_rc.right);
-                    pending_caret = Some(RECT { left: cx, top: row_t + s.sc(6), right: cx + s.sc(1).max(1), bottom: row_b - s.sc(6) });
-                }
-            }
-        } else {
-            let shown = s.plain_text(note);
-            let metrics = s.plain_metrics(&shown, w);
-            let view = RECT { left: s.sc(12), top: bt, right: w - s.sc(12), bottom: foot_top };
-            let top = bt + s.sc(8) - s.sc(s.scroll_y);
-            let pad = RECT { top, bottom: foot_top.max(top + metrics.height), ..view };
-            let (text, color) = if shown.is_empty() {
-                (t!("Записать мысль…", "Jot down a note…", zh: "随手记点什么…"), np.sec)
-            } else {
-                (shown.as_str(), np.ink)
-            };
-            winrust_common::dwrite::draw_text_clipped(dc, text, pad, view, color, BODY_FLAGS);
-            if s.focus == Focus::Body {
-                pending_caret = metrics.caret(pad, view, s.sc(1).max(1));
-            }
+        // Floating selection popover (above selected text)
+        if let Some(pop) = popover_for(s, w, h) {
+            paint_selection_popover(dc, &pop, &np, s.body_ed.active_marks(), s.pop_hover, s.scale);
         }
-        RestoreDC(dc, clip);
-
-        let mode_rc = RECT { left: s.sc(8), top: foot_top + s.sc(4), right: s.sc(58), bottom: h - s.sc(4) };
-        let copy_rc = RECT { left: s.sc(62), top: foot_top + s.sc(4), right: s.sc(118), bottom: h - s.sc(4) };
-        let del_rc = RECT { left: w - s.sc(42), top: foot_top + s.sc(4), right: w - s.sc(18), bottom: h - s.sc(4) };
-        SelectObject(dc, f_tiny);
-        let cl_lbl = if is_checklist(&note.content) { t!("Текст", "Text", zh: "文本") } else { t!("Список", "List", zh: "清单") };
-        winrust_common::dwrite::draw_text(dc, cl_lbl, mode_rc, if is_checklist(&note.content) { np.accent } else { np.sec }, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        if s.too_long {
-            let error = RECT { left: copy_rc.right, right: del_rc.left, ..copy_rc };
-            winrust_common::dwrite::draw_text(dc, length_error(), error, np.ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        let cp_lbl = if s.copied { t!("ОК", "Copied", zh: "已复制") } else { t!("Коп.", "Copy", zh: "复制") };
-        winrust_common::dwrite::draw_text(dc, cp_lbl, copy_rc, if s.copied { GOOD } else { np.sec }, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, f_ico);
-        winrust_common::dwrite::draw_text(dc, "\u{E74D}", del_rc, np.sec, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    }
-
-    winrust_common::dwrite::finish_text_frame();
-
-    for sr in pending_strikes {
-        if sr.top >= body_top(s) && sr.bottom <= h - s.sc(FOOT_H) {
-            fill(dc, sr, mix(np.sec, np.bg_top, 0.35), 0);
+        // In-window right-click context menu
+        if let Some(ref menu) = s.ctx_menu {
+            menu.paint(dc, &np, s.ctx_hover, s.scale);
         }
     }
-    if let Some(cr_bar) = pending_caret {
-        fill(dc, cr_bar, np.accent, 0);
-    }
 
-    // Subtle 1px outer border (fallback for Win10 without DWMWA_BORDER_COLOR)
     let rim = RECT { left: 0, top: 0, right: w - 1, bottom: h - 1 };
-    draw_round_outline(dc, rim, None, Some(np.border), 1.0, if style().square() { 0.0 } else { s.sc(16) as f32 });
+    draw_round_outline(dc, rim, np.border, 1.0, if style().square() { 0.0 } else { s.sc(16) as f32 });
 
     BitBlt(wdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, ob);
-    DeleteObject(f_semi); DeleteObject(f_body); DeleteObject(f_tiny); DeleteObject(f_ico);
+    DeleteObject(f_semi); DeleteObject(f_bold); DeleteObject(f_ital);
+    DeleteObject(f_body); DeleteObject(f_tiny); DeleteObject(f_ico);
     DeleteObject(bmp); DeleteDC(dc);
 }

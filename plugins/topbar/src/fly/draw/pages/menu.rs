@@ -3,84 +3,89 @@
 use super::*;
 
 pub(in crate::fly::draw) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
+    let p = pal();
+    let (accent, ink) = menu_highlight(p.accent, p.bg);
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-        // header: the app's icon on an accent-tinted tile, its name, and what is open
-        MHEAD.with_borrow(|hd| {
-            if let Some((ic, glyph, title, sub)) = hd {
-                if MHEAD_ACT.with_borrow(|a| a.is_some()) {
-                    g(Act::MenuHead, menu_head_rect(w), pal().bg, pal().hover, sc(8));
-                }
-                let tile = r(14, 12, 48, 46);
-                fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(10));
-                if !ic.is_null() {
-                    DrawIconEx(dc, tile.left + sc(5), tile.top + sc(5), *ic, sc(24), sc(24), 0, null_mut(), DI_NORMAL);
+    MHEAD.with_borrow(|hd| {
+        let Some((ic, glyph, title, sub)) = hd else { return };
+        let selected = hot(Act::MenuHead) && MHEAD_ACT.with_borrow(Option::is_some);
+        if selected {
+            fill(dc, menu_head_rect(w), accent, sc(8));
+        }
+        let tile = r(14, 12, 48, 46);
+        fill(dc, tile, mix(p.bg, p.accent, 0.16), sc(10));
+        if !ic.is_null() {
+            DrawIconEx(dc, tile.left + sc(5), tile.top + sc(5), *ic, sc(24), sc(24), 0, null_mut(), DI_NORMAL);
+        } else {
+            SelectObject(dc, f_glyph);
+            text(dc, glyph, tile, p.accent, DT_CENTER);
+        }
+        SelectObject(dc, f_title);
+        text(dc, title, r(60, 10, w - 14, 32), if selected { ink } else { p.text }, DT_LEFT);
+        SelectObject(dc, f_small);
+        text(dc, sub, r(60, 30, w - 14, 48), if selected { ink } else { p.dim }, DT_LEFT);
+        fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), p.line, 0);
+    });
+    let rs = rects(k);
+    menu_heads(dc, f_small, p.line);
+    MITEMS.with_borrow(|items| {
+        for (rc, a) in &rs {
+            let Act::Menu(i) = *a else { continue };
+            let it = &items[i as usize];
+            if it.sep {
+                fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, p.line, 0);
+            }
+            // The close button is a separate hit target within the highlighted window row.
+            let closing = hot(Act::MenuClose(i));
+            let selected = hot(*a) || closing;
+            if !it.sub.is_empty() {
+                let row = RECT { top: rc.top + sc(1), bottom: rc.bottom - sc(1), ..*rc };
+                let colors = if selected {
+                    fill(dc, row, accent, sc(12));
+                    (ink, ink)
+                } else if it.on {
+                    let (base, rim) = lit(card());
+                    panel(dc, row, base, rim, sc(12));
+                    (p.text, lit_dim(p.dim, p.text))
                 } else {
-                    SelectObject(dc, f_glyph); // no app icon (Style, Language): the menu's own symbol
-                    text(dc, glyph, tile, pal().accent, DT_CENTER);
-                }
-                SelectObject(dc, f_title);
-                text(dc, title, r(60, 10, w - 14, 32), pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                text(dc, sub, r(60, 30, w - 14, 48), pal().dim, DT_LEFT);
-                fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), pal().line, 0);
+                    (p.text, p.dim)
+                };
+                menu_two_lines(dc, row, it, colors, [f_semi, f_small]);
+                continue;
             }
-        });
-        let rs = rects(k);
-        menu_heads(dc, f_small, pal().line);
-        MITEMS.with_borrow(|items| {
-            for (rc, a) in &rs {
-                let Act::Menu(i) = *a else { continue };
-                let it = &items[i as usize];
-                if it.sep {
-                    fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
-                }
-                let col = if it.danger { BAD } else { pal().text };
-                if !it.sub.is_empty() {
-                    let row = RECT { top: rc.top + sc(1), bottom: rc.bottom - sc(1), ..*rc };
-                    if it.on {
-                        let (base, rim) = lit(card());
-                        panel(dc, row, base, rim, sc(12));
-                        g(*a, inset(row, 2), base, mix(base, pal().text, 0.05), sc(10));
-                    } else {
-                        g(*a, row, pal().bg, pal().hover, sc(12));
-                    }
-                    let dim = if it.on { lit_dim(pal().dim, pal().text) } else { pal().dim };
-                    menu_two_lines(dc, row, it, (pal().text, dim), [f_semi, f_small]);
-                    continue;
-                }
-                // the row stays lit while the pointer is on its ×
-                let lit = hot(*a) || hot(Act::MenuClose(i));
-                glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
-                // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
-                let mut lx = rc.left + sc(14);
-                if !it.icon.is_null() {
-                    DrawIconEx(dc, lx, (rc.top + rc.bottom) / 2 - sc(8), it.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
-                    lx += sc(26);
-                }
-                let mut rx = rc.right - sc(14);
-                if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
-                    if lit {
-                        g(xa, xr, pal().hover, mix(pal().hover, BAD, 0.3), sc(6));
-                        SelectObject(dc, f_gs);
-                        text(dc, "\u{E711}", xr, if hot(xa) { BAD } else { pal().dim }, DT_CENTER);
-                    }
-                    rx = xr.left - sc(6);
-                }
-                if it.on {
-                    let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
-                    fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, pal().accent, 2 * d);
-                    rx -= sc(18);
-                }
-                SelectObject(dc, f_small);
-                if !it.hint.is_empty() {
-                    text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
-                }
-                SelectObject(dc, f_txt);
-                text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
+            if selected {
+                fill(dc, *rc, accent, sc(8));
             }
-        });
+            let mut lx = rc.left + sc(14);
+            if !it.icon.is_null() {
+                DrawIconEx(dc, lx, (rc.top + rc.bottom) / 2 - sc(8), it.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+                lx += sc(26);
+            }
+            let mut rx = rc.right - sc(14);
+            if let Some(&(xr, _)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
+                if selected {
+                    if closing { fill(dc, xr, ink, sc(6)); }
+                    SelectObject(dc, f_gs);
+                    text(dc, "\u{E711}", xr, if closing { accent } else { ink }, DT_CENTER);
+                }
+                rx = xr.left - sc(6);
+            }
+            if it.on {
+                let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
+                fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, if selected { ink } else { p.accent }, 2 * d);
+                rx -= sc(18);
+            }
+            if !it.hint.is_empty() {
+                SelectObject(dc, f_small);
+                text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, if selected { ink } else { mix(p.dim, p.bg, 0.25) }, DT_RIGHT);
+                rx -= if it.hint.chars().count() <= 2 { sc(20) } else { sc(96) };
+            }
+            let col = if selected { ink } else if it.on { p.accent } else if it.danger { BAD } else { p.text };
+            SelectObject(dc, f_txt);
+            text(dc, &it.label, RECT { left: lx, right: rx, ..*rc }, col, DT_LEFT);
+        }
+    });
 }
 
 /// What a two-line row says: its icon, or its tag (in two lines when it has a second), in a column at the left; then the name
@@ -105,5 +110,47 @@ pub(in crate::fly::draw) unsafe fn menu_two_lines(dc: HDC, rc: RECT, it: &MItem,
     text(dc, &it.sub, lower(rc.left + sc(60), rc.right - sc(8)), dim, DT_LEFT);
     if tag && !it.tag.1.is_empty() {
         text(dc, &it.tag.1, lower(l, m), dim, DT_CENTER);
+    }
+}
+
+#[test]
+fn app_menu_highlights_the_target_row_and_its_close_button() {
+    unsafe {
+        crate::main_tests::init_gdiplus();
+        let scale = SCALE.replace(1.5);
+        MHEAD.set(Some((null_mut(), "\u{E8A5}", "Editor".into(), "2 windows".into())));
+        MHEAD_ACT.set(Some(Box::new(|| {})));
+        MITEMS.set(vec![
+            MItem::new("Document").closable(),
+            MItem::new("Notes").closable(),
+            MItem::head("Tasks").sep(),
+            MItem::new("New window"),
+            MItem::new("End process").danger().sep(),
+            MItem::new("Close all windows").hint("Alt+F4"),
+        ]);
+        let (w, h) = size(Kind::Menu);
+        let cr = r(0, 0, w, h);
+        let mut canvas = crate::surface::Surface::default();
+        assert!(canvas.resize(null_mut(), cr.right, cr.bottom, true));
+        let (accent, ink) = menu_highlight(pal().accent, pal().bg);
+        let rects = rects(Kind::Menu);
+        let bounds = |act| rects.iter().find(|(_, a)| *a == act).unwrap().0;
+        let sample = |dc, rc: RECT| GetPixel(dc, rc.left + sc(3), (rc.top + rc.bottom) / 2);
+        for target in [Act::MenuHead, Act::Menu(0), Act::MenuClose(0), Act::Menu(3), Act::Menu(4), Act::Menu(5)] {
+            OVER.set(Some(target));
+            paint_panel(Kind::Menu, &mut canvas, cr);
+            let row = if target == Act::MenuClose(0) { Act::Menu(0) } else { target };
+            assert_eq!(sample(canvas.dc, bounds(row)), accent);
+            assert_ne!(sample(canvas.dc, bounds(Act::Menu(1))), accent);
+            if row == Act::Menu(0) {
+                let button = sample(canvas.dc, bounds(Act::MenuClose(0)));
+                assert_eq!(button, if target == row { accent } else { ink });
+            }
+        }
+        OVER.set(None);
+        MHEAD_ACT.set(None);
+        MHEAD.set(None);
+        MITEMS.set(Vec::new());
+        SCALE.set(scale);
     }
 }

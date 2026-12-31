@@ -26,16 +26,13 @@ pub(super) unsafe fn draw_tile_label(dc: HDC, label: &str, rc: RECT) {
     winrust_common::dwrite::draw_text(dc, label, rc, pal().text, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
-pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], _card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], bg: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     match item {
         crate::start_pins::StartItem::App(path) => {
             let wpath = wide(path);
             let held = cached_icon(&wpath, px);
-            let ic = held.handle();
             let icon_top = rc.top + sc(10);
-            if !ic.is_null() {
-                DrawIconEx(dc, (rc.left + rc.right - px) / 2, icon_top, ic, px, px, 0, null_mut(), DI_NORMAL);
-            }
+            icon_contrast::draw_on(dc, (rc.left + rc.right - px) / 2, icon_top, held.handle(), px, bg, pal().text);
             SelectObject(dc, f_small);
             draw_tile_label(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(4), top: icon_top + px + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) });
             SelectObject(dc, f_txt);
@@ -54,13 +51,10 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
             for (m, mpath) in members.iter().take(4).enumerate() {
                 let wpath = wide(mpath);
                 let held = cached_icon(&wpath, mini);
-                let ic = held.handle();
-                if !ic.is_null() {
-                    let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
-                    let mx = box_rc.left + pad + mc * (mini + gap);
-                    let my = box_rc.top + pad + mr * (mini + gap);
-                    DrawIconEx(dc, mx, my, ic, mini, mini, 0, null_mut(), DI_NORMAL);
-                }
+                let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
+                let mx = box_rc.left + pad + mc * (mini + gap);
+                let my = box_rc.top + pad + mr * (mini + gap);
+                icon_contrast::draw_on(dc, mx, my, held.handle(), mini, gt.pill_bg, gt.ink);
             }
             SelectObject(dc, f_small);
             draw_tile_label(dc, name, RECT { left: rc.left + sc(4), top: box_rc.bottom + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(4) });
@@ -89,6 +83,7 @@ pub(super) unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::st
     let ghost = RECT { left: cur.x - gw / 2, top: cur.y - gh / 2, right: cur.x + gw / 2, bottom: cur.y + gh / 2 };
     winrust_common::dwrite::flush_text_frame();
     draw_soft_shadow(dc, ghost, sc(22), gt.dark, true);
-    draw_bordered_pill(dc, ghost, mix(gt.card_bg, gt.accent, 0.14), gt.pill_accent_border, sc(22));
-    draw_pin_tile(dc, ghost, &item, apps, gt.card_bg, f_small, f_txt, px);
+    let bg = mix(gt.card_bg, gt.accent, 0.14);
+    draw_bordered_pill(dc, ghost, bg, gt.pill_accent_border, sc(22));
+    draw_pin_tile(dc, ghost, &item, apps, bg, f_small, f_txt, px);
 }

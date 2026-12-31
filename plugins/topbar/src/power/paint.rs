@@ -258,7 +258,6 @@ pub(crate) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 
     #[test]
     fn taskview_metrics_matches_navigation_scale_and_never_clips() {
@@ -296,9 +295,7 @@ mod tests {
     #[test]
     fn taskview_icon_renders_non_empty_pixels_across_scales() {
         unsafe {
-            let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
-            inp.GdiplusVersion = 1;
-            let _ = GdiplusStartup(&mut tok, &inp, null_mut());
+            crate::main_tests::init_gdiplus();
             let prev_scale = SCALE.replace(1.0);
             let slot = Cell::new(FrameBuf::EMPTY);
             for (scale, min_px) in [(1.0_f32, 60usize), (2.0_f32, 200usize)] {

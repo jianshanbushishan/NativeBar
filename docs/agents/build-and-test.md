@@ -37,7 +37,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 to
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -Uninstall
 ```
 
-The script builds only the plugins. Explorer starts a normal PowerShell worker using the desktop HKCU. Check `target\user-install-<id>.json` and the two processes in `%LOCALAPPDATA%\Programs\WinRust\topbar`. A machine install or existing logon tasks block deployment. Never remove them automatically. Machine maintenance with the legacy launcher still requires approval.
+The script builds only the plugins. Explorer starts a normal PowerShell worker using the desktop HKCU. Check `target\user-install-<id>.json` for the selected sign-in method and the two processes in `%LOCALAPPDATA%\Programs\WinRust\topbar`. Both installers prefer standard-user tasks `WinRust.topbar.<SID>` and `WinRust.reshell.<SID>` with no logon delay. If registration fails they use HKCU Run for both programs. A machine install or conflicting tasks block deployment. Never remove them automatically. Machine maintenance with the legacy launcher still requires approval.
 
 `scripts\test-user-install.ps1` tests file swaps and recovery with simulated startup entries and processes. `scripts\package-user.ps1` builds `target\WinRust-user.zip` without deploying.
 

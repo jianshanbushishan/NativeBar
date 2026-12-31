@@ -5,6 +5,10 @@
 #[macro_use]
 extern crate winrust_common;
 use winrust_common as i18n;
+const PER_USER: bool = false;
+#[path = "ui/state.rs"]
+mod state;
+use state::ready;
 mod cli;
 mod install;
 mod selection;
@@ -75,6 +79,7 @@ fn refresh() {
         f.store(on, Relaxed);
         stale.store(on && p.actions.is_some() && check.is_stale(p.name), Relaxed);
     }
+    state::reset_selection();
 }
 static SELECTED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 

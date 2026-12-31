@@ -182,10 +182,12 @@ enum Act {
     NotesBack,
     NotesTitleInput,
     NotesBodyInput,
-    NotesCheckToggle(usize),
-    NotesCheckEdit(usize),
+    NotesUndoText,
+    NotesRedoText,
+    NotesFormat(u8),
+    NotesClearFormat,
+    NotesMdHintToggle,
     NotesSetColor(u8),
-    NotesModeToggle,
     StartThemeToggle, // opens/closes the 12-theme swatch popover in Start footer
     StartThemePick(usize),
     StartThemeBackdrop,
@@ -267,6 +269,15 @@ fn wstr(w: &[u16]) -> String {
 
 pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
+}
+
+/// Keep an existing search query and never interrupt an active editor or confirmation.
+pub(crate) unsafe fn search_apps() {
+    if !is_open(Kind::Start) { toggle(Kind::Start); }
+    if is_open(Kind::Start) && app_search::available() && !app_search::showing() {
+        app_search::open_search();
+        invalidate();
+    }
 }
 
 /// The panel or menu that is open.

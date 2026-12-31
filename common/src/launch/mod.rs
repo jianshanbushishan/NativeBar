@@ -18,6 +18,7 @@ mod env;
 mod job;
 mod lnk;
 mod paths;
+pub(crate) use paths::known_folder_opt;
 mod session;
 mod url;
 

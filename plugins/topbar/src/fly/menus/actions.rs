@@ -50,7 +50,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
             return;
         }
         3 => {
-            winrust_common::reveal(path);
+            crate::file_browser::reveal(path);
         }
         4 => {
             check.pick();

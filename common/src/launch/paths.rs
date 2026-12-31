@@ -73,7 +73,7 @@ pub fn system32_dir() -> String {
     }).clone()
 }
 
-fn known_folder_opt(id: &windows_sys::core::GUID) -> Option<String> {
+pub(crate) fn known_folder_opt(id: &windows_sys::core::GUID) -> Option<String> {
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
     let mut p: *mut u16 = std::ptr::null_mut();
     if unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {

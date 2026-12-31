@@ -114,11 +114,11 @@ pub(super) unsafe fn paint_poetry_note_popover(
     let pop_h = (36 + note_h_log.max(20) + 16).clamp(68, 176);
 
     let pop_l = pc.left.clamp(12, (b.w - pop_w - 12).max(12));
-    let above_t = b.poem_note.top - pop_h - 8;
+    let above_t = pc.top - pop_h - 8;
     let pop_t = if above_t >= 12 {
         above_t
     } else {
-        (b.poem_note.bottom + 8).min((b.footer_y - pop_h - 8).max(12))
+        (pc.bottom + 8).min((b.footer_y - pop_h - 8).max(12))
     };
     let pop = RECT { left: pop_l, top: pop_t, right: pop_l + pop_w, bottom: pop_t + pop_h };
     let prc = to_phys(pop);
@@ -128,7 +128,7 @@ pub(super) unsafe fn paint_poetry_note_popover(
 
     // Header: Cinnabar seal tag + "诗词赏析" + Author
     let badge_rc = r(pop.left + 14, pop.top + 10, pop.left + 44, pop.top + 27);
-    draw_bordered_pill(dc, badge_rc, gt.seal_bg, gt.seal_border, sc(10));
+    draw_bordered_pill(dc, badge_rc, gt.seal_bg, gt.seal_border, sc(6));
     SelectObject(dc, f_tiny);
     text(dc, poem.seal, badge_rc, gt.seal_ink, DT_CENTER);
 
@@ -138,7 +138,7 @@ pub(super) unsafe fn paint_poetry_note_popover(
     SelectObject(dc, f_tiny);
     text(dc, poem.author, r(pop.left + 126, pop.top + 10, pop.right - 14, pop.top + 27), gt.sec, DT_RIGHT);
 
-    fill(dc, r(pop.left + 14, pop.top + 33, pop.right - 14, pop.top + 34), gt.divider, 0);
+    fill(dc, r(pop.left + 14, pop.top + 33, pop.right - 14, pop.top + 34), gt.poem_divider, 0);
 
     // Full wrapped appreciation text
     let body_rc = r(pop.left + 14, pop.top + 39, pop.right - 14, pop.bottom - 10);

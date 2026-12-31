@@ -68,6 +68,18 @@ pub(crate) fn is_bar(w: HWND) -> bool {
     BARS.with_borrow(|b| b.iter().any(|&(h, _)| h == w))
 }
 
+/// A mirrored pin can borrow a primary button's slot without owning any of its windows.
+/// Recheck the actual monitor in case a window just moved and the model is still pending.
+pub(crate) unsafe fn retain_local_windows(bar: HWND, wins: &mut Vec<HWND>) {
+    filter_windows(wins, bar, opt(Opt::OwnMonitor) != 0, |w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+}
+
+fn filter_windows(wins: &mut Vec<HWND>, bar: HWND, own: bool, monitor: impl Fn(HWND) -> HMONITOR) {
+    if !own { return; }
+    let here = monitor(bar);
+    wins.retain(|&w| !here.is_null() && monitor(w) == here);
+}
+
 pub(super) fn rect([left, top, right, bottom]: [i32; 4]) -> RECT {
     RECT { left, top, right, bottom }
 }

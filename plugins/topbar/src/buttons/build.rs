@@ -1,8 +1,12 @@
 use super::*;
+use std::collections::HashMap;
 
 pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
-    unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
+    // A failed enumeration is not a snapshot. Retain the previous button and
+    // workspace membership until the next refresh.
+    if unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) } == 0 { return; }
+    if startup::standalone() { workspaces::project(&mut wins); }
     OVERLAYS.with_borrow_mut(|icons| icons.retain(|&(w, icon)| unsafe {
         if IsWindow(w) != 0 { return true; }
         DestroyIcon(icon);
@@ -41,6 +45,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     let mut btns = vec![Btn { pin: None, wins: vec![], mon: 0, title: String::new() }];
     PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], mon: 0, title: String::new() })));
     let mut loose: Vec<HWND> = Vec::new();
+    let mut group_keys = HashMap::new();
     let mut anchors: Vec<(DragButton, DragButton)> = Vec::new();
     // AUMID-less pins already standing for a window's AppUserModelID: a browser's web apps must not all collapse into
     // the first pin (#508)
@@ -49,14 +54,14 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
     for w in ordered {
         let exe = unsafe { exe_of(w) };
-        let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
+        let pin_exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
+        let id = unsafe { win_meta(w) };
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
         // stands for a single web app, never for all of them (#508)
         let pin = PINS.with_borrow(|p| {
-            let id = unsafe { win_meta(w) };
-            let keys = pinmatch::candidates(p.iter().enumerate().map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
+            let keys = pinmatch::candidates(p.iter().enumerate().map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), pin_exe, &id);
             if keys.is_empty() {
-                return pin_for_other_exe(p, &exe, &id);
+                return pin_for_other_exe(p, pin_exe, &id);
             }
             pinmatch::pick_pin(&keys, &mut claimed, &id)
         });
@@ -75,7 +80,12 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
                     }
                 });
             }
-            None => loose.push(w),
+            None => {
+                loose.push(w);
+                // Reuse the same PID and app metadata sample for unpinned windows.
+                // Explorer substitution is for pin matching only.
+                if !split && let Some(key) = group_key(&exe, &id) { group_keys.insert(w, key); }
+            }
         }
     }
     if split {
@@ -84,24 +94,9 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         }
     } else {
         // EnumWindows lists by z-order, so clicking a window would jump its button to the front: keep the order they first appeared in
-        let mut keys: Vec<String> = vec![String::new(); btns.len()]; // keys[i] belongs to btns[i]; "" matches nothing
         ORDER.with_borrow_mut(|o| {
             super::order::refresh(o, &loose, loose.iter());
-            for &w in o.iter() {
-                // windows of one app share a button (a click then offers the list); a generic host (Store apps, java...) is told apart by
-                // the window's own AppUserModelID, which is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
-                let exe = unsafe { exe_of(w) };
-                let meta = unsafe { win_meta(w) };
-                let key = group_key(&exe, &meta);
-                let same = key.as_ref().and_then(|key| keys.iter().position(|k| k == key));
-                match same {
-                    Some(i) => btns[i].wins.push(w),
-                    None => {
-                        btns.push(Btn { pin: None, wins: vec![w], mon: 0, title: String::new() });
-                        keys.push(key.unwrap_or_default());
-                    }
-                }
-            }
+            append_groups(&mut btns, o, &group_keys);
         });
     }
     // one key per button after Start, read once: sorting asked for both keys of every comparison (a pin's key copies its path)
@@ -142,6 +137,32 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     }
     PRIMARY_N.set(primary);
     btns
+}
+
+/// Preserve the user's order, including within a group. Unknown identities
+/// (such as a shared host with no AppUserModelID) need independent buttons.
+fn append_groups(btns: &mut Vec<Btn>, order: &[HWND], keys: &HashMap<HWND, String>) {
+    let mut groups = HashMap::new();
+    for &w in order {
+        let next = btns.len();
+        let index = keys.get(&w).map_or(next, |key| *groups.entry(key).or_insert(next));
+        if index == next {
+            btns.push(Btn { pin: None, wins: vec![w], mon: 0, title: String::new() });
+        } else {
+            btns[index].wins.push(w);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unpinned_groups_follow_saved_order_and_leave_unknown_hosts_separate() {
+    let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(std::ptr::without_provenance_mut);
+    let keys = HashMap::from([(a, "browser|A".into()), (b, "browser|B".into()), (c, "browser|A".into())]);
+    let mut buttons = vec![Btn { pin: Some(0), wins: vec![], mon: 0, title: String::new() }];
+    append_groups(&mut buttons, &[c, d, b, e, a], &keys);
+    let groups: Vec<_> = buttons.into_iter().map(|b| b.wins).collect();
+    assert_eq!(groups, [vec![], vec![c, a], vec![d], vec![b], vec![e]]);
 }
 
 /// `items` stably sorted by where their keys stand in `order`, each key looked up once; a missing or unknown key goes last.

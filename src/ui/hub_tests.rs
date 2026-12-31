@@ -8,11 +8,34 @@ mod trial;
 
 use hub::{BarRuntime, HubAction, HubMode, HubState, HUB_H, HUB_W, render_hub};
 use winrust_common::{profile::WorkspacePreset, style::Style};
-use winrust_ui::{Tokens, headless::audit_scene};
+use winrust_ui::{RectI, Tokens, headless::audit_scene, render_offscreen};
 
 fn trial_mode(remaining_secs: u64, review: bool) -> HubMode {
     let snapshot = trial::TrialSnapshot::sample(WorkspacePreset::DevTopbar, review);
     HubMode::TrialRunning { remaining_secs, snapshot }
+}
+
+#[test]
+fn per_user_hub_offers_trial_promotion_update_and_safe_removal() {
+    for scale in [1.0, 1.5, 2.0] {
+        let tok = Tokens::for_style(Style::Win11Light, false, scale, 100);
+        let mut state = HubState::new(HubMode::Fresh, "v1".into(), "English", sample_lines());
+        state.per_user = true;
+        state.dpi_scale = scale;
+        for (mode, expected) in [
+            (HubMode::Fresh, [HubAction::Install, HubAction::StartTrial]),
+            (trial_mode(900, false), [HubAction::StopTrial, HubAction::KeepAndInstall]),
+            (trial_mode(0, false), [HubAction::ResumeTrial, HubAction::KeepAndInstall]),
+            (HubMode::Installed { stale: true, runtime: BarRuntime::Running }, [HubAction::HotUpdate, HubAction::UninstallArmed]),
+        ] {
+            state.finish_job(mode);
+            let (_, audit) = audit_scene(&tok, tok.metrics.px(HUB_W), tok.metrics.px(HUB_H), |ctx| render_hub(&mut state, ctx));
+            assert!(audit.is_ok(), "{:?}", audit.violations);
+            for action in expected { assert!(state.actions.values().any(|&a| a == action)); }
+            assert!(!state.actions.values().any(|&a| a == HubAction::ToggleKeepSettings));
+            assert!(state.keep_settings);
+        }
+    }
 }
 
 #[test]
@@ -193,6 +216,64 @@ fn all_hub_modes_pass_wcag_and_non_overlap_across_styles_and_dpi() {
             }
         }
     }
+}
+
+#[test]
+fn partial_trial_paints_keep_all_visible_hit_targets() {
+    let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 100);
+    let mut hub = HubState::new(trial_mode(600, false), String::new(), "English", sample_lines());
+    let bounds = RectI::from_xywh(0, 0, HUB_W, HUB_H);
+    let paint = |hub: &mut HubState, dirty| {
+        render_offscreen(&tok, HUB_W, HUB_H, None, None, |ctx| hub.paint(ctx.cv, &tok, dirty))
+    };
+    paint(&mut hub, bounds);
+    let hits = hub.focus.nodes().to_vec();
+    let [a, b] = hub.countdown_rects;
+    let dirty = RectI::new(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom));
+    hub.focus.set_focus(Some(202), true);
+    hub.mode = trial_mode(599, false);
+    let frame = paint(&mut hub, dirty);
+    assert_eq!(hub.focus.nodes(), hits);
+    assert_eq!(hub.focused_action(), Some(HubAction::ResumeTrial));
+    for node in hits {
+        let r = node.rect;
+        assert_eq!(hub.focus.hit_test(r.left + r.w() / 2, r.top + r.h() / 2), Some(&node));
+    }
+    // The header and buttons retain hits even though this DIB only drew the timer.
+    assert!(frame.non_bg_pixel_count(tok.bg_window) > 0);
+    let bg = tok.bg_window;
+    let bgr = [(bg >> 16) as u8, (bg >> 8) as u8, bg as u8];
+    for (i, px) in frame.bgra.chunks_exact(4).enumerate() {
+        if !dirty.contains(i as i32 % HUB_W, i as i32 / HUB_W) {
+            assert_eq!(&px[..3], &bgr);
+        }
+    }
+}
+
+#[test]
+fn enter_follows_pointer_focus_and_ignores_clipped_actions() {
+    let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 100);
+    let mut hub = HubState::new(HubMode::Fresh, String::new(), "English", sample_lines());
+    let paint = |hub: &mut HubState, h| {
+        render_offscreen(&tok, HUB_W, h, None, None, |ctx| {
+            hub.paint(ctx.cv, &tok, RectI::from_xywh(0, 0, HUB_W, h));
+        });
+    };
+    paint(&mut hub, HUB_H);
+    hub.focus.set_focus(Some(120), true);
+    assert_eq!(hub.focused_action(), Some(HubAction::Install));
+    let preset = hub.focus.nodes().iter().find(|node| node.id == 100).unwrap().rect;
+    let action = hub.pointer_down(preset.left + 1, preset.top + 1);
+    assert!(matches!(action, Some(HubAction::SelectPreset(_))));
+    assert_eq!(hub.focused_action(), action);
+    assert!(!hub.focus.keyboard_mode());
+    assert_eq!(hub.pointer_down(0, 0), None);
+    assert_eq!(hub.focused_action(), None);
+
+    hub.focus.set_focus(Some(120), true);
+    paint(&mut hub, 260);
+    assert_eq!(hub.actions[&120], HubAction::Install);
+    assert_eq!(hub.focused_action(), None);
 }
 
 #[test]

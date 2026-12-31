@@ -39,11 +39,16 @@ mod wmi;
 mod run;
 mod lang;
 mod settings;
+mod lite_admin;
+mod modes;
+mod file_browser;
+mod shell_desktop;
 mod residency;
 mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
 mod drop_target; // files dropped on the bar as an OLE drop target: a file opens with the app under the button
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
+mod workspaces;
 mod barmon; // which monitor hosts the main bar (topbar-bar-monitor.txt)
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testable on the host
@@ -184,20 +189,34 @@ const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 17] = [
     ("Рабочий стол", "Desktop", "デスクトップ", "Área de Trabalho", "桌面", "!desktop"),
     ("Представление задач", "Task View", "タスク ビュー", "Visão de Tarefas", "任务视图", "!taskview"),
 ];
-const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
+const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 6] = [
     ("Блокировка", "Lock", "ロック", "Bloquear", "锁定", "!lock"),
+    ("Выход", "Sign out", "サインアウト", "Sair", "注销", "!signout"),
     ("Сон", "Sleep", "スリープ", "Suspender", "睡眠", "!sleep"),
     ("Гибернация", "Hibernate", "休止状態", "Hibernar", "休眠", "!hibernate"),
     ("Перезагрузка", "Restart", "再起動", "Reiniciar", "重启", "!restart"),
     ("Завершение работы", "Shut down", "シャットダウン", "Desligar", "关机", "!shutdown"),
 ];
 /// The letters of each Win+X item in order, Windows' own (#321): Win+X, U, U shuts down; U, R restarts.
-const WINX_KEYS: [&str; 22] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "a", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
+const WINX_KEYS: [&str; 23] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "a", "t", "n", "e", "r", "d", "", "", "ui", "us", "uh", "ur", "uu"];
 
 fn main() {
     winrust_common::launch::trust_env();
+    let args: Vec<_> = winrust_common::launch::args().skip(1).collect();
+    if let Some(code) = lite_admin::handle_request(&args) {
+        std::process::exit(code);
+    }
     winrust_common::crash::log_panics("topbar");
-    if std::env::args().len() == 1 && winrust_common::launch::leave_job() {
+    if let Some(mode @ ("--shell-desktop" | "--shell-bar")) = args.first().map(String::as_str) {
+        if args.len() != 1 || !i18n::shell_mode::active() || i18n::proc::elevated() {
+            std::process::exit(1);
+        }
+        startup::enter_standalone();
+        if mode == "--shell-desktop" {
+            std::process::exit(if shell_desktop::run() { 0 } else { 1 });
+        }
+    }
+    if args.is_empty() && winrust_common::launch::leave_job() {
         return; // the bar of an account without admin rights, from its logon task
     }
     startup::run();

@@ -26,7 +26,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     f_title: HFONT,
     f_label: HFONT,
     f_hero: HFONT,
-    f_big: HFONT,
+    f_serif_sm: HFONT,
     f_tiny: HFONT,
     f_serif: HFONT,
     f_seal: HFONT,
@@ -60,7 +60,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(
 
     // Left stage: Editorial Weather + Museum Poetry + Precision Pomodoro
     if visible(b.weather) { paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny); }
-    if visible(b.poetry) { paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_big, f_tiny, f_seal, f_glyph_sm); }
+    if visible(b.poetry) { paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_serif_sm, f_tiny, f_seal, f_glyph_sm); }
     if visible(b.pomo) { paint_pomo_card(dc, &b, &gt, &g, f_glyph_sm, f_title, f_semi, f_tiny); }
 
     // Right cabin: Open Pinned Apps grid (no heavy enclosing card border!)

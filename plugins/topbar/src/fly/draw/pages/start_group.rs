@@ -99,7 +99,7 @@ pub(in crate::fly::draw) unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, app
         }
         glow(dc, 4_000_000 + j as i32, !drag_on && over == Some(Act::PinGroupMember(j)), box_rc, base, if sel { mix(card, pal().accent, 0.22) } else { mix(card, pal().text, 0.06) }, sc(8));
         let item = crate::start_pins::StartItem::App(mpath.clone());
-        draw_pin_tile(dc, mrc, &item, apps, card, f_small, f_txt, px);
+        draw_pin_tile(dc, mrc, &item, apps, base, f_small, f_txt, px);
     }
 
     // Compact scroll thumb when the group has more rows than fit in the card.

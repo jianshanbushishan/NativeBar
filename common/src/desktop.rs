@@ -15,10 +15,24 @@ static PRIMARY: Mutex<Toggle> = Mutex::new(Toggle::EMPTY);
 struct Toggle {
     last: Option<Shown>,
     pending: usize,
+    generation: u64,
 }
 
 impl Toggle {
-    const EMPTY: Self = Self { last: Some(Shown { hidden: Vec::new(), stayed: Vec::new() }), pending: 0 };
+    const EMPTY: Self = Self { last: Some(Shown { hidden: Vec::new(), stayed: Vec::new() }), pending: 0, generation: 0 };
+
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = 0;
+        if self.last.is_some() { self.last = Some(Shown::default()); }
+    }
+}
+
+/// A second Win+D in another workspace must never restore windows from the old one.
+pub fn reset_workspace() {
+    for state in [&HIDDEN, &PRIMARY] {
+        state.lock().unwrap().reset();
+    }
 }
 
 /// Never hold the list lock across a window call or the wait. Replay overlapping presses on the updated list.
@@ -28,10 +42,11 @@ fn press(state: &Mutex<Toggle>, act: impl FnOnce(&mut Shown) -> (usize, usize), 
         st.pending += 1;
         return (0, 0);
     };
+    let generation = st.generation;
     drop(st);
     let report = act(&mut shown);
     let mut st = state.lock().unwrap();
-    st.last = Some(shown);
+    st.last = Some(if generation == st.generation { shown } else { Shown::default() });
     if st.pending != 0 {
         st.pending -= 1;
         drop(st);
@@ -54,23 +69,7 @@ fn toggle_report() -> (usize, usize) {
 }
 
 fn all_press(st: &mut Shown, d: &mut impl Desk) -> (usize, usize) {
-    let open = d.open();
-    let untouched = !st.hidden.is_empty() && st.hidden.iter().all(|&h| !d.exists(h) || d.iconic(h)) && open.iter().all(|h| st.stayed.contains(h));
-    if untouched || open.is_empty() {
-        for &h in st.hidden.iter().rev() {
-            if d.exists(h) {
-                d.restore(h);
-            }
-        }
-        settle(d, &st.hidden, false);
-        let n = st.hidden.len();
-        *st = Shown::default();
-        return (0, n);
-    }
-    let tried = minimize(d, open, false);
-    st.stayed = d.open();
-    st.hidden = tried.into_iter().filter(|h| !st.stayed.contains(h)).collect();
-    (st.hidden.len(), 0)
+    toggle_windows(st, d, false)
 }
 
 /// What the last press did.
@@ -82,12 +81,12 @@ struct Shown {
     stayed: Vec<isize>,
 }
 
-/// A window as the primary-monitor toggle sees it right now.
+/// A window in the selected monitor scope right now.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Place {
-    /// open app window on the primary monitor
+    /// open app window
     Open,
-    /// minimized app window that comes back on the primary monitor
+    /// minimized app window that would come back in scope
     Iconic,
     /// closed, no longer an app window, or on another (or no) monitor
     Other,
@@ -97,7 +96,7 @@ enum Place {
 trait Desk {
     /// Open app windows on every monitor, front first.
     fn open(&self) -> Vec<isize>;
-    fn place(&self, h: isize) -> Place;
+    fn place(&self, h: isize, primary: bool) -> Place;
     fn exists(&self, h: isize) -> bool;
     fn iconic(&self, h: isize) -> bool;
     fn hung(&self, h: isize) -> bool;
@@ -111,7 +110,7 @@ trait Desk {
 fn minimize(d: &mut impl Desk, open: Vec<isize>, primary: bool) -> Vec<isize> {
     let mut tried = vec![];
     for h in open {
-        if (!primary || d.place(h) == Place::Open) && !d.hung(h) {
+        if d.place(h, primary) == Place::Open && !d.hung(h) {
             d.minimize(h);
             tried.push(h);
         }
@@ -145,16 +144,19 @@ fn toggle_primary_report() -> (usize, usize) {
     press(&PRIMARY, |st| primary_press(st, &mut Live), toggle_primary)
 }
 
-/// The rule of `toggle`, on the primary monitor: the list comes back when every window open there now is one that
-/// stayed open through the last press; a new window, one moved over from another monitor or one brought back by hand
-/// means "minimize".
 fn primary_press(st: &mut Shown, d: &mut impl Desk) -> (usize, usize) {
-    let open = open_on_primary(d);
+    toggle_windows(st, d, true)
+}
+
+/// Both scopes recheck each window immediately before acting. A window can close,
+/// hide or be minimized independently while the earlier requests are in flight.
+fn toggle_windows(st: &mut Shown, d: &mut impl Desk, primary: bool) -> (usize, usize) {
+    let open = open_in_scope(d, primary);
     if !st.hidden.is_empty() && open.iter().all(|h| st.stayed.contains(h)) {
         // back in the order they lay in: the lowest first, so the one that was in front ends in front
         let mut back = vec![];
         for &h in st.hidden.iter().rev() {
-            if d.place(h) == Place::Iconic {
+            if d.place(h, primary) == Place::Iconic {
                 d.restore(h);
                 back.push(h);
             }
@@ -163,15 +165,17 @@ fn primary_press(st: &mut Shown, d: &mut impl Desk) -> (usize, usize) {
         *st = Shown::default();
         return (0, back.len());
     }
-    let tried = minimize(d, open, true);
-    let stayed = open_on_primary(d);
-    st.hidden = tried.into_iter().filter(|&h| d.place(h) == Place::Iconic).collect();
-    st.stayed = stayed;
+    if open.is_empty() { return (0, 0); }
+    let tried = minimize(d, open, primary);
+    st.stayed = open_in_scope(d, primary);
+    st.hidden = tried.into_iter().filter(|&h| d.place(h, primary) == Place::Iconic).collect();
     (st.hidden.len(), 0)
 }
 
-fn open_on_primary(d: &impl Desk) -> Vec<isize> {
-    d.open().into_iter().filter(|&h| d.place(h) == Place::Open).collect()
+fn open_in_scope(d: &impl Desk, primary: bool) -> Vec<isize> {
+    let mut open = d.open();
+    if primary { open.retain(|&h| d.place(h, true) == Place::Open); }
+    open
 }
 
 /// The real windows.
@@ -182,9 +186,9 @@ impl Desk for Live {
         open_windows()
     }
 
-    fn place(&self, h: isize) -> Place {
+    fn place(&self, h: isize, primary: bool) -> Place {
         let h = h as HWND;
-        if unsafe { IsWindow(h) } == 0 || !eligible(h) || !on_primary(h) {
+        if !eligible(h) || (primary && !on_primary(h)) {
             Place::Other
         } else if unsafe { IsIconic(h) } != 0 {
             Place::Iconic
@@ -270,10 +274,14 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
 /// An app window the toggles may minimize (minimized or not): what the bar lists, never the desktop.
 fn eligible(h: HWND) -> bool {
     unsafe {
+        if IsWindowVisible(h) == 0 { return false; }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if !window_list::app_style(ex) || !window_list::owner_allows(!GetWindow(h, GW_OWNER).is_null(), ex) {
+            return false;
+        }
         let mut cloaked = 0u32; // DWMWA_CLOAKED: UWP ghosts that are "visible" but not on screen
         DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as _, 4);
-        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        IsWindowVisible(h) != 0 && window_list::app_style(ex) && cloaked == 0 && window_list::owner_allows(!GetWindow(h, GW_OWNER).is_null(), ex) && window_list::listed(GetWindowTextLengthW(h) > 0, ex, GetWindowLongW(h, GWL_STYLE) as u32) && !is_desktop(h)
+        cloaked == 0 && window_list::listed(GetWindowTextLengthW(h) > 0, ex, GetWindowLongW(h, GWL_STYLE) as u32) && !is_desktop(h)
     }
 }
 
@@ -285,7 +293,7 @@ fn is_desktop(h: HWND) -> bool {
 }
 
 fn is_desktop_class(c: &str) -> bool {
-    matches!(c, "Progman" | "WorkerW")
+    matches!(c, "Progman" | "WorkerW" | "WinRustShellDesktop")
 }
 
 #[cfg(test)]
@@ -293,8 +301,23 @@ mod tests {
     use super::{Desk, Duration, Instant, Mutex, Place, Shown, Toggle, all_press, press, primary_press};
 
     #[test]
+    fn workspace_switch_discards_completed_and_in_flight_show_desktop_history() {
+        let state = Mutex::new(Toggle::EMPTY);
+        press(&state, |s| { s.hidden.push(9); (1, 0) }, || unreachable!());
+        state.lock().unwrap().reset();
+        press(&state, |s| {
+            assert!(s.hidden.is_empty());
+            s.hidden.push(10);
+            state.lock().unwrap().reset();
+            (1, 0)
+        }, || unreachable!());
+        assert!(state.lock().unwrap().last.as_ref().unwrap().hidden.is_empty());
+    }
+
+    #[test]
     fn desktop_classes() {
         assert!(super::is_desktop_class("Progman"));
+        assert!(super::is_desktop_class("WinRustShellDesktop"));
         assert!(!super::is_desktop_class("Notepad"));
     }
 
@@ -375,10 +398,10 @@ mod tests {
             self.check_unlocked();
             self.ws.iter().filter(|w| !w.closed && w.app && !w.iconic).map(|w| w.h).collect()
         }
-        fn place(&self, h: isize) -> Place {
+        fn place(&self, h: isize, primary: bool) -> Place {
             self.check_unlocked();
             match self.ws.iter().find(|w| w.h == h) {
-                Some(w) if !w.closed && w.app && w.primary => if w.iconic { Place::Iconic } else { Place::Open },
+                Some(w) if !w.closed && w.app && (!primary || w.primary) => if w.iconic { Place::Iconic } else { Place::Open },
                 _ => Place::Other,
             }
         }
@@ -623,6 +646,20 @@ mod tests {
         d.ws.push(w(6, false));
         assert_eq!(primary_press(&mut st, &mut d), (0, 1));
         assert!(!d.iconic(6));
+    }
+
+    #[test]
+    fn all_monitors_skip_windows_minimized_elsewhere_and_recheck_before_restore() {
+        let mut st = Shown::default();
+        let mut d = Fake::new(vec![w(1, true), w(2, false), w(3, false), w(4, true)]);
+        d.on_act = Some(|ws| ws[1].iconic = true);
+        assert_eq!(all_press(&mut st, &mut d), (3, 0));
+        assert_eq!(d.take_log(), [('m', 1), ('m', 3), ('m', 4)]);
+        d.get(3).app = false;
+        d.on_act = Some(|ws| ws[0].closed = true);
+        assert_eq!(all_press(&mut st, &mut d), (0, 1));
+        assert_eq!(d.take_log(), [('r', 4)]);
+        assert!(d.iconic(2) && d.iconic(3));
     }
 
     #[test]

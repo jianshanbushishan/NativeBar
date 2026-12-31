@@ -25,8 +25,8 @@ pub(super) fn file_explorer_exe() -> String {
 }
 
 /// Keep the original pin matching for standalone installs that do not replace the Windows shell.
-pub(super) fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
-    if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
+pub(super) fn as_pinned_exe<'a>(exe: &'a str, explorer: &'a str, explorer_pinned: bool) -> &'a str {
+    if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer } else { exe }
 }
 
 /// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.

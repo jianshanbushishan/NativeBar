@@ -4,8 +4,18 @@
 param([Alias('p')][string]$Package)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-# the installer embeds the plugin exes (build.rs), so it cannot compile with an empty payload\
-if (-not $Package -and -not (Test-Path "$root\payload\*.exe")) { & "$PSScriptRoot\build-plugins.ps1"; if ($LASTEXITCODE) { exit 1 } }
+# build.rs embeds every listed binary, even for a launcher-only check.
+if (-not $Package -or $Package -eq 'plugin-launcher') {
+    foreach ($line in Get-Content -LiteralPath "$root\payload.txt") {
+        if ($line -match '^\s*(#|$)') { continue }
+        $name = ($line -split '=', 2)[0].Trim()
+        if (-not (Test-Path -LiteralPath "$root\payload\$name" -PathType Leaf)) {
+            & "$PSScriptRoot\build-plugins.ps1"
+            if ($LASTEXITCODE) { exit 1 }
+            break
+        }
+    }
+}
 
 if ($Package) { $sel = @('-p', $Package) } else { $sel = @('--workspace') }
 Push-Location $root

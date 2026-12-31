@@ -1,6 +1,6 @@
 //! Studio Tab 5 — Habits, Location, Language & System:
-//! - Card 1: Window grouping & mouse wheel/middle-click habits.
-//! - Card 2: Language (Chinese & English only), unified Location city picker (shared by AutoDark
+//! - Windows modes, then window grouping & mouse wheel/middle-click habits.
+//! - Language (Chinese & English only), unified Location city picker (shared by AutoDark
 //!   Sunrise/Sunset & Start Menu Weather), font scale, and collapsible Advanced & Reset drawer.
 
 use super::*;
@@ -78,7 +78,7 @@ impl LoginTask {
         } else if self.busy() || !self.queried {
             t!("Проверка задачи входа…", "Checking the logon task…", zh: "正在读取登录任务…", tw: "正在讀取登入工作…")
         } else if self.enabled.is_none() {
-            t!("Нужна установленная задача входа WinRust", "Requires an installed WinRust logon task", zh: "仅在已安装 WinRust 登录任务时可用", tw: "僅在已安裝 WinRust 登入工作時可用")
+            t!("Нужна задача входа системной установки", "Requires a machine-wide logon task", zh: "仅支持已配置登录任务的机器版", tw: "僅支援已設定登入工作的全機版")
         } else {
             t!("Вступит в силу при следующем входе", "Takes effect at next sign-in", zh: "下次登录 Windows 时生效", tw: "下次登入 Windows 時生效")
         }
@@ -88,6 +88,7 @@ impl LoginTask {
 const ADMIN_SWITCH: u32 = 5181;
 
 pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
+    windows_modes::draw(state, ctx, col);
     draw_habits_card(state, ctx, col);
     draw_system_card(state, ctx, col);
 }
@@ -433,7 +434,9 @@ mod tests {
     #[test]
     fn admin_switch_requires_a_readable_task_and_waits_for_confirmation() {
         let mut state = StudioState { active_pillar: 5, expand_system: true, ..StudioState::default() };
-        state.scroll.offset = 300;
+        let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
+        state.pending_scroll_anchor = Some(StudioAnchor::SystemSafety);
+        winrust_ui::render_offscreen(&tok, 780, 520, None, None, |ctx| render_studio(&mut state, ctx));
         state.login_task.queried = true;
         check_switch(&mut state, false, false);
 

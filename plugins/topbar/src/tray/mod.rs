@@ -13,9 +13,9 @@ mod appbar_tests;
 #[cfg(test)]
 mod tray_tests;
 
-pub(crate) use msg::window_pid;
+pub(crate) use msg::{MissingIcon, window_pid};
 pub(crate) use proc::{tray_px, main_icon_bounds, overflow_icon_bounds};
-pub(crate) use proc::tray_proc;
+pub(crate) use proc::{recover_blinks, tray_proc};
 pub(crate) use order::{TrayEntry, tray_click, bar_idx, drag_shown, windows_promoted, chevron_shown, tray_count, tray_slot, drag_overflow, over_idx, reload_shown, snapshot_icons, toggle_shown};
 #[cfg(test)]
 pub(crate) use order::TEST_SHOW_ALL;

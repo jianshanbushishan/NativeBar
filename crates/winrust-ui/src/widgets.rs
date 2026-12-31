@@ -57,7 +57,7 @@ impl<'a> UiCtx<'a> {
         enabled: bool,
         checked: Option<bool>,
     ) -> bool {
-        self.focus.register_clipped(id, role, label, rect, enabled, checked, self.cv.clip())
+        self.focus.register_clipped(id, role, label, rect, enabled, checked, self.cv.viewport())
     }
 
     pub fn is_hovered(&self, id: u32) -> bool {
@@ -390,7 +390,20 @@ pub fn draw_button(
     kind: ButtonKind,
     enabled: bool,
 ) {
-    let focused = ctx.register(id, UiRole::Button, label, r, enabled, None);
+    draw_named_button(ctx, id, r, label, label, kind, enabled);
+}
+
+/// Keep a short caption for repeated row actions and identify the row to the focus tree.
+pub fn draw_named_button(
+    ctx: &mut UiCtx<'_>,
+    id: u32,
+    r: RectI,
+    label: &str,
+    accessible_name: impl Into<String>,
+    kind: ButtonKind,
+    enabled: bool,
+) {
+    let focused = ctx.register(id, UiRole::Button, accessible_name, r, enabled, None);
     let m = ctx.tok.metrics;
     let hovered = enabled && ctx.is_hovered(id);
     let pressed = enabled && ctx.is_pressed(id);

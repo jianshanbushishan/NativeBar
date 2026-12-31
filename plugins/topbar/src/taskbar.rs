@@ -55,19 +55,30 @@ unsafe fn ask_state(hwnd: HWND, want: usize) {
 /// Windows 10 with the Windows taskbar on all displays the secondary ones stayed "always visible" and Explorer showed
 /// them back over our bars, fighting over the work area (#1778).
 pub(super) unsafe fn hide_taskbar() {
-    for t in ours_to_hide() {
+    if CLOSING.load(Relaxed) { return; }
+    let targets = ours_to_hide();
+    // With ReShell there may be no Explorer at startup. Capture its actual
+    // mode before the first later ABM_SETSTATE, including TaskbarCreated.
+    if OLD_STATE.get().is_none() && !targets.is_empty() {
+        OLD_STATE.set(remember_taskbar_state());
+        if OLD_STATE.get().is_none() { return; }
+    }
+    for t in targets {
         ask_state(t, ABS_AUTOHIDE as usize);
         if IsWindowVisible(t) != 0 {
-            ShowWindow(t, SW_HIDE);
+            // Never let a stalled Explorer hang our own message loop.
+            if startup::standalone() { ShowWindowAsync(t, SW_HIDE); }
+            else { ShowWindow(t, SW_HIDE); }
         }
     }
 }
 
 /// Gives one taskbar window the user's mode back and shows it: on the way out, and on a monitor that no longer gets our
 /// bar (that monitor's Explorer taskbar was in auto-hide while we covered it).
-pub(super) unsafe fn give_back(hwnd: HWND, state: usize) {
-    ask_state(hwnd, state);
-    ShowWindow(hwnd, SW_SHOWNA);
+pub(super) unsafe fn give_back(hwnd: HWND, state: Option<usize>) {
+    if let Some(s) = state { ask_state(hwnd, s); }
+    if startup::standalone() { ShowWindowAsync(hwnd, SW_SHOWNA); }
+    else { ShowWindow(hwnd, SW_SHOWNA); }
 }
 
 /// Explorer's taskbars the bar replaces: the other monitors' ones while it has bars there (a display without a taskbar
@@ -92,26 +103,27 @@ pub(super) fn forget_taskbar_state() {
 }
 
 /// At start: the mode to give back later. A file left by a crashed run wins (explorer's current mode is then our own
-/// auto-hide); otherwise the current mode is the user's and is written down. Without explorer's taskbar: the default.
-pub(super) unsafe fn remember_taskbar_state() -> usize {
+/// auto-hide); otherwise the current mode is the user's and is written down. No taskbar yet: defer capture.
+pub(super) unsafe fn remember_taskbar_state() -> Option<usize> {
     if let Some(s) = saved_taskbar_state() {
-        return s;
+        return Some(s);
     }
     let tb = tray()[0];
     if tb.is_null() {
-        return ABS_ALWAYSONTOP as usize;
+        return None;
     }
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = tb;
     let s = tray::appbar::send_explorer_appbar(ABM_GETSTATE, &mut ab);
     let _ = std::fs::write(taskbar_state_file(), s.to_string());
-    s
+    Some(s)
 }
 
-pub(super) unsafe fn show_taskbar(state: usize) {
+pub(super) unsafe fn show_taskbar(state: Option<usize>) {
     let tb = tray()[0];
     if tb.is_null() {
+        if winrust_common::shell_mode::active() { return; } // ReShell verifies the hand-off before closing its desktop.
         // No explorer taskbar (rs-shell): start explorer to bring back the native taskbar (#302).
         let _ = winrust_common::proc::start_shell_explorer();
         return;
@@ -131,8 +143,13 @@ pub(super) unsafe fn restore_taskbar() {
         set_work_area(RECT { left: l, top: t, right: r, bottom: b });
         second::restore_work_areas();
     }
-    show_taskbar(saved.unwrap_or(ABS_ALWAYSONTOP as usize));
+    // A late Explorer that WinRust never hid owns its own auto-hide mode.
+    show_taskbar(recovery_mode(saved, winrust_common::shell_mode::active()));
     forget_taskbar_state();
+}
+
+fn recovery_mode(saved: Option<usize>, standalone: bool) -> Option<usize> {
+    saved.or((!standalone).then_some(ABS_ALWAYSONTOP as usize))
 }
 
 // explorer re-shows its taskbar on hover / restart; hide it again
@@ -151,6 +168,16 @@ mod tests {
 
     const AUTOHIDE: usize = ABS_AUTOHIDE as usize;
     const ALWAYS: usize = ABS_ALWAYSONTOP as usize;
+
+    #[test]
+    fn standalone_handoff_never_invents_a_mode_for_a_late_explorer() {
+        assert_eq!(recovery_mode(None, true), None);
+        assert_eq!(recovery_mode(None, false), Some(ALWAYS));
+        for mode in [0, AUTOHIDE, ALWAYS, ALWAYS | AUTOHIDE] {
+            assert_eq!(recovery_mode(Some(mode), true), Some(mode));
+            assert_eq!(recovery_mode(Some(mode), false), Some(mode));
+        }
+    }
 
     #[test]
     fn only_the_mode_bits_of_a_taskbar_state_count() {

@@ -119,10 +119,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
         }
         WM_KEYDOWN if panel_keys::has(k) && panel_keys::key(k, wp as u16) => _ = InvalidateRect(hw, null(), 0),
         WM_KEYDOWN if k == Kind::Notes => {
-            if matches!(wp as u16, VK_UP | VK_DOWN) {
-                if notes_panel::step_check_focus(hw, if wp as u16 == VK_UP { -1 } else { 1 }) {
-                    return 0;
-                }
+            if notes_panel::on_key_down(hw, wp) {
+                return 0;
             }
             return DefWindowProcW(hw, msg, wp, lp);
         }

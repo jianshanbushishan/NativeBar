@@ -132,6 +132,19 @@ pub fn set_str_err(path: &str, name: &str, value: &str, expand: bool) -> Result<
     set_value(path, name, if expand { REG_EXPAND_SZ } else { REG_SZ }, &bytes)
 }
 
+/// Probe any value type, including a binary backup, without allocating its contents.
+pub(crate) fn value_exists(path: &str, name: &str) -> Result<bool, u32> {
+    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND}, System::Registry::*};
+    let (root, sub) = split(path).ok_or(ERROR_INVALID_PARAMETER)?;
+    let rc = unsafe { RegGetValueW(root, sub.as_ptr(), w(name).as_ptr(), RRF_RT_ANY | RRF_NOEXPAND,
+        std::ptr::null_mut(), std::ptr::null_mut(), &mut 0) };
+    match rc {
+        0 => Ok(true),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        rc => Err(rc),
+    }
+}
+
 /// Reads a value natively as `(type_name, data)` for the change journal (DWORD in decimal, strings as UTF-16 text).
 /// Returns `Ok(None)` if the key or value does not exist, `Err(rc)` on access/other errors.
 pub fn query_typed(path: &str, name: &str) -> Result<Option<(String, String)>, u32> {

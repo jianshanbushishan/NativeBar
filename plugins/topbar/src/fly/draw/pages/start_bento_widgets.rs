@@ -25,70 +25,99 @@ pub(super) unsafe fn paint_poetry_card(
     g: &dyn Fn(Act, RECT, u32, u32, i32),
     over: Option<Act>,
     f_serif: HFONT,
-    f_big: HFONT,
+    f_serif_sm: HFONT,
     f_tiny: HFONT,
     f_seal: HFONT,
     f_glyph: HFONT,
 ) {
     let Some(c) = b.poetry else { return };
-    // Theme-harmonious paper-wash diagonal gradient (CSS 165deg -> GDI+ 75°) + soft shadow
-    draw_glass_card(dc, to_phys(c), gt.poem_from, gt.poem_to, 75.0, gt.card_border, sc(32), gt);
+    // Song Editorial stationery wash (CSS 160deg -> GDI+ 70°) + soft shadow + corner glow
+    let card_phys = to_phys(c);
+    draw_glass_card(dc, card_phys, gt.poem_from, gt.poem_to, 70.0, gt.card_border, sc(32), gt);
+    draw_corner_glow(dc, card_phys, sc(32), gt.accent, gt.dark);
 
-    // Subtle literary opening quote watermark at top-left (9% opacity)
-    SelectObject(dc, f_big);
-    text(dc, "「", r(c.left + 5, c.top + 4, c.left + 38, c.top + 40), mix(gt.poem_from, gt.accent, if gt.dark { 0.14 } else { 0.09 }), DT_LEFT);
+    let footer_top = c.bottom - 38;
+    draw_card_footer_band(dc, card_phys, sc(footer_top), sc(32), gt.poem_footer_bg, gt.poem_divider);
+
+    // Left vertical gradient ink-accent bar anchoring the verse couplet
+    let bar_w = sc(3).max(2);
+    let bar_rc = RECT {
+        left: sc(c.left + 16),
+        top: sc(c.top + 25),
+        right: sc(c.left + 16) + bar_w,
+        bottom: sc(c.top + 83),
+    };
+    draw_vertical_accent_bar(dc, bar_rc, argb(gt.accent, 184), argb(gt.accent, 42));
 
     let poem = crate::poetry::current();
 
-    // Traditional carved double-line vertical Cinnabar seal stamp (朱砂印章)
-    let seal_rc = r(c.right - 37, c.top + 15, c.right - 15, c.top + 55);
-    fill(dc, seal_rc, gt.seal_bg, sc(10));
+    // Traditional carved double-line square-cornered Cinnabar seal stamp (朱砂方角竖印)
+    let seal_rc = r(c.right - 36, c.top + 18, c.right - 15, c.top + 56);
+    fill(dc, seal_rc, gt.seal_bg, sc(6));
     let seal_stroke = RECT { left: seal_rc.left, top: seal_rc.top, right: seal_rc.right - 1, bottom: seal_rc.bottom - 1 };
-    fill_outline_alpha(dc, seal_stroke, 0, argb(gt.seal_border, 255), 1.0, sc(10));
-    fill_outline_alpha(dc, inset(seal_stroke, sc(2).max(2)), 0, argb(gt.seal_inner, 255), 1.0, sc(6));
+    fill_outline_alpha(dc, seal_stroke, 0, argb(gt.seal_border, 255), 1.1, sc(6));
+    fill_outline_alpha(dc, inset(seal_stroke, sc(2).max(2)), 0, argb(gt.seal_inner, 255), 1.0, sc(3));
     SelectObject(dc, f_seal);
     let mut chars = poem.seal.chars();
     if let Some(c0) = chars.next() {
-        text(dc, &c0.to_string(), r(c.right - 37, c.top + 17, c.right - 15, c.top + 36), gt.seal_ink, DT_CENTER);
+        text(dc, &c0.to_string(), r(c.right - 36, c.top + 20, c.right - 15, c.top + 38), gt.seal_ink, DT_CENTER);
     }
     if let Some(c1) = chars.next() {
-        text(dc, &c1.to_string(), r(c.right - 37, c.top + 34, c.right - 15, c.top + 53), gt.seal_ink, DT_CENTER);
+        text(dc, &c1.to_string(), r(c.right - 36, c.top + 36, c.right - 15, c.top + 54), gt.seal_ink, DT_CENTER);
     }
 
-    // Generous museum-grade Songti verse couplet (cleanly starting from top — no noisy header!)
-    SelectObject(dc, f_serif);
-    text(dc, poem.lines[0], r(c.left + 16, c.top + 18, c.right - 44, c.top + 48), gt.ink, DT_LEFT);
-    text(dc, poem.lines[1], r(c.left + 16, c.top + 50, c.right - 44, c.top + 80), gt.ink, DT_LEFT);
+    // Adaptive Songti verse couplet: larger for short verses, measured fit for long lines
+    let verse_l = c.left + 28;
+    let verse_r = c.right - 44;
+    let max_chars = poem.lines[0].chars().count().max(poem.lines[1].chars().count());
+    let mut verse_font = if max_chars <= 9 { f_serif } else { f_serif_sm };
+    SelectObject(dc, verse_font);
+    if verse_font == f_serif {
+        let avail_px = sc(verse_r - verse_l);
+        let fits = poem.lines.iter().all(|line| {
+            winrust_common::dwrite::measure_text(dc, line, 0, DT_SINGLELINE | DT_NOPREFIX).0 <= avail_px
+        });
+        if !fits {
+            verse_font = f_serif_sm;
+            SelectObject(dc, verse_font);
+        }
+    }
+    text(dc, poem.lines[0], r(verse_l, c.top + 22, verse_r, c.top + 52), gt.ink, DT_LEFT);
+    text(dc, poem.lines[1], r(verse_l, c.top + 56, verse_r, c.top + 86), gt.ink, DT_LEFT);
 
-    // Refined short accent rule
-    fill(dc, r(c.left + 16, c.top + 96, c.left + 44, c.top + 98), mix(gt.poem_to, gt.accent, 0.55), sc(2));
-
-    // Neutral bordered dynasty chip (.t-pill) + Author + quiet compact icon actions (赏 · Copy · Next)
-    let dyn_rc = r(c.left + 16, c.top + 114, c.left + 35, c.top + 132);
-    draw_bordered_pill(dc, dyn_rc, gt.pill_bg, gt.card_border, sc(8));
+    // Footer band: accented square dynasty badge + author + unified action cluster
+    let dyn_rc = r(c.left + 16, footer_top + 10, c.left + 35, footer_top + 29);
+    draw_bordered_pill(dc, dyn_rc, gt.pill_accent_bg, gt.pill_accent_border, sc(10));
     SelectObject(dc, f_tiny);
-    text(dc, poem.dynasty, dyn_rc, gt.sec, DT_CENTER);
-    text(dc, poem.author, r(c.left + 41, c.top + 111, c.right - 96, c.top + 135), gt.sec, DT_LEFT);
+    text(dc, poem.dynasty, dyn_rc, gt.accent, DT_CENTER);
+    text(dc, poem.author, r(c.left + 42, footer_top + 7, b.poem_note.left - 6, footer_top + 31), gt.sec, DT_LEFT);
 
     let note_hot = over == Some(Act::StartPoemNote);
     let note_rc = to_phys(b.poem_note);
-    let note_bg = if note_hot { gt.pill_accent_bg } else { gt.poem_to };
     if note_hot {
-        fill(dc, note_rc, note_bg, sc(14));
+        draw_bordered_pill(dc, note_rc, gt.pill_accent_bg, gt.pill_accent_border, sc(12));
+    } else {
+        g(Act::StartPoemNote, note_rc, gt.poem_footer_bg, gt.hover_card, sc(12));
     }
-    g(Act::StartPoemNote, note_rc, note_bg, gt.hover_card, sc(14));
+    let note_fg = if note_hot { gt.accent } else { gt.sec };
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E736}", RECT { left: note_rc.left + sc(4), right: note_rc.left + sc(18), ..note_rc }, note_fg, DT_CENTER);
     SelectObject(dc, f_tiny);
-    text(dc, t!("О", "N", zh: "赏", tw: "賞"), note_rc, if note_hot { gt.accent } else { gt.sec }, DT_CENTER);
+    text(dc, t!("О", "N", zh: "赏", tw: "賞"), RECT { left: note_rc.left + sc(18), right: note_rc.right - sc(4), ..note_rc }, note_fg, DT_CENTER);
 
     let copy_rc = to_phys(b.poem_copy);
-    g(Act::StartPoemCopy, copy_rc, gt.poem_to, gt.hover_card, sc(14));
     let copied = crate::poetry::recently_copied();
+    if copied {
+        fill(dc, copy_rc, gt.pill_accent_bg, sc(12));
+    } else {
+        g(Act::StartPoemCopy, copy_rc, gt.poem_footer_bg, gt.hover_card, sc(12));
+    }
     SelectObject(dc, f_glyph);
     text(dc, if copied { "\u{E73E}" } else { "\u{E8C8}" }, copy_rc, if copied { gt.accent } else { gt.sec }, DT_CENTER);
 
     let next_rc = to_phys(b.poem_next);
-    g(Act::StartPoemNext, next_rc, gt.poem_to, gt.hover_card, sc(14));
-    text(dc, "\u{E72C}", next_rc, gt.sec, DT_CENTER);
+    g(Act::StartPoemNext, next_rc, gt.poem_footer_bg, gt.hover_card, sc(12));
+    text(dc, "\u{E72C}", next_rc, if over == Some(Act::StartPoemNext) { gt.ink } else { gt.sec }, DT_CENTER);
 }
 
 unsafe fn draw_pomo_ring(dc: HDC, rc: RECT, frac: f32, track_col: u32, arc_col: u32) {

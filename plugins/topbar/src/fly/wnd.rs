@@ -306,12 +306,13 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_CAPTURECHANGED => {
             if DRAG.replace(0) == 1 { end_volume_drag(); }
+            if k == Kind::Notes { notes_panel::on_capture_changed(); }
             end_group_rename_drag();
             cancel_pin_drag(false);
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
             InvalidateRect(hw, null(), 0);
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
             | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE => {
             return wnd_mouse::on_mouse(hw, msg, wp, lp, k, x, y);
         }

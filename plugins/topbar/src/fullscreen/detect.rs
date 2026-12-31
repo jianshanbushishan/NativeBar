@@ -33,7 +33,7 @@ pub(crate) fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monit
 pub(crate) unsafe fn desktop_class(w: HWND) -> bool {
     let mut cls = [0u16; 16];
     let n = GetClassNameW(w, cls.as_mut_ptr(), 16).max(0) as usize;
-    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW")
+    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "WinRustShellDesktop")
 }
 
 fn counts_as_cover(
@@ -152,7 +152,7 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings" | "WinRustStickyNote") {
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "WinRustShellDesktop" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings" | "WinRustStickyNote") {
         return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;

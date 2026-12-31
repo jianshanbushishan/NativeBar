@@ -4,8 +4,11 @@
 
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateLineBrush, GdipCreateLineBrushFromRectWithAngle, GdipFillPath,
-    GdipSetLinePresetBlend, GpLineGradient, PointF, RectF, WrapModeTileFlipXY,
+    CombineModeReplace, GdipAddPathEllipse, GdipCreateLineBrush,
+    GdipCreateLineBrushFromRectWithAngle, GdipCreatePathGradientFromPath, GdipFillPath,
+    GdipFillRectangle, GdipSetClipPath, GdipSetLinePresetBlend, GdipSetPathGradientCenterColor,
+    GdipSetPathGradientSurroundColorsWithCount, GpLineGradient, GpPathGradient, PointF, RectF,
+    WrapModeTileFlipXY,
 };
 
 /// Complete semantic glass-surface color table for the active theme.
@@ -33,6 +36,8 @@ pub(in crate::fly::draw) struct GlassTokens {
     pub(in crate::fly::draw) weather_to: u32,
     pub(in crate::fly::draw) poem_from: u32,
     pub(in crate::fly::draw) poem_to: u32,
+    pub(in crate::fly::draw) poem_footer_bg: u32,
+    pub(in crate::fly::draw) poem_divider: u32,
     pub(in crate::fly::draw) seal_bg: u32,
     pub(in crate::fly::draw) seal_ink: u32,
     pub(in crate::fly::draw) seal_border: u32,
@@ -110,10 +115,12 @@ pub(in crate::fly::draw) fn glass_tokens() -> GlassTokens {
             weather_to,
             poem_from,
             poem_to,
-            seal_bg: mix(poem_from, seal_base, 0.10),
+            poem_footer_bg: mix(poem_to, top, 0.42),
+            poem_divider: mix(poem_to, rail, 0.65),
+            seal_bg: mix(poem_from, seal_base, 0.085),
             seal_ink,
-            seal_border: mix(poem_from, seal_ink, 0.38),
-            seal_inner: mix(poem_from, seal_ink, 0.14),
+            seal_border: mix(poem_from, seal_ink, 0.42),
+            seal_inner: mix(poem_from, seal_ink, 0.16),
             hover_shell: mix(cabin_bg, hover, 0.82),
             hover_card: mix(card_bg, top, 0.52),
             pill_bg: mix(cabin_bg, paper, 0.68),
@@ -159,10 +166,12 @@ pub(in crate::fly::draw) fn glass_tokens() -> GlassTokens {
             weather_to,
             poem_from,
             poem_to,
-            seal_bg: mix(poem_from, seal_base, 0.22),
+            poem_footer_bg: mix(poem_to, rgb(255, 255, 255), 0.03),
+            poem_divider: mix(poem_to, rgb(255, 255, 255), 0.085),
+            seal_bg: mix(poem_from, seal_base, 0.19),
             seal_ink,
-            seal_border: mix(poem_from, seal_ink, 0.42),
-            seal_inner: mix(poem_from, seal_ink, 0.16),
+            seal_border: mix(poem_from, seal_ink, 0.45),
+            seal_inner: mix(poem_from, seal_ink, 0.18),
             hover_shell: mix(cabin_bg, rgb(255, 255, 255), 0.075),
             hover_card: mix(card_bg, rgb(255, 255, 255), 0.07),
             pill_bg: mix(card_bg, rgb(255, 255, 255), 0.065),
@@ -386,6 +395,128 @@ pub(in crate::fly::draw) unsafe fn draw_bordered_pill(
     fill(dc, rc, bg, diam);
     let stroke_rc = RECT { left: rc.left, top: rc.top, right: rc.right - 1, bottom: rc.bottom - 1 };
     fill_outline_alpha(dc, stroke_rc, 0, argb(border, 255), 1.0, diam);
+}
+
+/// Draws a soft layered ambient glow near a card's top-right corner, clipped inside its 1px border.
+pub(in crate::fly::draw) unsafe fn draw_corner_glow(
+    dc: HDC,
+    card_rc: RECT,
+    diam: i32,
+    accent: u32,
+    dark: bool,
+) {
+    let (w, h) = ((card_rc.right - card_rc.left) as f32, (card_rc.bottom - card_rc.top) as f32);
+    if w <= 4.0 || h <= 4.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let d = if style().square() { 0.0 } else { (diam - 2).max(0) as f32 };
+    let clip_path = build_round_path(card_rc.left as f32 + 1.0, card_rc.top as f32 + 1.0, w - 2.0, h - 2.0, d);
+    if !clip_path.is_null() {
+        GdipSetClipPath(g, clip_path, CombineModeReplace);
+        let s = SCALE.get().max(0.5);
+        let cx = card_rc.right as f32 - 6.0 * s;
+        let cy = card_rc.top as f32 + 4.0 * s;
+        let r = 82.0 * s;
+        let mut glow_path: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut glow_path) == 0 && !glow_path.is_null() {
+            GdipAddPathEllipse(glow_path, cx - r, cy - r, r * 2.0, r * 2.0);
+            let mut pbr: *mut GpPathGradient = null_mut();
+            if GdipCreatePathGradientFromPath(glow_path, &mut pbr) == 0 && !pbr.is_null() {
+                let center_alpha: u8 = if dark { 28 } else { 17 };
+                let surround = argb(accent, 0);
+                let mut count = 1i32;
+                GdipSetPathGradientCenterColor(pbr, argb(accent, center_alpha));
+                GdipSetPathGradientSurroundColorsWithCount(pbr, &surround, &mut count);
+                GdipFillPath(g, pbr as *mut GpBrush, glow_path);
+                GdipDeleteBrush(pbr as *mut GpBrush);
+            }
+            GdipDeletePath(glow_path);
+        }
+        GdipDeletePath(clip_path);
+    }
+    GdipDeleteGraphics(g);
+}
+
+/// Fills a subtly tinted footer band with a 1px top hairline divider, clipped inside the card border.
+pub(in crate::fly::draw) unsafe fn draw_card_footer_band(
+    dc: HDC,
+    card_rc: RECT,
+    footer_top_y: i32,
+    diam: i32,
+    fill_col: u32,
+    div_col: u32,
+) {
+    let (w, h) = ((card_rc.right - card_rc.left) as f32, (card_rc.bottom - card_rc.top) as f32);
+    if w <= 4.0 || h <= 4.0 {
+        return;
+    }
+    let band_h = ((card_rc.bottom - 1) - footer_top_y).max(0) as f32;
+    if band_h <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let d = if style().square() { 0.0 } else { (diam - 2).max(0) as f32 };
+    let clip_path = build_round_path(card_rc.left as f32 + 1.0, card_rc.top as f32 + 1.0, w - 2.0, h - 2.0, d);
+    if !clip_path.is_null() {
+        GdipSetClipPath(g, clip_path, CombineModeReplace);
+        let x = card_rc.left as f32 + 1.0;
+        let fw = w - 2.0;
+        let y = footer_top_y as f32;
+        let mut br: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(argb(fill_col, 255), &mut br) == 0 && !br.is_null() {
+            GdipFillRectangle(g, br as *mut GpBrush, x, y, fw, band_h);
+            GdipDeleteBrush(br as *mut GpBrush);
+        }
+        let mut dbr: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(argb(div_col, 255), &mut dbr) == 0 && !dbr.is_null() {
+            GdipFillRectangle(g, dbr as *mut GpBrush, x, y, fw, 1.0);
+            GdipDeleteBrush(dbr as *mut GpBrush);
+        }
+        GdipDeletePath(clip_path);
+    }
+    GdipDeleteGraphics(g);
+}
+
+/// Draws a vertical pill-capped gradient accent bar inside `rc`.
+pub(in crate::fly::draw) unsafe fn draw_vertical_accent_bar(
+    dc: HDC,
+    rc: RECT,
+    top_argb: u32,
+    bot_argb: u32,
+) {
+    let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let p1 = PointF { X: rc.left as f32, Y: rc.top as f32 };
+    let p2 = PointF { X: rc.left as f32, Y: rc.bottom as f32 };
+    let mut br: *mut GpLineGradient = null_mut();
+    if GdipCreateLineBrush(&p1, &p2, top_argb, bot_argb, WrapModeTileFlipXY, &mut br) == 0 && !br.is_null() {
+        let path = build_round_path(rc.left as f32, rc.top as f32, w, h, w);
+        if !path.is_null() {
+            GdipFillPath(g, br as *mut GpBrush, path);
+            GdipDeletePath(path);
+        }
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+    GdipDeleteGraphics(g);
 }
 
 #[cfg(test)]

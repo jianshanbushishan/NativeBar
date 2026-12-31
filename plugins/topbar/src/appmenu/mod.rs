@@ -6,6 +6,59 @@ use super::*;
 mod clock;
 pub(super) use clock::{clock_menu, windows_ru, wstr_of};
 
+struct PathCopy {
+    owner: usize,
+    link: String,
+    window: usize,
+    pid: u32,
+    request: u64,
+    sequence: u32,
+}
+
+impl PathCopy {
+    fn current(&self, latest: u64, clipboard: u32) -> bool {
+        self.request == latest && self.sequence == clipboard
+    }
+}
+
+/// Resolving an IShellLink can involve disk or network I/O. Keep it and any
+/// clipboard contention off the bar thread, even when the menu has closed.
+unsafe fn copy_path(owner: HWND, link: String, window: Option<HWND>, pid: u32) {
+    use std::{sync::atomic::AtomicU64, time::Duration};
+    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    static COPY: shared::StaWorker<PathCopy, ()> = shared::StaWorker::new(Duration::from_secs(2), || (), |_, job, _| unsafe {
+        let owner = job.owner as HWND;
+        let current = || job.current(LATEST.load(Relaxed), GetClipboardSequenceNumber()) && pid_of(owner) == std::process::id();
+        if !current() { return; }
+        let path = if !job.link.is_empty() {
+            lnk_path(&wide(&job.link))
+        } else {
+            let w = job.window as HWND;
+            if job.pid == 0 || pid_of(w) != job.pid { return; }
+            exe_raw(w)
+        };
+        if path.is_empty() { return; }
+        for attempt in 0..5 {
+            if !current() || shared::set_clip_text_when(owner, &path, current) { break; }
+            if attempt < 4 { std::thread::sleep(Duration::from_millis(20)); }
+        }
+    });
+    COPY.submit(PathCopy {
+        owner: owner as usize, link, window: window.unwrap_or_default() as usize, pid,
+        request: LATEST.fetch_add(1, Relaxed).wrapping_add(1), sequence: GetClipboardSequenceNumber(),
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn a_slow_path_lookup_yields_to_newer_menu_requests_and_external_copies() {
+    let copy = PathCopy { owner: 1, link: String::new(), window: 2, pid: 3, request: 4, sequence: 5 };
+    assert!(copy.current(4, 5));
+    assert!(!copy.current(5, 5));
+    assert!(!copy.current(4, 6));
+}
+
 /// Right-click menu of an app button, like the Windows 11 jump list: the app on top, its windows (when there are several),
 /// open / run as administrator / pin / Start, then close and end process in red.
 pub(super) unsafe fn app_menu(hwnd: HWND, h: i32) {
@@ -30,9 +83,13 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Jump(usize),
         Caption,
     }
-    let Some((wins, pin, header)) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| {
-        (b.wins.clone(), b.pin, icon_service::button(b, icon_px()))
-    })) else { return };
+    let Some(mut button) = BTNS.with_borrow(|b| b.get(h as usize).cloned()) else { return };
+    if let Some((_, bar, _)) = on {
+        second::retain_local_windows(bar, &mut button.wins);
+        if button.wins.is_empty() && button.pin.is_none() { return; }
+    }
+    let header = icon_service::button(&button, icon_px());
+    let Btn { wins, pin, .. } = button;
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
     let store = wins.first().filter(|_| is_app_frame(&exe)).and_then(|&w| store_window_id(w));
     // Snapshot the pin before calling the shell. A pin can move or disappear while the menu is open.
@@ -116,7 +173,19 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ar: "تثبيت على الشريط", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列", uk: "Закріпити на панелі", pl: "Przypnij do paska")), A::Pin));
         }
     }
-    let pin_menu = (!launch.is_empty()).then(|| fly::PinMenu::new(&launch));
+    // A running packaged app can share its exe with other entries. Prefer the process's
+    // exact ID for Start, without changing Copy path or a shortcut's launch arguments.
+    let pin_menu = (!launch.is_empty()).then(|| {
+        if lnk.is_empty() {
+            let id = store.clone().or_else(|| {
+                let (family, _) = msix_family(&exe)?;
+                let id = winrust_common::apps::proc_aumid(pid_of(*wins.first()?));
+                pick_app_id(&family, &id, &[], &[])
+            });
+            if let Some(id) = id { return fly::PinMenu::new(&format!(r"shell:AppsFolder\{id}")); }
+        }
+        fly::PinMenu::new(&launch)
+    });
     let pin_row = items.len();
     if let Some(check) = &pin_menu {
         items.push((check.row(), A::Start));
@@ -151,19 +220,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             }
             Some(A::Admin) => if let Some(admin) = admin { admin.launch(); },
             Some(A::DiffUser) => if let Some(user) = diff_user { user.launch_as_user(); },
-            Some(A::CopyPath) => {
-                // Load the case-preserving path only on demand. Never substitute a pin's running host.
-                let copy_target = if !lnk.is_empty() { lnk_path(&wide(&lnk)) }
-                    else { wins.first().map(|&w| exe_raw(w)).unwrap_or_default() };
-                if copy_target.is_empty() { return; }
-                // another app may hold the clipboard for a moment: retry briefly instead of failing silently
-                for _ in 0..5 {
-                    if crate::shared::set_clip_text(hwnd, &copy_target) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            }
+            Some(A::CopyPath) => copy_path(hwnd, lnk, wins.first().copied(), first_pid),
             Some(A::Pin) => {
                 // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
                 match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {

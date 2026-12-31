@@ -1,6 +1,7 @@
 //! Install logic, shared by the window and the command line so both do exactly the same thing:
 //! process/registry helpers, the embedded payload, and one file per plugin with its install/uninstall pair.
 use crate::*;
+mod desktop;
 mod operation;
 pub(crate) use operation::*;
 mod owned;
@@ -144,6 +145,26 @@ pub(crate) enum InstallPhase {
     Restoring,
 }
 
+pub(crate) fn audit_lines() -> Vec<String> {
+    crate::trial::touch_audit_lines(&i18n::launch::program_files_dir(), &i18n::launch::program_data_dir())
+}
+
+pub(crate) fn uninstall_from_hub(keep: bool) -> Result<String, String> {
+    rollback(if keep { Settings::Keep } else { Settings::Delete })
+}
+
+pub(crate) fn phase_label() -> Option<&'static str> {
+    Some(match install_phase() {
+        InstallPhase::Idle => return None,
+        InstallPhase::Checkpoint => t!("Создание точки восстановления…", "Creating a restore point…", zh: "正在创建还原点…"),
+        InstallPhase::Preparing => t!("Подготовка файлов…", "Preparing files…", zh: "正在准备安装文件…"),
+        InstallPhase::Replacing => t!("Замена файлов…", "Replacing files…", zh: "正在替换程序文件…"),
+        InstallPhase::Registering => t!("Настройка автозапуска…", "Registering logon tasks…", zh: "正在配置登录任务…"),
+        InstallPhase::Verifying => t!("Запуск и проверка…", "Starting and verifying WinRust…", zh: "正在启动并验证 WinRust…"),
+        InstallPhase::Restoring => t!("Восстановление предыдущего состояния…", "Restoring the previous installation…", zh: "正在恢复原安装状态…"),
+    })
+}
+
 static PHASE: Mutex<InstallPhase> = Mutex::new(InstallPhase::Idle);
 
 pub(crate) fn install_phase() -> InstallPhase { *PHASE.lock().unwrap() }
@@ -241,9 +262,11 @@ fn sweep(what: Settings) {
         return;
     }
     fail(winrust_common::launch::as_user(|| sweep::delete(&d, &sweep::settings(&d))));
-    for key in [r"HKCU\Software\WinRust", r"HKCU\Software\rs-shell"] {
-        let _ = reg_del_tree(key);
-    }
+    // Rollback can reach this sweep with no installed binaries and no uninstall
+    // preflight. Keep the user's Lite snapshots in that case too.
+    let key = r"HKCU\Software\WinRust";
+    soft(key, i18n::lite::native_removal_guard().and_then(|()| reg_del_tree(key)));
+    let _ = reg_del_tree(r"HKCU\Software\rs-shell");
     let shared = program_data().join("WinRust");
     soft(&shared.display().to_string(), sweep::remove(&shared).map_err(|e| e.to_string()));
 }

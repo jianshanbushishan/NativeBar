@@ -1,0 +1,225 @@
+//! Opt-in per-user shell for the installed, unelevated pair. We only take over
+//! the implicit Explorer default. Never store or replay third-party commands.
+use crate::{install, launch, reg, registry_transaction};
+use std::{path::{Path, PathBuf}, ptr::{null, null_mut}};
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_ACCESS_DENIED},
+    System::Registry::*,
+    UI::Shell::FOLDERID_LocalAppData,
+};
+
+const KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const BACKUP: &str = "WinRust.PreviousShell";
+const ABSENT: &str = "v1:absent";
+pub const ACTIVE: &str = r"Local\WinRust.Shell.Session.v1";
+pub const LOGOFF: &str = r"Local\WinRust.Shell.Logoff.v1";
+
+/// Called only on confirmed WM_ENDSESSION, never during a cancelable query.
+pub fn notify_logoff() {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenEventW, EVENT_MODIFY_STATE, SetEvent}};
+    unsafe {
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, wide(LOGOFF).as_ptr());
+        if !h.is_null() {
+            SetEvent(h);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State { Off, On, Recovery }
+
+pub fn user_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(launch::known_folder_opt(&FOLDERID_LocalAppData)?).join(r"Programs\WinRust\topbar");
+    (dir.is_absolute() && !dir.to_str()?.starts_with(r"\\")).then_some(dir)
+}
+
+fn command(dir: &Path) -> Option<String> {
+    let path = dir.join("reshell.exe");
+    let path = path.to_str()?;
+    // Winlogon treats a comma as a command separator.
+    if path.contains([',', '"', '%', '\0', '\n', '\r']) || path.encode_utf16().count() > 240 { return None; }
+    Some(format!(r#""{path}" --shell"#))
+}
+
+fn user_context() -> bool {
+    !crate::proc::elevated() && std::env::var_os(reg::SID_ENV).is_none()
+        && crate::ipc::sandbox_config_root().is_none()
+        && !launch::args().any(|a| matches!(a.as_str(), "--preview" | "--sandbox"))
+}
+
+pub fn installed(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let plain = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+    let Ok(me) = std::env::current_exe() else { return false };
+    let pair = [dir.join("topbar.exe"), dir.join("reshell.exe")];
+    let marker = dir.join(".winrust-user");
+    pair.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(me.as_os_str()))
+        && dir.ancestors().take(3).all(plain)
+        && pair.iter().all(|p| p.is_file() && plain(p))
+        && plain(&marker) && marker.metadata().is_ok_and(|m| m.is_file() && m.len() == 15)
+        && std::fs::read(marker).is_ok_and(|b| b == b"WinRust-user-v1")
+        && [install::PENDING, install::DONE, install::Operation::PREPARING, install::Operation::STAGE, ".pending.json"]
+            .iter().all(|n| matches!(dir.join(n).try_exists(), Ok(false)))
+}
+
+fn default_shell() -> Result<bool, u32> {
+    let policy = r"Software\Microsoft\Windows\CurrentVersion\Policies\System";
+    for hive in ["HKCU", "HKLM"] {
+        if reg::query_typed(&format!(r"{hive}\{policy}"), "Shell")?.is_some() { return Ok(false); }
+    }
+    Ok(reg::query_typed(&format!(r"HKLM\{KEY}"), "Shell")?.is_some_and(|(_, s)| s.eq_ignore_ascii_case("explorer.exe")))
+}
+
+fn classify(backup: Option<&str>, shell: Option<&str>, ours: &str) -> Result<State, u32> {
+    match (backup, shell) {
+        (None, None) => Ok(State::Off),
+        (Some(ABSENT), Some(s)) if s == ours => Ok(State::On),
+        (Some(ABSENT), _) => Ok(State::Recovery),
+        _ => Err(ERROR_INVALID_DATA),
+    }
+}
+
+fn read(name: &str) -> Result<Option<String>, u32> {
+    match reg::query_typed(&format!(r"HKCU\{KEY}"), name)? {
+        None => Ok(None),
+        Some((ty, v)) if ty == "REG_SZ" => Ok(Some(v)),
+        _ => Err(ERROR_INVALID_DATA),
+    }
+}
+
+pub fn status() -> Result<State, u32> {
+    if !user_context() { return Err(ERROR_ACCESS_DENIED); }
+    let dir = user_dir().ok_or(ERROR_INVALID_DATA)?;
+    let ours = command(&dir).ok_or(ERROR_INVALID_DATA)?;
+    let state = classify(read(BACKUP)?.as_deref(), read("Shell")?.as_deref(), &ours)?;
+    if state == State::Off && (!installed(&dir) || !default_shell()?) { return Err(ERROR_ACCESS_DENIED); }
+    Ok(state)
+}
+
+pub fn active() -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(ACTIVE).as_ptr()) };
+    if handle.is_null() { return false; }
+    unsafe { CloseHandle(handle); }
+    true
+}
+
+fn configured() -> bool {
+    let Ok(Some(shell)) = read("Shell") else { return false };
+    user_dir().and_then(|d| command(&d)).is_some_and(|ours| shell == ours)
+}
+
+fn shell_owns_startup(running: bool, selected: bool, explorer_ready: impl FnOnce() -> bool) -> bool {
+    running || (selected && !explorer_ready())
+}
+
+/// Logon tasks can run before Winlogon starts ReShell. Leave both singletons free
+/// for --shell and its children. Enabling the mode in an existing Explorer session
+/// must still allow a regular bar restart before the user signs out.
+pub fn defer_logon_start(args: &[String]) -> bool {
+    args.is_empty() && shell_owns_startup(active(), configured(), crate::settings::explorer_ready)
+}
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+fn check(rc: u32) -> Result<(), u32> { if rc == 0 { Ok(()) } else { Err(rc) } }
+
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) { unsafe { RegCloseKey(self.0); } }
+}
+
+impl Key {
+    fn read(&self, name: &str) -> Result<Option<String>, u32> {
+        let mut ty = 0;
+        let mut buf = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        let rc = unsafe { RegQueryValueExW(self.0, wide(name).as_ptr(), null(), &mut ty, buf.as_mut_ptr().cast(), &mut size) };
+        if rc == ERROR_FILE_NOT_FOUND { return Ok(None); }
+        check(rc)?;
+        let text = &buf[..size as usize / 2];
+        if ty != REG_SZ || !size.is_multiple_of(2) || text.last() != Some(&0) { return Err(ERROR_INVALID_DATA); }
+        String::from_utf16(&text[..text.len()-1]).map(Some).map_err(|_| ERROR_INVALID_DATA)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), u32> {
+        let buf = wide(value);
+        check(unsafe { RegSetValueExW(self.0, wide(name).as_ptr(), 0, REG_SZ, buf.as_ptr().cast(), (buf.len()*2) as u32) })
+    }
+
+    fn delete(&self, name: &str) -> Result<(), u32> {
+        check(unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) })
+    }
+}
+
+fn update(enable: bool, ours: &str) -> Result<(), u32> {
+    registry_transaction::run(|tx| {
+        let mut key = null_mut();
+        check(unsafe { RegCreateKeyTransactedW(HKEY_CURRENT_USER, wide(KEY).as_ptr(), 0, null(), 0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE, null(), &mut key, null_mut(), tx, null()) })?;
+        let key = Key(key);
+        let state = classify(key.read(BACKUP)?.as_deref(), key.read("Shell")?.as_deref(), ours)?;
+        match (enable, state) {
+            (true, State::Off) => {
+                key.set(BACKUP, ABSENT)?;
+                key.set("Shell", ours)
+            }
+            (false, State::On) => { key.delete("Shell")?; key.delete(BACKUP) }
+            (false, State::Recovery) => key.delete(BACKUP), // preserve the external replacement
+            (true, State::Recovery) => Err(ERROR_ACCESS_DENIED),
+            _ => Ok(()),
+        }
+    })
+}
+
+pub fn change(enable: bool) -> Result<(), String> {
+    let _guard = install::Operation::acquire()?;
+    let invalid = || crate::t!("Проверьте установку и политику оболочки.", "Check user installation and shell policy.",
+        zh: "请检查用户版安装和桌面策略。").to_owned();
+    let dir = user_dir().ok_or_else(invalid)?;
+    if !user_context() || (enable && (!installed(&dir) || !default_shell().unwrap_or(false)
+        || crate::policy::read_shell_policy().no_set_taskbar)) { return Err(invalid()); }
+    update(enable, &command(&dir).ok_or_else(invalid)?).map_err(|rc| std::io::Error::from_raw_os_error(rc as i32).to_string())
+}
+
+/// Block maintenance while the running desktop or the next sign-in needs this pair.
+pub fn maintenance_guard() -> Result<(), String> {
+    if active() || !matches!(read(BACKUP), Ok(None)) || configured() {
+        return Err(crate::t!("Восстановите оболочку в Studio и войдите снова.",
+            "Restore the shell in Studio and sign out and back in first.", zh: "请先在 Studio 还原独立 Shell 并重新登录。").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ordinary_logon_yields_before_and_during_shell_supervision() {
+        assert!(shell_owns_startup(false, true, || false));
+        assert!(shell_owns_startup(true, false, || unreachable!())); // next sign-in restored in Studio
+        assert!(!shell_owns_startup(false, true, || true));
+        assert!(!shell_owns_startup(false, false, || unreachable!()));
+        for mode in ["--shell", "--shell-desktop", "--shell-bar", "--restore", "--sandbox"] {
+            assert!(!defer_logon_start(&[mode.to_string()]));
+        }
+    }
+
+    #[test]
+    fn owns_only_an_implicit_default_and_the_exact_installed_command() {
+        let ours = command(Path::new(r"C:\Users\Test Name\Programs\WinRust\topbar")).unwrap();
+        assert_eq!(ours, r#""C:\Users\Test Name\Programs\WinRust\topbar\reshell.exe" --shell"#);
+        assert_eq!(classify(None, None, &ours), Ok(State::Off));
+        assert_eq!(classify(Some(ABSENT), Some(&ours), &ours), Ok(State::On));
+        for other in ["", "explorer.exe", "other.exe", &ours] {
+            assert!(classify(None, Some(other), &ours).is_err());
+        }
+        assert_eq!(classify(Some(ABSENT), Some("other.exe"), &ours), Ok(State::Recovery));
+        assert_eq!(classify(Some(ABSENT), None, &ours), Ok(State::Recovery));
+        assert!(classify(Some("invalid"), Some(&ours), &ours).is_err());
+        assert!(command(Path::new("a,b")).is_none());
+    }
+}

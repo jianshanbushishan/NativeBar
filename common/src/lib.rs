@@ -24,6 +24,7 @@ pub mod icons;
 pub mod install;
 pub mod ipc;
 pub mod launch;
+pub mod lite;
 pub mod motion;
 pub mod msg;
 pub mod place;
@@ -36,7 +37,9 @@ pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
+pub(crate) mod registry_transaction;
 pub mod settings;
+pub mod shell_mode;
 pub mod shortcuts;
 pub mod startmenu;
 pub mod style;
@@ -121,10 +124,14 @@ macro_rules! dot {
 }
 
 /// `t!("русский", "english", ar: "العربية", ja: "日本語", pt: "português", ..)`: a text in the current language.
+/// `t!(@lang language, ...)` uses a view's sampled language, including in headless previews.
 #[macro_export]
 macro_rules! t {
-    ($ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {{
-        let l = $crate::lang!();
+    ($ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {
+        $crate::t!(@lang $crate::lang!(), $ru, $en $(, $k: $v)*)
+    };
+    (@lang $language:expr, $ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {{
+        let l = $language;
         #[allow(clippy::never_loop)]
         'text: loop {
             $( if l == $crate::__lang!($k) { break 'text $v; } )*

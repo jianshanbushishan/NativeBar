@@ -11,7 +11,7 @@ use winrust_common::{
     t,
 };
 use winrust_ui::{
-    FocusTree, RectI, ScrollViewport, SpringBank, SpringSpec, TextAlign,
+    D2dCanvas, FocusTree, RectI, ScrollViewport, SpringBank, SpringSpec, TextAlign, Tokens,
     layout::{FlexCol, FlexRow, grid_cells, grid_total_height},
     widgets::{ButtonKind, StageZoneSpec, UiCtx, draw_button, draw_card_shell, draw_live_bar_stage, draw_preset_card, draw_switch_row},
 };
@@ -80,6 +80,7 @@ pub(crate) struct HubState {
     pub(crate) mode: HubMode,
     pub(crate) selected_preset: WorkspacePreset,
     pub(crate) keep_settings: bool,
+    pub(crate) per_user: bool,
     pub(crate) audit_expanded: bool,
     pub(crate) armed: Option<HubAction>,
     pub(crate) scroll: ScrollViewport,
@@ -87,12 +88,9 @@ pub(crate) struct HubState {
     pub(crate) version: String,
     pub(crate) lang_name: &'static str,
     pub(crate) touch_lines: Vec<String>,
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) focus: FocusTree,
     pub(crate) springs: SpringBank<u32>,
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) hover_id: Option<u32>,
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) pressed_id: Option<u32>,
     pub(crate) actions: HashMap<u32, HubAction>,
     pub(crate) lang_btn_rect: RectI,
@@ -105,6 +103,7 @@ impl HubState {
             mode,
             selected_preset: WorkspacePreset::Win11Pro,
             keep_settings: true,
+            per_user: false,
             audit_expanded: false,
             armed: None,
             scroll: ScrollViewport::default(),
@@ -126,6 +125,29 @@ impl HubState {
         self.actions.insert(id, act);
     }
 
+    pub(crate) fn paint(&mut self, cv: &mut D2dCanvas, tok: &Tokens, dirty: RectI) {
+        let mut focus = std::mem::take(&mut self.focus);
+        focus.begin_frame();
+        cv.with_damage(dirty, |cv| {
+            let mut ctx = UiCtx {
+                cv, tok, focus: &mut focus, hover_id: self.hover_id, pressed_id: self.pressed_id,
+            };
+            render_hub(self, &mut ctx);
+        });
+        self.focus = focus;
+    }
+
+    pub(crate) fn pointer_down(&mut self, x: i32, y: i32) -> Option<HubAction> {
+        self.pressed_id = self.focus.hit_test(x, y).map(|node| node.id);
+        self.focus.set_focus(self.pressed_id, false);
+        self.focused_action()
+    }
+
+    pub(crate) fn focused_action(&self) -> Option<HubAction> {
+        let node = self.focus.focused_node().filter(|node| node.enabled)?;
+        self.actions.get(&node.id).copied()
+    }
+
     /// The commit starts when the job is dispatched. Once it owns the installation,
     /// keep pumping messages until the worker has committed or rolled back.
     pub(crate) fn request_close(&mut self) -> bool {
@@ -142,6 +164,7 @@ impl HubState {
             && !matches!(result, HubMode::Done { ok: false, .. });
         self.mode = result;
         self.scroll.offset = 0;
+        self.focus.set_focus(None, false);
         self.actions.clear();
         self.armed = None;
         close
@@ -303,7 +326,9 @@ fn draw_header(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI) {
     let title_area = row.remaining();
     let mid = title_area.top + m.px(24);
     ctx.cv.text("WinRust Bar 1.0", RectI::new(title_area.left, title_area.top, title_area.right, mid), m.font_title, 700, ctx.tok.ink_primary, TextAlign::Left, false);
-    let sub = format!("{} · {}", state.version, t!("Лёгкая панель задач Win32 на Rust", "Lightweight native Win32 taskbar in Rust", zh: "基于 Rust + 原生 Win32 构建的轻量任务栏"));
+    let sub = format!("{} · {}", state.version, if state.per_user {
+        t!("Только для меня", "Current user · No admin required", zh: "仅当前用户 · 无需管理员权限")
+    } else { t!("Лёгкая панель задач Win32 на Rust", "Lightweight native Win32 taskbar in Rust", zh: "基于 Rust + 原生 Win32 构建的轻量任务栏") });
     ctx.cv.text(&sub, RectI::new(title_area.left, mid, title_area.right, title_area.bottom), m.font_caption, 450, ctx.tok.ink_secondary, TextAlign::Left, false);
 }
 
@@ -508,7 +533,11 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     let txt_r = hr.remaining();
     let mid = txt_r.top + m.px(24);
     ctx.cv.text(
-        t!("WinRust Bar установлен в системе", "WinRust Bar is installed", zh: "WinRust Bar 已安装到系统"),
+        if state.per_user {
+            t!("WinRust Bar установлен для вас", "Installed for this user", zh: "WinRust Bar 已为当前用户安装")
+        } else {
+            t!("WinRust Bar установлен в системе", "WinRust Bar is installed", zh: "WinRust Bar 已安装到系统")
+        },
         RectI::new(txt_r.left, txt_r.top, txt_r.right, mid),
         m.font_section,
         700,
@@ -566,17 +595,22 @@ fn draw_installed(state: &mut HubState, ctx: &mut UiCtx<'_>, r: RectI, stale: bo
     draw_card_shell(ctx, bot_card, false);
     let mut ucol = FlexCol::new(bot_card.inset(m.px(16), m.px(12)), m.px(8));
     let sw_r = ucol.next(m.row_min_h);
-    let sw_t = state.springs.track(310, if state.keep_settings { 1.0 } else { 0.0 }, SpringSpec::SNAPPY);
-    state.bind(310, HubAction::ToggleKeepSettings);
-    draw_switch_row(
-        ctx,
-        310,
-        sw_r,
-        t!("Сохранить личные настройки", "Keep personal settings on uninstall", zh: "卸载时保留个人设置与配置文件"),
-        "",
-        state.keep_settings,
-        sw_t,
-    );
+    if state.per_user {
+        ctx.cv.text(t!("Личные настройки будут сохранены", "Uninstall keeps your personal settings.", zh: "卸载后将保留个人设置和便笺。"),
+            sw_r, m.font_body, 500, ctx.tok.ink_secondary, TextAlign::Left, false);
+    } else {
+        let sw_t = state.springs.track(310, if state.keep_settings { 1.0 } else { 0.0 }, SpringSpec::SNAPPY);
+        state.bind(310, HubAction::ToggleKeepSettings);
+        draw_switch_row(
+            ctx,
+            310,
+            sw_r,
+            t!("Сохранить личные настройки", "Keep personal settings on uninstall", zh: "卸载时保留个人设置与配置文件"),
+            "",
+            state.keep_settings,
+            sw_t,
+        );
+    }
     let ur = ucol.next(m.px(38));
     state.bind(311, HubAction::UninstallArmed);
     let (ulbl, ukind) = if state.armed == Some(HubAction::UninstallArmed) {

@@ -4,6 +4,12 @@
 use super::*;
 pub(crate) mod privilege;
 
+// Set after validating the session mutex, command and token. Hooks consult
+// this process role, never the registry preference for the next sign-in.
+static STANDALONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+pub(super) fn enter_standalone() { let _ = STANDALONE.set(()); }
+pub(crate) fn standalone() -> bool { STANDALONE.get().is_some() }
+
 unsafe fn init_dpi_awareness() {
     let _ = winrust_common::dpi::per_monitor_aware_v2();
 }
@@ -136,6 +142,7 @@ pub(super) fn run() {
             }
             return;
         }
+        if winrust_common::shell_mode::defer_logon_start(&argv[1..]) { return; }
         init_dpi_awareness();
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
@@ -146,7 +153,7 @@ pub(super) fn run() {
             if winrust_common::ipc::sandbox_config_root().is_none()
                 || winrust_common::ipc::write_sandbox_lease(mins * 60).is_err() { return; }
         }
-        winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
+        if !standalone() { winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45)); }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
@@ -214,7 +221,7 @@ pub(super) fn run() {
         bar_timer::start(hwnd);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();
-        popups::start_desktop_watch();
+        if !standalone() { popups::start_desktop_watch(); }
         bar_anim(hwnd);
         UpdateWindow(hwnd);
         pins::discover_startup(hwnd);

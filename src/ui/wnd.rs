@@ -5,7 +5,7 @@
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use winrust_common::ipc;
-use winrust_ui::{D2dCanvas, RectI, Tokens, widgets::UiCtx};
+use winrust_ui::{D2dCanvas, RectI, Tokens};
 
 const ANIM_TIMER: usize = 1;
 const TRIAL_TIMER: usize = 2;
@@ -96,11 +96,9 @@ fn current_mode() -> HubMode {
 }
 
 fn initial_state(scale: f32) -> HubState {
-    let lines = crate::trial::touch_audit_lines(
-        &winrust_common::launch::program_files_dir(),
-        &winrust_common::launch::program_data_dir(),
-    );
+    let lines = crate::install::audit_lines();
     let mut s = HubState::new(HubMode::Working { label: check_label(), close_when_done: false }, update::current(), i18n::lang().name(), lines);
+    s.per_user = PER_USER;
     s.dpi_scale = scale;
     s
 }
@@ -137,19 +135,7 @@ unsafe fn paint_hub(h: HWND) {
             };
             let tok = Tokens::active(state.dpi_scale, 100);
             let mut cv = D2dCanvas::new(mem, bounds);
-            let mut focus = std::mem::take(&mut state.focus);
-            focus.begin_frame();
-            cv.with_clip(dirty, |cv| {
-                let mut ctx = UiCtx {
-                    cv,
-                    tok: &tok,
-                    focus: &mut focus,
-                    hover_id: state.hover_id,
-                    pressed_id: state.pressed_id,
-                };
-                render_hub(state, &mut ctx);
-            });
-            state.focus = focus;
+            state.paint(&mut cv, &tok, dirty);
             state.springs.any_active()
         });
         BitBlt(wdc, dirty.left, dirty.top, dirty.w(), dirty.h(), mem, dirty.left, dirty.top, SRCCOPY);
@@ -183,7 +169,6 @@ fn check_label() -> String {
 fn check_installation(h: HWND) {
     spawn_mode_job(h, check_label(), || {
         refresh();
-        reset_selection();
         current_mode()
     });
 }
@@ -194,18 +179,6 @@ fn return_to_hub(result: Result<(), String>) -> HubMode {
         Ok(()) => current_mode(),
         Err(message) => HubMode::Done { ok: false, message },
     }
-}
-
-fn phase_label() -> Option<&'static str> {
-    Some(match install_phase() {
-        InstallPhase::Idle => return None,
-        InstallPhase::Checkpoint => t!("Создание точки восстановления…", "Creating a restore point…", zh: "正在创建还原点…"),
-        InstallPhase::Preparing => t!("Подготовка файлов…", "Preparing files…", zh: "正在准备安装文件…"),
-        InstallPhase::Replacing => t!("Замена файлов…", "Replacing files…", zh: "正在替换程序文件…"),
-        InstallPhase::Registering => t!("Настройка автозапуска…", "Registering logon tasks…", zh: "正在配置登录任务…"),
-        InstallPhase::Verifying => t!("Запуск и проверка…", "Starting and verifying WinRust…", zh: "正在启动并验证 WinRust…"),
-        InstallPhase::Restoring => t!("Восстановление предыдущего состояния…", "Restoring the previous installation…", zh: "正在恢复原安装状态…"),
-    })
 }
 
 fn spawn_mode_job(h: HWND, label: String, job: impl FnOnce() -> HubMode + Send + 'static) {
@@ -353,8 +326,7 @@ unsafe fn dispatch_hub(h: HWND, act: HubAction) {
         HubAction::UninstallArmed => {
             let Some(keep) = HUB.with_borrow(|slot| slot.as_ref().map(|s| s.keep_settings)) else { return };
             let lbl = t!("Удаление WinRust Bar...", "Uninstalling WinRust Bar...", zh: "正在卸载 WinRust Bar...").to_string();
-            let mode = if keep { Settings::Keep } else { Settings::Delete };
-            spawn_job(h, lbl, move || rollback(mode));
+            spawn_job(h, lbl, move || crate::install::uninstall_from_hub(keep));
         }
         HubAction::ToggleAudit => {
             HUB.with_borrow_mut(|slot| {
@@ -468,17 +440,12 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_LBUTTONDOWN => {
             SetFocus(h);
-            let hit = HUB.with_borrow_mut(|slot| {
-                let s = slot.as_mut()?;
-                s.focus.set_pointer_mode();
-                let id = s.focus.hit_test(x, y)?.id;
-                s.pressed_id = Some(id);
-                s.actions.get(&id).copied()
-            });
+            let hit = HUB.with_borrow_mut(|slot| slot.as_mut()?.pointer_down(x, y));
             if let Some(act) = hit {
                 dispatch_hub(h, act);
             } else {
                 cancel_confirmation(h);
+                InvalidateRect(h, null(), 0);
             }
         }
         WM_LBUTTONUP => {
@@ -520,11 +487,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 InvalidateRect(h, null(), 0);
             }
             0x20 | 0x0D if winrust_ui::focus::first_key_press(lp) => {
-                let hit = HUB.with_borrow(|slot| {
-                    let s = slot.as_ref()?;
-                    let id = s.focus.focused_id()?;
-                    s.actions.get(&id).copied()
-                });
+                let hit = HUB.with_borrow(|slot| slot.as_ref()?.focused_action());
                 if let Some(act) = hit {
                     dispatch_hub(h, act);
                 }
@@ -593,7 +556,7 @@ pub(crate) unsafe fn run_hub_window() {
     let hwnd = CreateWindowExW(
         0,
         cls.as_ptr(),
-        wide("WinRust Bar 1.0").as_ptr(),
+        wide(if PER_USER { "WinRust Setup" } else { "WinRust Bar 1.0" }).as_ptr(),
         style | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,

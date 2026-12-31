@@ -52,4 +52,6 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: ${{ matrix.artifact }}
-          path: target/release/plugin-launcher.exe
+          path: |
+            target/release/plugin-launcher.exe
+            target/release/WinRust-Setup.exe

@@ -8,7 +8,7 @@ pub(super) fn touchpad_search_tap(mods: u32) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TouchpadGesture { Search, ShowDesktop, TaskView }
+pub(super) enum TouchpadGesture { Search, ShowDesktop, TaskView, Workspace(usize) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InjectedAction { Pass, Swallow, Trigger(TouchpadGesture), MaskWinRelease }
@@ -105,9 +105,9 @@ pub(super) fn match_shell_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32
     .find_map(|(act, hook)| table[act as usize].matches(cur, vk).then_some(hook))
 }
 
-/// Default Win+E stays with Windows (or another file manager); a user's own remap is still ours.
-pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool) -> bool {
-    act != ShellHook::Files || !files_default
+/// Only ReShell's bar owns default Win+E. A user's own remap is always ours.
+pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool, standalone: bool) -> bool {
+    act != ShellHook::Files || !files_default || standalone
 }
 
 /// The app button (`WIN_NUM`'s wParam) that Win and a digit alone stand for; None leaves the key to other programs.
@@ -125,11 +125,39 @@ pub(super) fn matches_bar_toggle(table: &i18n::shortcuts::Table, cur: u32, vk: u
     table[Action::BarToggle as usize].matches(cur, vk)
 }
 
-/// Win+A / Win+N / Win+P when Explorer is absent (or Win was swallowed over a protected game).
-/// Leaves Explorer's own bindings and any explicit global remap alone.
-pub(super) fn panel_key(table: &sc::Table, mods: u32, vk: u32, shell_sees_win: bool) -> bool {
-    !shell_sees_win && mods == sc::MOD_WIN && matches!(vk, 0x41 | 0x4E | 0x50)
-        && !sc::ALL.iter().any(|a| a.global() && table[*a as usize].matches(mods, vk))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SystemKey { Panel(usize), Search, Settings(&'static str), TenthButton }
+
+/// Explorer may appear temporarily in a standalone session. A panel remap must
+/// still send the original WIN_PANEL command, never the newly assigned key.
+pub(super) fn system_key(table: &sc::Table, mods: u32, vk: u32, standalone: bool, shell_sees_win: bool) -> Option<SystemKey> {
+    use Action::{ShellAbout, ShellAccessibility, ShellNotifications, ShellProject, ShellQuick, ShellSearch};
+    if sc::is_modifier_vk(vk) { return None; }
+    let bound = |action: Action| table[action as usize];
+    let taken = || sc::ALL.iter().any(|&a| a.global() && bound(a).matches(mods, vk));
+    if standalone && mods == sc::MOD_WIN {
+        if vk == b'0' as u32 && !taken() { return Some(SystemKey::TenthButton); }
+        if vk == b'Q' as u32 && bound(ShellSearch) == ShellSearch.default() && !taken() {
+            return Some(SystemKey::Search);
+        }
+    }
+    [ShellQuick, ShellNotifications, ShellProject, ShellSearch, ShellAbout, ShellAccessibility]
+        .into_iter().find_map(|a| {
+            let key = bound(a);
+            if !key.matches(mods, vk) { return None; }
+            let effect = match a {
+                ShellSearch => SystemKey::Search,
+                ShellAbout => SystemKey::Settings("ms-settings:about"),
+                ShellAccessibility => SystemKey::Settings("ms-settings:easeofaccess-display"),
+                _ => SystemKey::Panel(a.default().vk as usize),
+            };
+            if key == a.default() {
+                if !standalone && (shell_sees_win || !matches!(effect, SystemKey::Panel(_))) { return None; }
+                // A pre-existing custom binding wins over a newly introduced default.
+                if sc::ALL.iter().any(|&other| other != a && other.global() && bound(other) == key) { return None; }
+            }
+            Some(effect)
+        })
 }
 
 /// Whether this event is a new press of a Win+key shortcut, not the auto-repeat of the key in `held`.

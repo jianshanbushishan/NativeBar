@@ -159,6 +159,10 @@ pub(crate) fn close_bar_confirmed() {
         return;
     }
     let bar = BAR.load(Relaxed);
+    if winrust_common::shell_mode::active() {
+        unsafe { PostMessageW(bar as HWND, WM_CLOSE, 0, 0); }
+        return;
+    }
     let started = crate::shared::spawn(move || {
         let mut env = RealCloseEnv { bar: bar as HWND };
         let _ = close_bar_with(&mut env, EXPLORER_WAIT_TICKS);
@@ -184,6 +188,10 @@ pub(crate) fn close_bar() {
     };
     if answer != IDYES || crate::fly::PREVIEW.load(Relaxed) {
         CLOSING.store(false, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    if winrust_common::shell_mode::active() {
+        unsafe { PostMessageW(bar as HWND, WM_CLOSE, 0, 0); }
         return;
     }
     let started = crate::shared::spawn(move || {

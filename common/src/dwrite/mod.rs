@@ -7,9 +7,14 @@
 
 mod engine;
 mod render;
+mod rich;
 
 pub use engine::{PremultipliedGuard, premultiplied_scope};
 pub use render::{release_idle_resources, begin_text_frame, finish_text_frame, flush_text_frame, draw_text, draw_text_clipped, measure_text};
+pub use rich::{
+    BgPill, RichStyleRun, build_rich_layout, draw_rich_layout, layout_caret_pos,
+    layout_hit_point, layout_range_rects, layout_size, single_line_hit, single_line_x,
+};
 
 /// Create a layout for a software canvas that owns its own Direct2D draw pass.
 /// Share the same font fallback, optical sizes, alignment and trimming as draw_text.

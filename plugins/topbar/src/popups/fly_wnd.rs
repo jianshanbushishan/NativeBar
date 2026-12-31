@@ -85,11 +85,12 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
                     if FHOT.get() == n as i32 {
                         fill(dc, RECT { left: x, top: y, right: x + fly_px(FCELL), bottom: y + fly_px(FCELL) }, tray::hover::color(), fly_px(6));
                     }
-                    if !ti.icon.is_null() {
+                    let icon = ti.visible_icon();
+                    if !icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
                         let r = tray::overflow_icon_bounds(n, cols);
                         let size = r.right - r.left;
-                        icon_contrast::draw_tray(dc, r.left, r.top, ti.icon, size);
+                        icon_contrast::draw_tray(dc, r.left, r.top, icon, size);
                         tray_attention(dc, ix, r.left, r.top, size);
                     }
                 }

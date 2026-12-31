@@ -250,6 +250,7 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
     calendar(wall, &work);
     if work.minute { settings::refresh_live(); }
     if work.status {
+        tray::recover_blinks(now_ms());
         poll_style_change(hwnd);
         if fly::is_open(fly::Kind::Start) { fly::poll_start_preferences(); }
         fly::sweep_ghost();

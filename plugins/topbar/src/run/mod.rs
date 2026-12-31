@@ -16,6 +16,11 @@ pub(super) static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 pub(super) static REMOTE_FG: AtomicBool = AtomicBool::new(false);
 
 const PROBE_TAG: usize = 0x5752_5442;
+
+// Explorer may appear temporarily during a standalone session. Keep all
+// Task View entry points on the same side of the keyboard hook.
+fn system_task_view() -> bool { !startup::standalone() && EXPLORER_UP.load(Relaxed) }
+
 static WIN_DOWN: AtomicU8 = AtomicU8::new(0); // LWin 1, RWin 2, from every event the hook sees
 static ALT_DOWN: AtomicU8 = AtomicU8::new(0); // LAlt 1, RAlt 2, from every event the hook sees
 static SWALLOWED_WIN: AtomicU8 = AtomicU8::new(0); // LWin 1, RWin 2 swallowed at key-down when SendInput was blocked
@@ -35,5 +40,5 @@ thread_local! {
 
 pub(crate) use desktops::run_box;
 pub(crate) use synth::{allow_fg, is_stock_start, suppressing_stock_start, update_remote_fg};
-pub(crate) use desktops::{default_desktop_name, desktops_menu, index_in, step_desktops};
+pub(crate) use desktops::{default_desktop_name, desktops_menu, index_in, step_desktops, task_picker, task_view};
 pub(crate) use hook::kb_hook;

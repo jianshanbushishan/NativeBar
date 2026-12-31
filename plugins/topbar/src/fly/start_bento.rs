@@ -294,11 +294,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         None
     };
     let (poem_note, poem_copy, poem_next) = poetry.map_or((lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0)), |c| {
-        let by = c.top + 111;
+        let by = c.bottom - 31; // centered inside 38px footer band (c.bottom - 38 .. c.bottom)
         (
-            lrect(c.right - 92, by, c.right - 68, by + 24),
-            lrect(c.right - 66, by, c.right - 42, by + 24),
-            lrect(c.right - 40, by, c.right - 16, by + 24),
+            lrect(c.right - 104, by, c.right - 66, by + 24),
+            lrect(c.right - 64, by, c.right - 40, by + 24),
+            lrect(c.right - 38, by, c.right - 14, by + 24),
         )
     });
 
@@ -980,6 +980,27 @@ mod tests {
 
         reset_on_open();
         cal_todo_input::reset_on_open();
+        SCALE.set(prev_scale);
+        BAR_ROOM.set(prev_room);
+        invalidate_cache();
+    }
+
+    #[test]
+    fn poetry_footer_actions_align_without_overlap_and_leave_author_room() {
+        let _guard = pin_test_guard();
+        let prev_scale = SCALE.replace(1.0);
+        let prev_room = BAR_ROOM.replace(900);
+        invalidate_cache();
+        let b = bento_compute();
+        let c = b.poetry.expect("poetry card enabled by default");
+        let band_top = c.bottom - 38;
+        for rc in [b.poem_note, b.poem_copy, b.poem_next] {
+            assert!(rc.top >= band_top && rc.bottom <= c.bottom, "action outside footer band");
+            assert!(rc.right <= c.right - 14, "action exceeds card right padding");
+        }
+        assert!(b.poem_note.right < b.poem_copy.left);
+        assert!(b.poem_copy.right < b.poem_next.left);
+        assert!(b.poem_note.left - (c.left + 42) >= 120, "insufficient space for author text");
         SCALE.set(prev_scale);
         BAR_ROOM.set(prev_room);
         invalidate_cache();

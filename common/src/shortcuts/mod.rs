@@ -9,7 +9,7 @@
 //! - Standard Windows clipboard, selection, and dialog keys (`Ctrl+C`/`X`/`V`/`A`, `Ctrl+Insert`/`Shift+Insert`, `Esc`,
 //!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
-//!   `Win+1..9` bar apps, `CapsLock`/volume OSD).
+//!   `Win+1..9` bar apps and `Win+0` for the tenth in standalone mode, `CapsLock`/volume OSD).
 //! - Non-interactive recovery utility (`ReShell`).
 use crate::t;
 
@@ -46,12 +46,12 @@ const fn sc(mods: u32, vk: u32) -> Shortcut {
 }
 
 /// (name, virtual key) of the keys that are not a letter, a digit or F1..F24.
-const KEYS: [(&str, u32); 36] = [
+const KEYS: [(&str, u32); 37] = [
     ("Space", 0x20), ("Enter", 0x0D), ("Tab", 0x09), ("Esc", 0x1B), ("Backspace", 0x08), ("Delete", 0x2E), ("Insert", 0x2D),
     ("Home", 0x24), ("End", 0x23), ("PgUp", 0x21), ("PgDn", 0x22), ("Up", 0x26), ("Down", 0x28), ("Left", 0x25), ("Right", 0x27),
     ("Apps", 0x5D), ("PrtSc", 0x2C), ("Num*", 0x6A), ("Num+", 0x6B), ("Num-", 0x6D), ("Num.", 0x6E), ("Num/", 0x6F),
     ("`", 0xC0), ("-", 0xBD), ("=", 0xBB), ("[", 0xDB), ("]", 0xDD), ("\\", 0xDC), (";", 0xBA), ("'", 0xDE), (",", 0xBC), (".", 0xBE),
-    ("/", 0xBF), ("Menu", 0x5D), ("Escape", 0x1B), ("Del", 0x2E),
+    ("/", 0xBF), ("Menu", 0x5D), ("Escape", 0x1B), ("Del", 0x2E), ("Pause", 0x13),
 ];
 
 fn key_vk(k: &str) -> Option<u32> {
@@ -179,6 +179,8 @@ mod tests {
     #[test]
     fn parses_and_formats() {
         assert_eq!(Shortcut::parse("Win+Shift+S", true), Some(sc(W | S, 0x53)));
+        assert_eq!(Shortcut::parse("Win+Pause", true), Some(sc(W, 0x13)));
+        assert_eq!(Action::ShellAbout.default().format(), "Win+Pause");
         assert_eq!(Shortcut::parse("ctrl+alt+t", true), Some(sc(C | A, 0x54)));
         assert_eq!(Shortcut::parse("Win+`", true), Some(sc(W, 0xC0)));
         assert_eq!(Shortcut::parse("Ctrl+Num+", false), Some(sc(C, 0x6B)));

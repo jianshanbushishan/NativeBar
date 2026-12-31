@@ -5,9 +5,35 @@
 //! 3) BOTTOM: Calendar-linked Countdowns card (1-row target-bound composer + clickable 2-column grid)
 
 use super::*;
+use crate::notif::Note;
 
 mod bottom;
 mod weeks;
+
+/// A long conversation title can hide the entire message in several rows.
+/// Only elide it when another visible notification would look the same.
+fn note_preview<'a>(note: &'a Note, visible: &[Note], fits: impl FnOnce(&str) -> bool) -> std::borrow::Cow<'a, str> {
+    let text = note.text.as_str();
+    let shared = visible.iter()
+        .filter(|n| n.id != note.id && n.aumid == note.aumid && n.app == note.app)
+        .map(|n| text.chars().zip(n.text.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8()).sum::<usize>())
+        .filter(|&len| len < text.len())
+        .max().unwrap_or(0);
+    if shared == 0 || fits(&text[..shared]) {
+        return text.into();
+    }
+
+    // Keep a few characters of context when the difference is mid-sentence.
+    let prefix = &text[..shared];
+    let start = if prefix.ends_with(char::is_whitespace) {
+        shared
+    } else {
+        prefix.char_indices().rev().nth(5).map_or(0, |(i, _)| i)
+    };
+    format!("…{}", &text[start..]).into()
+}
 
 fn schedule_line(h: crate::cn_holidays::Holiday, compact: bool) -> String {
     let crate::cn_holidays::Holiday { name, start: (m, d), end: (em, ed), work, index, total } = h;
@@ -162,7 +188,11 @@ unsafe fn paint_notifs_card(
                     let body = RECT { top: area.top - offset, bottom: area.top + h - offset, ..area };
                     winrust_common::dwrite::draw_text_clipped(dc, &n.text, body, area, gt.sec, flags);
                 } else {
-                    text(dc, &n.text, area, gt.sec, DT_LEFT);
+                    let preview = note_preview(n, notes, |prefix| {
+                        let (width, _) = winrust_common::dwrite::measure_text(dc, prefix, 0, DT_SINGLELINE | DT_NOPREFIX);
+                        width + sc(24) <= area.right - area.left // room for a differing character and ellipsis
+                    });
+                    text(dc, &preview, area, gt.sec, DT_LEFT);
                 }
                 g(Act::Note(n.id), x, row_bg, mix(row_bg, gt.ink, 0.10), sc(14));
                 SelectObject(dc, f_gs);
@@ -395,5 +425,36 @@ unsafe fn paint_calendar_card(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Note, note_preview};
+
+    fn note(id: u32, text: &str) -> Note {
+        Note { id, aumid: "Chat!App".into(), app: "Chat".into(), text: text.into() }
+    }
+
+    #[test]
+    fn clipped_conversation_titles_leave_room_for_each_reply() {
+        let title = "经常遇到在任务栏看不到图标的问题 ";
+        let notes = [note(3, &format!("{title}已修复")), note(2, "其他消息"), note(1, &format!("{title}正在检查"))];
+        let fits = |s: &str| s.chars().count() <= 12;
+        assert_eq!(note_preview(&notes[0], &notes, fits), "…已修复");
+        assert_eq!(note_preview(&notes[2], &notes, fits), "…正在检查");
+        assert_eq!(note_preview(&notes[1], &notes, fits), "其他消息");
+        assert_eq!(note_preview(&notes[0], &notes, |_| true), notes[0].text);
+        assert_eq!(note_preview(&notes[0], &notes[..1], fits), notes[0].text);
+    }
+
+    #[test]
+    fn longest_shared_prefix_keeps_unicode_context_and_respects_app_identity() {
+        let mut notes = [note(1, "同一个话题🔔任务进度百分之五十"), note(2, "同一个话题🔔任务进度百分之六十"), note(3, "同一个话题 已完成")];
+        assert_eq!(note_preview(&notes[0], &notes, |_| false), "…务进度百分之五十");
+        notes[1].aumid = "Other!App".into();
+        assert_eq!(note_preview(&notes[0], &notes[..2], |_| false), notes[0].text);
+        notes[1] = note(2, &notes[0].text);
+        assert_eq!(note_preview(&notes[0], &notes[..2], |_| false), notes[0].text);
     }
 }

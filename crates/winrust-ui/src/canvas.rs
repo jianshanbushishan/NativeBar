@@ -161,6 +161,7 @@ fn d2d_color(c: u32, alpha: f32) -> D2D1_COLOR_F {
 pub struct D2dCanvas {
     dc: HDC,
     bounds: RectI,
+    viewport: RectI,
     clip: RectI,
     batch: Option<VectorEngine>,
     batch_error: bool,
@@ -174,7 +175,7 @@ impl D2dCanvas {
     /// `dc` must remain valid for the lifetime of `D2dCanvas`.
     pub unsafe fn new(dc: HDC, bounds: RectI) -> Self {
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
-        Self { dc, bounds, clip: bounds, batch: None, batch_error: false, faces: None }
+        Self { dc, bounds, viewport: bounds, clip: bounds, batch: None, batch_error: false, faces: None }
     }
 
     /// Bind a pre-resolved font pair for the entire frame, including fallback drawing.
@@ -194,8 +195,21 @@ impl D2dCanvas {
         self.clip
     }
 
-    /// Runs `f` with both GDI clip and Direct2D `BindDC` sub-rect constrained to `sub`.
+    pub(crate) const fn viewport(&self) -> RectI {
+        self.viewport
+    }
+
+    /// Restrict both drawing and hit testing to a nested layout viewport.
     pub fn with_clip(&mut self, sub: RectI, f: impl FnOnce(&mut Self)) {
+        let prev = self.viewport;
+        self.viewport = prev.intersect(sub);
+        self.with_damage(sub, f);
+        self.viewport = prev;
+    }
+
+    /// Limit GDI and Direct2D drawing to damaged pixels. Always visit the
+    /// whole scene so keyboard navigation and hit testing survive partial paints.
+    pub fn with_damage(&mut self, sub: RectI, f: impl FnOnce(&mut Self)) {
         let prev = self.clip;
         let next = prev.intersect(sub);
         self.clip = next;

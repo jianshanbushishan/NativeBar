@@ -1,7 +1,9 @@
 //! Scheduled tasks through the Task Scheduler COM API (ITaskService): no hidden PowerShell or schtasks.exe children,
 //! which antivirus heuristics read as malware persistence (#519, #546, #603).
 mod identity;
+mod user;
 pub use identity::{name_sid, process_sid};
+pub use user::UserLogon;
 
 use std::path::Path;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -33,6 +35,11 @@ fn esc(s: &str) -> String {
 impl Task<'_> {
     /// The task definition. Normal priority (4): the default 7 gives every child Low I/O priority (#486).
     pub fn xml(&self) -> String {
+        // Only a marked machine task records a conscious opt-in to elevation.
+        self.definition(if self.name == "topbar" { Some(SOURCE) } else { None }, true)
+    }
+
+    fn definition(&self, source: Option<&str>, enabled: bool) -> String {
         let user = self.user.map(esc);
         let triggers = match (self.when, &user) {
             (When::Logon, Some(u)) => format!("<LogonTrigger><UserId>{u}</UserId></LogonTrigger>"),
@@ -43,11 +50,11 @@ impl Task<'_> {
             None => "<UserId>S-1-5-18</UserId>".into(),
         };
         let level = if self.highest { "HighestAvailable" } else { "LeastPrivilege" };
-        // Old releases always used HighestAvailable. Only a marked task records a conscious opt-in.
-        let source = if self.name == "topbar" { format!("<RegistrationInfo><Source>{SOURCE}</Source></RegistrationInfo>") } else { String::new() };
+        let source = source.map(|s| format!("<RegistrationInfo><Source>{s}</Source></RegistrationInfo>")).unwrap_or_default();
+        let disabled = if enabled { "" } else { "<Enabled>false</Enabled>" };
         let args = if self.args.is_empty() { String::new() } else { format!("<Arguments>{}</Arguments>", esc(self.args)) };
         format!(
-            r#"<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">{source}<Triggers>{triggers}</Triggers><Principals><Principal id="Author">{principal}<RunLevel>{level}</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings><Actions Context="Author"><Exec><Command>{}</Command>{args}</Exec></Actions></Task>"#,
+            r#"<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">{source}<Triggers>{triggers}</Triggers><Principals><Principal id="Author">{principal}<RunLevel>{level}</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>{disabled}<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings><Actions Context="Author"><Exec><Command>{}</Command>{args}</Exec></Actions></Task>"#,
             esc(&self.exe.to_string_lossy())
         )
     }

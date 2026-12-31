@@ -69,8 +69,9 @@ pub(super) unsafe fn start_menu(cx: i32) {
             "!term_admin" => open_terminal_admin(),
             "!run" => run_box(),
             "!desktop" => winrust_common::desktop::toggle(),
-            "!taskview" => keys(&[VK_LWIN, VK_TAB]),
+            "!taskview" => task_view(),
             "!lock" => if ask_power(0) { quiet(Command::new(winrust_common::launch::system_program("rundll32.exe")).args(["user32.dll,LockWorkStation"])) },
+            "!signout" => if ask_power(5) { let _ = winrust_common::power::Action::SignOut.run(); },
             "!sleep" => if ask_power(1) { fly::sleep_now() },
             "!hibernate" => if ask_power(4) { let _ = winrust_common::power::shutdown_exe(&["/h"]); },
             "!restart" => if ask_power(2) { let _ = winrust_common::power::Action::Restart.run(); },
@@ -86,7 +87,7 @@ pub(crate) unsafe fn open_bar_settings() {
     bar_settings();
 }
 
-/// Opens This PC through the shell.
+/// Route the files key through the same worker as the Win+X file browser entry.
 pub(crate) unsafe fn open_files_shortcut() {
     open(&wide(winrust_common::THIS_PC));
 }

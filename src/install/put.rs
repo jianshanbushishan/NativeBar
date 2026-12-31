@@ -44,6 +44,12 @@ impl Intent {
             Self::Remove => true, // also removes leftovers after the executable was deleted
         }
     }
+
+    // A managed user installation can be repaired with either executable
+    // missing. A queued update must still fail after a complete uninstall.
+    pub(crate) fn accepts_pair(self, pair: Pair) -> bool {
+        self.accepts(pair[0].is_some()) || (self == Self::Update && pair[1].is_some())
+    }
 }
 
 pub(crate) trait Desktop {
@@ -178,7 +184,7 @@ pub(crate) fn install_pair(stage: &Path, dir: &Path, desktop: &mut impl Desktop)
     }
     let original: Pair = snapshot(dir)?;
     let intent = desktop.intent(original[0].is_some());
-    if !intent.accepts(original[0].is_some()) { return Err(changed(dir)); }
+    if !intent.accepts_pair(original) { return Err(changed(dir)); }
     let mut journal = Journal {
         intent, original, payload: snapshot(stage)?, desktop: desktop.record()?, committed: false,
     };
@@ -259,6 +265,7 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
+        update: bool,
         fault: &'static str,
         replace_on_verify: Option<PathBuf>,
         events: Vec<&'static str>,
@@ -268,6 +275,9 @@ mod tests {
     }
 
     impl Desktop for Fake {
+        fn intent(&self, installed: bool) -> Intent {
+            if self.update || installed { Intent::Update } else { Intent::Install }
+        }
         fn apply_settings(&mut self) -> Result<(), String> {
             self.settings = true;
             if self.fault == "settings" { return Err("settings".into()); }
@@ -398,7 +408,7 @@ mod tests {
 
     fn interrupted(live: &Path, stage: &Path, moves: usize) -> Journal {
         let original = snapshot(live).unwrap();
-        let intent = if original[0].is_some() { Intent::Update } else { Intent::Promote };
+        let intent = if original.iter().any(Option::is_some) { Intent::Update } else { Intent::Promote };
         let record = Journal { intent, original, payload: snapshot(stage).unwrap(), desktop: vec![1, 0, 2], committed: false };
         record.publish(live).unwrap();
         for (i, name) in NAMES.iter().enumerate() {
@@ -482,7 +492,30 @@ mod tests {
     }
 
     #[test]
+    fn repair_of_either_missing_component_can_commit_or_revert_after_restart() {
+        for name in NAMES {
+            for moves in 0..=4 {
+                let (live, stage) = pair("repair-interrupted", true);
+                fs::remove_file(live.join(name)).unwrap();
+                let original = snapshot(&live).unwrap();
+                let record = interrupted(&live, &stage, moves);
+                assert_eq!(record.intent, Intent::Update);
+                record.rollback(&live, &mut Fake::default(), true).unwrap();
+                assert_eq!(snapshot(&live).unwrap(), original);
+                assert!(Journal::load(&live).unwrap().is_none());
+                fs::remove_dir_all(live).unwrap();
+            }
+            let (live, stage) = pair("repair-commit", true);
+            fs::remove_file(live.join(name)).unwrap();
+            install_pair(&stage, &live, &mut Fake { update: true, ..Fake::default() }).unwrap();
+            verify_pair(&live, Some("new"));
+            fs::remove_dir_all(live).unwrap();
+        }
+    }
+
+    #[test]
     fn queued_update_after_uninstall_cannot_become_an_install() {
+        assert!(!Intent::Update.accepts_pair([None; 2]));
         assert!(!Intent::Update.accepts(false));
         assert!(Intent::Update.accepts(true));
         for plan in [Intent::Install, Intent::Promote] {

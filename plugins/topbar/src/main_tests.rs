@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// The parallel test harness has one process-wide graphics lifetime, just like
+/// the bar. No individual renderer can tear GDI+ down under another test.
+pub(crate) fn init_gdiplus() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| unsafe {
+        let mut token = 0;
+        let input = GdiplusStartupInput { GdiplusVersion: 1, ..zeroed() };
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+    });
+}
+
 #[cfg(test)]
 mod floating_bar_tests {
     use crate::{i18n::style::Side, Style};
@@ -39,7 +50,7 @@ mod tray_flyout_tests {
             assert!(!flyout.is_null() && !owner.is_null());
             TRAYFLY.set(flyout);
             const CALLBACK: u32 = WM_APP + 16;
-            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: CALLBACK,
+            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: CALLBACK,
                 ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: "tray-test".into(), overflow_key: "7:tray-test".into() }]);
             let at = (sc(18) << 16 | sc(18)) as LPARAM;
             for (click, release) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
@@ -190,9 +201,17 @@ mod bar_tests {
                 assert_eq!(GetPixel(dc, x, y), BAD);
                 assert_eq!(GetPixel(dc, 8 + size / 2, 8 + size / 2), 0);
                 // At 64px and 100% scale the three pixels outside the icon are the rim.
-                let edge = if size == 64 && scale == 1.0 { pal().bg } else { BAD };
-                assert_eq!(GetPixel(dc, 8 + size, y), edge);
-                assert_eq!(GetPixel(dc, x, 7), edge);
+                // A curved boundary is antialiased by GDI+. The solid center and
+                // untouched pixels still match exactly. At the boundary check
+                // which of the two colors covers most of the pixel.
+                let rim = size == 64 && scale == 1.0;
+                for pixel in [GetPixel(dc, 8 + size, y), GetPixel(dc, x, 7)] {
+                    let distance = |color: u32| [0u32, 8, 16].into_iter().map(|shift|
+                        ((pixel >> shift) & 255).abs_diff((color >> shift) & 255).pow(2)
+                    ).sum::<u32>();
+                    assert_ne!(pixel, 0);
+                    assert_eq!(distance(pal().bg) < distance(BAD), rim, "size={size} scale={scale} pixel={pixel:x}");
+                }
                 assert_eq!(GetPixel(dc, 8 + size + shift, y), 0);
                 assert_eq!(GetPixel(dc, x, 7 - shift), 0);
             }
@@ -207,11 +226,12 @@ mod bar_tests {
     fn win_x_letters_sit_on_their_items() {
         let targets: Vec<&str> = super::WINX_TOOLS.iter().chain(super::WINX_POWER.iter()).map(|t| t.5).collect();
         assert_eq!(targets.len(), super::WINX_KEYS.len(), "an item without a letter (or a letter without an item)");
+        assert!(targets.windows(2).any(|pair| pair == ["!lock", "!signout"]));
         let key = |to: &str| super::WINX_KEYS[targets.iter().position(|&t| t == to).unwrap()];
         // the letters Windows' own Win+X menu uses
         for (to, k) in [("mblctr.exe", "b"), ("ms-settings:appsfeatures", "f"), ("powercfg.cpl", "o"), ("eventvwr.msc", "v"), ("ms-settings:about", "y"),
             ("devmgmt.msc", "m"), ("ms-settings:network", "w"), ("diskmgmt.msc", "k"), ("compmgmt.msc", "g"), ("!term", "i"), ("!term_admin", "a"), ("taskmgr.exe", "t"),
-            ("ms-settings:", "n"), ("shell:MyComputerFolder", "e"), ("!run", "r"), ("!desktop", "d"), ("!sleep", "us"), ("!hibernate", "uh"),
+            ("ms-settings:", "n"), ("shell:MyComputerFolder", "e"), ("!run", "r"), ("!desktop", "d"), ("!signout", "ui"), ("!sleep", "us"), ("!hibernate", "uh"),
             ("!restart", "ur"), ("!shutdown", "uu")]
         {
             assert_eq!(key(to), k, "{to}");

@@ -57,6 +57,7 @@ mod reset;
 mod save;
 mod stage;
 mod view;
+mod windows_modes;
 mod wnd;
 #[cfg(test)]
 mod tests;
@@ -232,6 +233,8 @@ pub(super) enum StudioAction {
     SetCustomFont(String),
     SetLang(i18n::Lang),
     ToggleRunAsAdmin,
+    SetWindowsMode(crate::modes::Mode, bool),
+    CancelConfirm,
     StartWatchdog,
     LaunchInstaller,
     PauseAndRestore,
@@ -259,6 +262,7 @@ pub(super) struct StudioState {
     pub(super) shortcut_search: String,
     pub(super) location_input: String,
     login_task: pillar_system::LoginTask,
+    modes: crate::modes::Snapshot,
     pending_save: Option<save::Pending>,
     model: Option<view::StudioViewModel>,
     frame: Option<frame::WindowFrame>,
@@ -318,6 +322,7 @@ impl StudioState {
             shortcut_search: String::new(),
             location_input: String::new(),
             login_task: pillar_system::LoginTask::default(),
+            modes: crate::modes::Snapshot::default(),
             pending_save: None,
             model: None,
             frame: None,
@@ -381,7 +386,8 @@ impl StudioState {
 pub(super) fn shortcut_group_of(act: ScAction) -> u8 {
     match act {
         ScAction::BarToggle | ScAction::BarHdr | ScAction::BarNotes => 2,
-        ScAction::Desktop1 | ScAction::Desktop2 | ScAction::Desktop3 | ScAction::DesktopPrev => 3,
+        ScAction::Desktop1 | ScAction::Desktop2 | ScAction::Desktop3 | ScAction::DesktopPrev
+        | ScAction::DesktopNew | ScAction::DesktopClose | ScAction::DesktopLeft | ScAction::DesktopRight => 3,
         _ => 1,
     }
 }
@@ -624,6 +630,15 @@ fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
     let m = ctx.tok.metrics;
     let matches: Vec<_> = search_catalog()
         .into_iter()
+        .map(|(label, keywords, anchor)| (label, keywords, StudioAction::JumpAnchor(anchor)))
+        .chain([(
+            windows_modes::title(state.view().lang),
+            "lite mode standalone shell explorer widgets search preload simplify the native start menu recommendations recent items recently added apps personalized tips \
+             native file explorer this pc recent files frequent folders cloud suggestions preview pane details pane \
+             精简模式 独立 shell 模式 文件资源管理器 搜索 小组件 预加载 还原 原生开始菜单减负 推荐 最近项目 最近添加的应用 个性化提示 \
+             原生资源管理器减负 此电脑 最近文件 常用文件夹 云端推荐 预览窗格 详细信息窗格",
+            StudioAction::SelectPillar(5),
+        )])
         .filter(|(t, kw, _)| t.to_lowercase().contains(query) || kw.to_lowercase().contains(query))
         .collect();
     if matches.is_empty() {
@@ -644,10 +659,10 @@ fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
     let card = col.next(card_h);
     draw_card_shell(ctx, card, false);
     let mut rows = FlexCol::new(card.inset(m.pad_card, m.pad_card), m.gap_row);
-    for (idx, (title, _keywords, anchor)) in matches.into_iter().enumerate() {
+    for (idx, (title, _keywords, action)) in matches.into_iter().enumerate() {
         let id = 100 + idx as u32;
         let row_r = rows.next(m.row_min_h);
-        state.bind(id, StudioAction::JumpAnchor(anchor));
+        state.bind(id, action);
         let (lbl_r, btn_r) = row_r.split_right(m.px(80), m.px(8));
         ctx.cv.text(title, lbl_r, m.font_body, 600, ctx.tok.ink_primary, TextAlign::Left, false);
         draw_button(ctx, id, btn_r.inset(0, m.px(4)), t!("Открыть", "Open", zh: "前往"), ButtonKind::Secondary, true);

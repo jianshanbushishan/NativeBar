@@ -57,14 +57,13 @@ pub(crate) unsafe fn repaint_tray(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32,
         damaged_icon(&bar.slots, d, cr).filter(|_| bar.key == frame_key(cr, alpha))
     }) else { return false };
     if !super::surface::layer_matches(hwnd, alpha < 255) || (flash_phase() && tray_flashing(index)) { return false; }
-    let Some(icon) = TAPPS.with_borrow(|icons| icons.get(index).filter(|t| !t.hidden).map(|t| t.icon)) else { return false };
+    let Some(icon) = TAPPS.with_borrow(|icons| icons.get(index).filter(|t| !t.hidden).map(TIcon::visible_icon)) else { return false };
     let (x, y, size) = (d.left, d.top, d.right - d.left);
     if secondary {
         fill(dc, d, pal().bg, 0);
     } else if BitBlt(dc, x, y, size, size, bg_layer(wdc, cr), x, y, SRCCOPY) == 0 { return false; }
     super::surface::paint_damage(hwnd, wdc, dc, bits, cr, d, alpha, || {
-        if !icon.is_null() { icon_contrast::draw_tray(dc, x, y, icon, size); }
-        true
+        icon_contrast::draw_tray(dc, x, y, icon, size)
     })
 }
 

@@ -33,6 +33,11 @@ impl PinLayout {
     }
 
     pub fn parse_with_default(text: &str, default_group_name: &str) -> Self {
+        Self::parse_resolving(text, default_group_name, |_| None)
+    }
+
+    /// Resolve legacy targets before deduplication so aliases keep the first tile's position and group.
+    pub fn parse_resolving(text: &str, default_group_name: &str, mut resolve: impl FnMut(&str) -> Option<String>) -> Self {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut items = Vec::new();
         let mut seen = HashSet::new();
@@ -43,20 +48,21 @@ impl PinLayout {
             if trimmed.is_empty() {
                 continue;
             }
-            if !line.starts_with([' ', '\t']) {
+            let member = line.starts_with([' ', '\t']);
+            if !member {
                 flush_group(&mut items, &mut pending);
                 if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
                     pending = Some((sanitize_group_name_or_default(inner, default_group_name), Vec::new()));
-                } else if seen.insert(trimmed.to_lowercase()) {
-                    items.push(StartItem::App(trimmed.to_string()));
+                    continue;
                 }
-            } else if seen.insert(trimmed.to_lowercase()) {
-                if let Some((_, apps)) = &mut pending {
-                    apps.push(trimmed.to_string());
-                } else {
-                    // Orphan indented line without a header falls back to a top-level app.
-                    items.push(StartItem::App(trimmed.to_string()));
-                }
+            }
+            let path = resolve(trimmed).unwrap_or_else(|| trimmed.to_string());
+            if !seen.insert(path.to_lowercase()) { continue; }
+            if let Some((_, apps)) = &mut pending {
+                apps.push(path);
+            } else {
+                // Orphan indented line without a header falls back to a top-level app.
+                items.push(StartItem::App(path));
             }
         }
         flush_group(&mut items, &mut pending);

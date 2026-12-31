@@ -1,7 +1,7 @@
 //! Thread-safe persistent store for Sticky Notes (`%APPDATA%\WinRust\sticky-notes.txt`).
 //! Automatically migrates legacy `topbar-note.txt` text once on first load.
 
-use super::{StickyNote, default_color_index, format_updated_now, preset, toggle_checklist_mode, parse_checklist, serialize_checklist};
+use super::{StickyNote, default_color_index, doc::RichDoc, format_updated_now, preset};
 use std::{
     io,
     sync::{Condvar, LazyLock, Mutex},
@@ -350,21 +350,14 @@ pub(crate) fn toggle_desktop_visible() -> bool {
     })
 }
 
-pub(crate) fn toggle_checklist(id: u64) -> bool {
+pub(crate) fn toggle_check_item(id: u64, block_idx: usize) -> bool {
     mutate(|s| {
         let Some(n) = s.notes.iter_mut().find(|n| n.id == id) else { return (false, false); };
-        let content = toggle_checklist_mode(&n.content);
-        replace_text(n, None, &content)
-    })
-}
-
-pub(crate) fn toggle_check_item(id: u64, idx: usize) -> bool {
-    mutate(|s| {
-        let Some(n) = s.notes.iter_mut().find(|n| n.id == id) else { return (false, false); };
-        let mut items = parse_checklist(&n.content);
-        let Some(it) = items.get_mut(idx) else { return (false, false); };
-        it.0 = !it.0;
-        replace_text(n, None, &serialize_checklist(&items))
+        let mut d = RichDoc::parse(&n.content);
+        if !d.toggle_check(block_idx) {
+            return (false, false);
+        }
+        replace_text(n, None, &d.serialize())
     })
 }
 
@@ -654,6 +647,7 @@ mod tests {
 
     #[test]
     fn checklist_conversion_and_early_row_edits_cannot_truncate_the_tail() {
+        use crate::notes::{parse_checklist, serialize_checklist, toggle_checklist_mode};
         let mut n = migrate_legacy(&"字".repeat(MAX_CONTENT_CHARS), 0);
         let original = n.clone();
         let converted = toggle_checklist_mode(&n.content);

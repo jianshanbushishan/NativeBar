@@ -488,7 +488,7 @@ mod tile_tests {
         use super::{power_face, power_order};
         let _lock = POWER_OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = HideStartPowerGuard::set(0);
-        assert!(power_order().contains(&5));
+        assert!(power_order().starts_with(&[0, 5]));
         let (glyph, label) = power_face(5);
         assert!(!glyph.is_empty() && !label.is_empty());
         for p in 0..=4u8 {
@@ -500,7 +500,7 @@ mod tile_tests {
 
     #[test]
     fn switch_user_is_offered_only_with_other_accounts() {
-        assert_eq!(crate::start_power(true, true), [0, 6, 5, 1, 4, 2, 3]);
+        assert_eq!(crate::start_power(true, true), [0, 5, 6, 1, 4, 2, 3]);
         assert_eq!(crate::start_power(false, false), [0, 5, 1, 2, 3]);
         for p in 0..=5u8 {
             assert_ne!(super::power_face(p), super::power_face(6));

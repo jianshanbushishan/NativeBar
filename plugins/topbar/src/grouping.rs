@@ -14,14 +14,14 @@ pub(crate) fn is_host(exe: &str) -> bool {
         "rundll32.exe",
         "dllhost.exe",
     ];
-    HOSTS.iter().any(|h| exe.rsplit('\\').next() == Some(*h))
+    HOSTS.contains(&exe.rsplit('\\').next().unwrap_or_default())
 }
 
 /// The key windows of one button share. None = a button of its own.
 pub(crate) fn group_key(exe: &str, aumid: &str) -> Option<String> {
     // a host process is shared by several apps, so only its windows that carry an app id can be grouped;
     // windows of an ordinary app belong together whether or not they have one
-    if exe.is_empty() || (is_host(exe) && aumid.is_empty()) {
+    if exe.is_empty() || (aumid.is_empty() && is_host(exe)) {
         return None;
     }
     Some(format!("{exe}|{aumid}"))

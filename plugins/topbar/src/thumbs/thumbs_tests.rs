@@ -135,10 +135,7 @@ fn the_track_title_picks_the_window_it_plays_in() {
 #[test]
 fn partial_card_repaint_is_pixel_identical_to_full_repaint() {
     unsafe {
-        let mut gtok = 0usize;
-        let mut gin: GdiplusStartupInput = zeroed();
-        gin.GdiplusVersion = 1;
-        GdiplusStartup(&mut gtok, &gin, null_mut());
+        crate::main_tests::init_gdiplus();
         SCALE.set(1.0);
         let hi = GetModuleHandleW(null());
         let titles = ["Alpha — Editor", "Beta — Browser", "Gamma — Terminal", "Delta — Music"];

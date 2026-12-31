@@ -104,6 +104,7 @@ pub(crate) struct TIcon {
     pub(crate) guid: [u8; 16],
     pub(crate) pid: u32,
     pub(crate) icon: HICON,
+    pub(crate) blink: tray_icon::Blink,
     pub(crate) cb: u32,
     pub(crate) ver: u32,
     pub(crate) hidden: bool,
@@ -111,6 +112,11 @@ pub(crate) struct TIcon {
     pub(crate) tip: String,
     pub(crate) overflow_key: String,
     pub(crate) key: String,
+}
+impl TIcon {
+    pub(crate) fn visible_icon(&self) -> HICON {
+        if self.blink.off() { null_mut() } else { self.icon }
+    }
 }
 #[repr(C)]
 pub(crate) struct Cds {
@@ -136,7 +142,7 @@ thread_local! {
     pub(crate) static BAR_P: Cell<f32> = const { Cell::new(0.0) };
     pub(crate) static SCALE: Cell<f32> = const { Cell::new(0.0) };
     pub(crate) static FS_WND: Cell<isize> = const { Cell::new(0) };
-    pub(crate) static OLD_STATE: Cell<usize> = const { Cell::new(ABS_ALWAYSONTOP as usize) };
+    pub(crate) static OLD_STATE: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static BAT: Cell<(i32, bool)> = const { Cell::new((-1, false)) };
     pub(crate) static VOL: Cell<(i32, bool)> = const { Cell::new((-1, false)) };
     pub(crate) static WIFI: Cell<i32> = const { Cell::new(-1) };

@@ -71,6 +71,7 @@ unsafe fn load_own_icon(res: u16, px: i32) -> HICON {
 enum Key {
     Inspect(Window),
     Image(Source, i32),
+    Tray(tray::MissingIcon, i32),
 }
 
 impl Key {
@@ -112,6 +113,7 @@ impl Job {
             Key::Image(Source::Start(path, _), px) => lnk_icon_at(path, *px),
             Key::Image(Source::App(art), px) => art.render(*px),
             Key::Image(Source::OwnRes(res), px) => load_own_icon(*res, *px),
+            Key::Tray(request, px) => request.load(*px),
         };
         Some(ResultData::Icon(Owned(raw as usize)))
     }
@@ -428,6 +430,10 @@ pub(crate) fn window(w: HWND, px: i32) -> Icon {
     SERVICE.with_borrow_mut(|s| s.window(Window::of(w), px))
 }
 
+pub(crate) fn request_tray(request: tray::MissingIcon, px: i32) {
+    SERVICE.with_borrow(|s| s.request(Key::Tray(request, px), true, Input::default));
+}
+
 pub(crate) fn start_icon(path: &[u16], generation: u64, px: i32, visible: bool) -> Icon {
     SERVICE.with_borrow_mut(|s| s.image(Source::Start(path.into(), generation), px, visible, Input::default))
 }
@@ -537,12 +543,14 @@ pub(crate) unsafe fn drain(hwnd: HWND) {
     let mut changed = HashSet::new();
     let mut pins = HashSet::new();
     let mut regroup = false;
+    let mut tray_icons = Vec::new();
     SERVICE.with_borrow_mut(|s| {
         s.waiting = false;
         let batch = s.work.lock().unwrap().drain(false);
         s.retry_blocked();
         for (key, result) in batch {
             match (key, result) {
+                (Key::Tray(request, _), ResultData::Icon(icon)) => tray_icons.push((request, icon)),
                 (Key::Inspect(win), ResultData::Meta(art, stamp, icon)) if win == Window::of(win.hwnd as HWND) => {
                     let (id, image) = s.update(win, art, stamp, icon, now_ms());
                     regroup |= id && buttons::model::target(win.hwnd as HWND).is_some();
@@ -574,6 +582,7 @@ pub(crate) unsafe fn drain(hwnd: HWND) {
             }
         }
     });
+    for (request, icon) in tray_icons { request.fill(icon.0 as HICON); }
     if regroup { events::schedule_full(hwnd); }
     if changed.is_empty() && pins.is_empty() { return; }
     let targets: Vec<_> = BTNS.with_borrow(|buttons| PINS.with_borrow(|items| {

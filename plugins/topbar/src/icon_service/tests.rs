@@ -24,6 +24,69 @@ fn released(icon: HICON) -> bool {
 }
 
 #[test]
+fn wxwork_first_empty_registration_gets_an_icon_without_hover_and_real_frames_win() {
+    unsafe {
+        let w = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0, 0, 0, 0, 0,
+            HWND_MESSAGE, null_mut(), GetModuleHandleW(null()), null());
+        assert!(!w.is_null());
+        EXE_CACHE.with_borrow_mut(|c| c.insert(w as usize, (tray::window_pid(w), r"c:\app\wxwork.exe".into())));
+        let previous = TAPPS.take();
+        attach(w);
+        let work = SERVICE.with_borrow(|s| s.work.clone());
+        work.lock().unwrap().running = true; // Deliver controlled worker results through the real drain.
+        let send = |op, flags, icon: HICON| {
+            let mut m = [0u8; 964];
+            m[4] = op;
+            m[12..16].copy_from_slice(&(w as i32).to_le_bytes());
+            m[16] = 7;
+            m[20] = flags;
+            m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+            let data = Cds { dw: 1, cb: m.len() as u32, p: m.as_ptr() };
+            assert_eq!(tray::tray_proc(w, WM_COPYDATA, 0, &data as *const _ as LPARAM), 1);
+        };
+        let deliver = || {
+            prune(); // No matching taskbar button.
+            let mut q = work.lock().unwrap();
+            let job = q.fifo.pop_front().unwrap();
+            assert!(matches!(job.key, Key::Tray(..)));
+            assert!(q.finish(job, Some(ResultData::Icon(copy()))));
+            drop(q);
+            drain(w);
+        };
+        let visible = || TAPPS.with_borrow(|icons| icons[0].visible_icon());
+        let transparent = CreateIcon(null_mut(), 16, 16, 1, 1, [255; 32].as_ptr(), [0; 32].as_ptr());
+        assert!(!transparent.is_null());
+        send(0, 2, transparent);
+        send(0, 2, null_mut());
+        assert!(visible().is_null());
+        deliver();
+        let fallback = visible();
+        assert!(!fallback.is_null() && !released(fallback));
+        send(1, 2, transparent);
+        assert_eq!(visible(), fallback);
+        send(1, 2, LoadIconW(null_mut(), IDI_INFORMATION));
+        assert!(!visible().is_null() && visible() != fallback);
+        send(2, 0, null_mut());
+
+        send(0, 0, null_mut()); // No NIF_ICON. A valid MODIFY beats the queued result.
+        send(1, 2, LoadIconW(null_mut(), IDI_INFORMATION));
+        let real = visible();
+        deliver();
+        assert_eq!(visible(), real);
+        send(2, 0, null_mut());
+        send(0, 2, -1isize as HICON);
+        send(2, 0, null_mut());
+        deliver();
+        assert!(TAPPS.with_borrow(|icons| icons.is_empty()));
+        TAPPS.set(previous);
+        shutdown();
+        EXE_CACHE.with_borrow_mut(|c| c.remove(&(w as usize)));
+        DestroyIcon(transparent);
+        DestroyWindow(w);
+    }
+}
+
+#[test]
 fn promotion_coalesces_and_pending_includes_unclaimed_results() {
     let mut q = Queue::default();
     for i in 0..4096 { q.request(path(i, 48), 1, false, Input::default); }

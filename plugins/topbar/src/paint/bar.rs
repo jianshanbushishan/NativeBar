@@ -114,9 +114,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
             let r = tray::main_icon_bounds(cr, x);
             remember_tray(hwnd, ix, r, hot == TAPP + id as i32, cr, alpha);
-            if !ti.icon.is_null() {
+            let icon = ti.visible_icon();
+            if !icon.is_null() {
                 let size = r.right - r.left;
-                icon_contrast::draw_tray(dc, r.left, r.top, ti.icon, size);
+                icon_contrast::draw_tray(dc, r.left, r.top, icon, size);
                 tray_attention(dc, ix, r.left, r.top, size);
             }
         }

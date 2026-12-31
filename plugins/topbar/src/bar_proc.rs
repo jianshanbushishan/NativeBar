@@ -40,6 +40,13 @@ unsafe fn cancel_close(hwnd: HWND) {
     if CLOSING.swap(false, std::sync::atomic::Ordering::Release) { restore_host(); }
 }
 
+unsafe fn place_after_display_change(hwnd: HWND) {
+    place(hwnd);
+    // place() publishes the new secondary bars. An earlier DPI refresh may have
+    // grouped windows using the old monitor origins, and same-DPI changes skip it.
+    if opt(Opt::OwnMonitor) != 0 { events::schedule_full(hwnd); }
+}
+
 pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg >= 0xC000 && msg == i18n::ipc::drain_bar_msg() && wp == std::process::id() as usize {
         // SendMessage can re-enter a Studio action. Defer all state inspection
@@ -132,6 +139,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         return 0;
     }
     if msg != 0 && msg == TB_MSG.get() {
+        if CLOSING.load(Relaxed) { return 0; }
         let t = tray()[0];
         if !t.is_null() && t != EXP_TRAY.get() {
             reset_drift_gate();
@@ -157,7 +165,14 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             winrust_common::fg::take_foreground(hwnd);
             return 0;
         }
-        WM_CLOSE => request_close(hwnd),
+        WM_CLOSE => {
+            if startup::standalone() { CLOSING.store(true, Relaxed); }
+            request_close(hwnd);
+        }
+        WM_ENDSESSION if wp != 0 => {
+            i18n::shell_mode::notify_logoff();
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         pins::STARTUP_READY => pins::publish_startup(hwnd),
@@ -177,12 +192,12 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
+        WIN_START if wp == 1 => fly::search_apps(),
         WIN_START => {
             fly::toggle(fly::Kind::Start);
         }
-        WIN_TAB => {
-            keys(&[VK_LWIN, VK_TAB]);
-        }
+        WIN_TAB => task_picker(),
+        workspaces::COMMAND if startup::standalone() => workspaces::dispatch(wp),
         BAR_TOGGLE => toggle_bar_reveal(hwnd),
         BAR_NOTES => fly::toggle(fly::Kind::Notes),
         NOTES_READY => {
@@ -241,7 +256,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             DISPLAY_AT.set(now_ms());
             barmon::apply();
             apply_main_scale(s);
-            place(hwnd);
+            place_after_display_change(hwnd);
         }
         WM_DISPLAYCHANGE => {
             fly::close_now();
@@ -251,7 +266,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if !apply_main_scale(main_bar_scale()) {
                 second::clear_icons();
             }
-            place(hwnd);
+            place_after_display_change(hwnd);
         }
         WM_DEVICECHANGE if matches!(wp, 7 | 0x8000 | 0x8003 | 0x8004) => {
             buttons::note_device_change();
@@ -263,6 +278,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_WTSSESSION_CHANGE => session_changed(hwnd, wp as u32),
         0x0218 if on_power_broadcast(hwnd, wp) => { bar_timer::wake(); return 1; }
         WM_DESTROY => {
+            if startup::standalone() { workspaces::release(); }
             notes::close_all_desktop();
             icon_service::shutdown();
             KillTimer(hwnd, 1);

@@ -64,9 +64,8 @@ fn adapt(pixels: &mut [u32], bg: u32, text: u32, allow_badge: bool) -> bool {
     true
 }
 
-/// Studio keeps the image after the tray owner can replace or destroy its HICON.
 /// Rendering over black and white also recovers transparency for legacy mask icons.
-pub(crate) unsafe fn tray_pixels(icon: HICON, scratch: &mut crate::surface::Surface) -> Option<Box<[u32]>> {
+unsafe fn tray_raster(icon: HICON, scratch: &mut crate::surface::Surface) -> Option<&mut [u32]> {
     if icon.is_null() { return None; }
     let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
     if !scratch.resize(null_mut(), size, size * 2, true) { return None; }
@@ -84,6 +83,16 @@ pub(crate) unsafe fn tray_pixels(icon: HICON, scratch: &mut crate::surface::Surf
         let alpha = 255 - (w & 255).saturating_sub(*p & 255);
         *p = (alpha << 24) | (*p & 0x00ff_ffff);
     }
+    Some(black)
+}
+
+pub(crate) unsafe fn tray_is_blank(icon: HICON) -> bool {
+    tray_raster(icon, &mut crate::surface::Surface::default()).is_some_and(|pixels| pixels.iter().all(|p| *p == 0))
+}
+
+/// Studio keeps the image after the tray owner can replace or destroy its HICON.
+pub(crate) unsafe fn tray_pixels(icon: HICON, scratch: &mut crate::surface::Surface) -> Option<Box<[u32]>> {
+    let black = tray_raster(icon, scratch)?;
     if black.iter().all(|p| *p == 0) { return None; }
     adapt(black, pal().bg, pal().text, true);
     Some(black.into())
@@ -133,40 +142,103 @@ pub(super) fn clear_cache() {
     ICONS.with_borrow_mut(|c| c.clear());
 }
 
-unsafe fn preferred(icon: HICON, size: i32, allow_badge: bool) -> HICON {
-    let p = pal();
+unsafe fn preferred(icon: HICON, size: i32, bg: u32, text: u32, allow_badge: bool) -> HICON {
     let alt = ICONS.with_borrow_mut(|cache| {
-        let key = (icon as usize, size, p.bg, p.text, allow_badge);
+        let key = (icon as usize, size, bg, text, allow_badge);
         if cache.len() >= 512 && !cache.contains_key(&key) { cache.clear(); }
-        cache.entry(key).or_insert_with(|| variant(icon, size, p.bg, p.text, allow_badge)).0
+        cache.entry(key).or_insert_with(|| variant(icon, size, bg, text, allow_badge)).0
     });
     if alt.is_null() { icon } else { alt }
 }
 
 // DrawIconEx can fail for a single slot even with a ready, shared image.
 // Retry the original once in this frame: there may be no further invalidation.
+fn draw_with_retry(first: HICON, original: HICON, mut paint: impl FnMut(HICON) -> bool) -> bool {
+    paint(first) || paint(original)
+}
+
 fn draw_app(first: HICON, original: HICON, mut paint: impl FnMut(HICON) -> bool) {
-    if !paint(first) && !paint(original) {
+    if !draw_with_retry(first, original, &mut paint) {
         let fallback = icon_service::Icon::default().handle();
         if !fallback.is_null() && fallback != original { paint(fallback); }
     }
 }
 
 pub(super) unsafe fn draw(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
+    let p = pal();
+    draw_on(dc, x, y, icon, size, p.bg, p.text);
+}
+
+/// Use the owning surface's stable theme colours, independent of hover animation.
+pub(super) unsafe fn draw_on(dc: HDC, x: i32, y: i32, icon: HICON, size: i32, bg: u32, text: u32) {
     if icon.is_null() || size <= 0 { return; }
-    draw_app(preferred(icon, size, false), icon, |actual| {
+    draw_app(preferred(icon, size, bg, text, false), icon, |actual| {
         DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
     });
 }
 
-pub(super) unsafe fn draw_tray(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
-    if icon.is_null() || size <= 0 { return; }
-    DrawIconEx(dc, x, y, preferred(icon, size, true), size, size, 0, null_mut(), DI_NORMAL);
+pub(super) unsafe fn draw_tray(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) -> bool {
+    if icon.is_null() { return true; } // Intentional off frame.
+    if size <= 0 { return false; }
+    let p = pal();
+    draw_with_retry(preferred(icon, size, p.bg, p.text, true), icon, |actual| {
+        DrawIconEx(dc, x, y, actual, size, size, 0, null_mut(), DI_NORMAL) != 0
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_app_icons_follow_start_surfaces_at_tile_and_preview_sizes() {
+        unsafe {
+            let mut surface = crate::surface::Surface::default();
+            assert!(surface.resize(null_mut(), 64, 64, true));
+            let light = rgb(244, 247, 242);
+            let dark = rgb(24, 30, 32);
+            for (pixel, on_light, on_dark) in [
+                (0xffffffff, dark, 0xffffff),
+                (0xff000000, 0, light),
+                (0xff0088ff, rgb(0, 136, 255), rgb(0, 136, 255)),
+            ] {
+                // A transparent top half and a solid glyph below it.
+                let (bmp, bits) = back_buffer(surface.dc, 16, 16, true);
+                assert!(!bits.is_null());
+                let pixels = std::slice::from_raw_parts_mut(bits, 256);
+                pixels[..128].fill(0);
+                pixels[128..].fill(pixel);
+                let mask = CreateBitmap(16, 16, 1, 1, [0u16; 16].as_ptr().cast());
+                let icon = CreateIconIndirect(&ICONINFO { fIcon: 1, hbmColor: bmp, hbmMask: mask, ..zeroed() });
+                DeleteObject(mask);
+                DeleteObject(bmp);
+                assert!(!icon.is_null());
+                for size in [16, 64] {
+                    for (bg, ink, expected) in [(light, dark, on_light), (dark, light, on_dark), (light, dark, on_light)] {
+                        fill(surface.dc, RECT { left: 0, top: 0, right: size, bottom: size }, bg, 0);
+                        draw_on(surface.dc, 0, 0, icon, size, bg, ink);
+                        assert_eq!(GetPixel(surface.dc, size / 2, size * 3 / 4), expected);
+                        assert_eq!(GetPixel(surface.dc, size / 2, size / 4), bg);
+                    }
+                }
+                destroy_tray_icon(icon);
+            }
+        }
+    }
+
+    #[test]
+    fn tray_draw_retries_the_original_and_reports_failure_to_the_partial_painter() {
+        let original = std::ptr::without_provenance_mut(1);
+        let variant = std::ptr::without_provenance_mut(2);
+        let mut seen = Vec::new();
+        assert!(draw_with_retry(variant, original, |icon| {
+            seen.push(icon);
+            icon == original
+        }));
+        assert_eq!(seen, [variant, original]);
+        assert!(!draw_with_retry(original, original, |_| false));
+    }
+
     #[test]
     fn app_draw_retries_the_original_once_then_uses_the_system_icon() {
         let original = std::ptr::without_provenance_mut(1);

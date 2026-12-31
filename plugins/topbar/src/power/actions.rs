@@ -5,10 +5,10 @@ pub(crate) fn hibernate_glyph() -> &'static str {
     "\u{E823}"
 }
 
-/// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
+/// Start's power buttons, left to right: lock, sign out, switch user (with other accounts on the PC), sleep, hibernate (where
 /// the PC can), restart, shut down.
 pub(crate) fn start_power(hibernate: bool, other_accounts: bool) -> Vec<u8> {
-    [0, 6, 5, 1, 4, 2, 3].into_iter().filter(|&p| (p != 4 || hibernate) && (p != 6 || other_accounts)).collect()
+    [0, 5, 6, 1, 4, 2, 3].into_iter().filter(|&p| (p != 4 || hibernate) && (p != 6 || other_accounts)).collect()
 }
 
 /// Whether Start power button `id` is visible under `hidden_mask` (bit `1 << id` hides it).
@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn visible_start_power_filters_by_bitmask() {
         let full = start_power(true, true);
-        assert_eq!(full, [0, 6, 5, 1, 4, 2, 3]);
+        assert_eq!(full, [0, 5, 6, 1, 4, 2, 3]);
         assert_eq!(visible_start_power(&full, 0), full);
         // Hide each individual power/session button and verify only that one disappears.
         for &id in &full {

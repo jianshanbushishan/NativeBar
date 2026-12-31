@@ -98,12 +98,16 @@ unsafe fn owner_is_proxy(mut cur: HWND) -> bool {
 }
 
 pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
-    if IsWindowVisible(h) == 0 {
+    if IsWindowVisible(h) == 0 || SKIP.with_borrow(|s| s.contains(&h)) {
         return 1;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    // Skip tool windows and cloaked desktops before allocating titles or
+    // walking chains of proxy owners during a full refresh.
+    if !winrust_common::window_list::app_style(ex) { return 1; }
     let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
     DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
+    if cloaked != 0 { return 1; }
     let class = window_class(h);
     let title_len = GetWindowTextLengthW(h);
     let title = if title_len > 0 { window_title(h) } else { String::new() };
@@ -117,8 +121,8 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
         style: GetWindowLongW(h, GWL_STYLE) as u32,
         owned: !owner.is_null(),
         owner_proxy,
-        cloaked: cloaked != 0,
-        skipped: SKIP.with_borrow(|s| s.contains(&h)),
+        cloaked: false,
+        skipped: false,
         iconic: IsIconic(h) != 0,
         width: 0,
         height: 0,

@@ -9,6 +9,8 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 }
 
 unsafe fn fill_flat(dc: HDC, r: RECT, c: u32, rad: i32) {
+    #[cfg(test)]
+    crate::main_tests::init_gdiplus();
     let rad = if style().square() { 0 } else { rad };
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if w <= 0.0 || h <= 0.0 {

@@ -25,6 +25,12 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
         app_search::mouse(hw, msg, wp, x, y);
         return 0;
     }
+    if k == Kind::Notes && matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP)
+        && notes_panel::on_mouse(hw, msg, wp, x, y)
+    {
+        return 0;
+    }
+    let track_leave = matches!(k, Kind::Cal | Kind::Start | Kind::Notes | Kind::Menu);
     match msg {
         WM_MOUSEMOVE => {
             handle_group_rename_move(hw, wp, x);
@@ -63,7 +69,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     InvalidateRect(hw, null(), 0);
                 }
             } else if !PIN_DRAG.get().is_some_and(|d| d.active) && (k == Kind::Cal || opening_opacity(now_ms()) >= 1.0) {
-                if matches!(k, Kind::Cal | Kind::Start | Kind::Notes) {
+                if track_leave {
                     let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
                     TrackMouseEvent(&mut track);
                 }
@@ -75,7 +81,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 }
             }
         }
-        WM_MOUSELEAVE if matches!(k, Kind::Cal | Kind::Start | Kind::Notes) => {
+        WM_MOUSELEAVE if track_leave => {
             if let Some(old) = OVER.take() {
                 hover_changed(hw, k, Some(old), None);
             }

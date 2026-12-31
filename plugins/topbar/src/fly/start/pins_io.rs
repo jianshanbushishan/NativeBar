@@ -6,9 +6,34 @@ fn pin_file() -> PathBuf {
     appdata_file("topbar-start.txt")
 }
 
+/// A raw process path includes the package version. Resolve it on the pin worker even if the old
+/// executable has disappeared. Keep .lnk files intact as they may carry arguments or a specific ID.
+#[derive(Default)]
+pub(super) struct StorePins(std::cell::OnceCell<Vec<(String, String)>>);
+
+impl StorePins {
+    pub(super) fn resolve(&self, path: &str) -> Option<String> {
+        if !has_exe_suffix(path) { return None; }
+        let (family, relative) = msix_family(path)?;
+        let file = relative.rsplit('\\').next()?;
+        let names = [file.to_string(), file.strip_suffix(".exe")?.to_string()];
+        // Start may never have opened. Enumerate at most once per batch, outside all UI locks.
+        let entries = self.0.get_or_init(|| {
+            let apps = apps_arc();
+            if apps.is_empty() { return apps_folder(); }
+            apps.iter().filter_map(|app| {
+                let id = app.path_str.strip_prefix(r"shell:AppsFolder\")?;
+                id.contains('!').then(|| (app.name.clone(), id.to_string()))
+            }).collect()
+        });
+        pick_app_id(&family, "", &names, entries).map(|id| format!(r"shell:AppsFolder\{id}"))
+    }
+}
+
 pub(in crate::fly) fn pinned_load() -> bool {
+    let store = StorePins::default();
     pin_index::load_layout(|| match std::fs::read_to_string(pin_file()) {
-        Ok(s) => Some(crate::start_pins::PinLayout::parse_with_default(&s, default_group_name())),
+        Ok(s) => Some(crate::start_pins::PinLayout::parse_resolving(&s, default_group_name(), |p| store.resolve(p))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Default::default()),
         Err(_) => None, // unreadable: never save an empty layout over a good file
     })
@@ -106,6 +131,35 @@ pub(super) unsafe fn show_drop_result(hw: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OLD: &str = r"c:\program files\windowsapps\openai.codex_26.1218.6710.0_x64__2p2nqsd0c76g0\app\chatgpt.exe";
+    const CHATGPT: &str = r"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App";
+
+    #[test]
+    fn versioned_start_pins_resolve_before_deduplication_in_groups() {
+        use crate::start_pins::PinLayout;
+        let store = StorePins(std::cell::OnceCell::from(vec![
+            ("Skydive".into(), "OpenAI.Codex_2p2nqsd0c76g0!Skydive".into()),
+            ("ChatGPT".into(), "OpenAI.Codex_2p2nqsd0c76g0!App".into()),
+        ]));
+        let current = OLD.replace("6710", "14179").to_uppercase();
+        assert_eq!(store.resolve(&current).as_deref(), Some(CHATGPT));
+        let text = format!("first.lnk\n[Tools]\n  {OLD}\n  editor.exe\n{current}\n{CHATGPT}");
+        let layout = PinLayout::parse_resolving(&text, "Group", |p| store.resolve(p));
+        assert_eq!(layout.serialize(), format!("first.lnk\n[Tools]\n  {CHATGPT}\n  editor.exe"));
+        assert_eq!(PinLayout::parse(&layout.serialize()), layout);
+    }
+
+    #[test]
+    fn start_keeps_shortcuts_and_unknown_targets_as_written() {
+        let store = StorePins::default();
+        for path in [CHATGPT, r"C:\Tools\ChatGPT.exe", r"C:\Desktop\ChatGPT.lnk", &OLD.replace(".exe", ".lnk")] {
+            assert!(store.resolve(path).is_none());
+        }
+        assert!(store.0.get().is_none());
+        store.0.set(vec![("ChatGPT".into(), "Unrelated_Family!App".into())]).unwrap();
+        assert_eq!(store.resolve(OLD), None);
+    }
 
     #[test]
     fn duplicate_shortcut_names_collapse_to_one_app() {

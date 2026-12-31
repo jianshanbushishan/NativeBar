@@ -4,9 +4,14 @@
 
 use winrust_common::{profile::bar_options::Opt, style::{self, COLOR_PRESETS, ColorPreset, mix, rgb}};
 
+#[cfg(test)]
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::{DT_WORDBREAK, DT_NOPREFIX}};
 
 mod desktop;
+pub(crate) mod doc;
+pub(crate) mod editor;
+pub(crate) mod line_editor;
+pub(crate) mod rich_view;
 mod store;
 
 pub(crate) use desktop::{
@@ -16,7 +21,7 @@ pub(crate) use desktop::{
 pub(crate) use store::{
     can_edit, create, delete, desktop_visible, failed, flush_ready, get, undo_remaining, init_preview, list,
     pinned_count, preload, retry, set_color, set_pinned, status,
-    toggle_check_item, toggle_checklist, toggle_desktop_visible, undo_delete, update_text,
+    toggle_check_item, toggle_desktop_visible, undo_delete, update_text,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,15 +134,17 @@ pub(crate) fn read_paste(hw: windows_sys::Win32::Foundation::HWND) -> Option<Pas
 
 /// Physical pixels throughout. The same text, font and width drive the wheel limit,
 /// end caret and IME window. The editors store scroll offsets in logical units.
+#[cfg(test)]
 pub(crate) struct PlainMetrics {
     pub(crate) height: i32,
     pub(crate) x: i32,
     pub(crate) y: i32,
-    line_h: i32,
 }
 
+#[cfg(test)]
 pub(crate) const BODY_FLAGS: u32 = DT_WORDBREAK | DT_NOPREFIX;
 
+#[cfg(test)]
 impl PlainMetrics {
     pub(crate) fn measure(text: &str, width: i32, font_px: i32) -> Self {
         let width = width.max(1);
@@ -156,11 +163,10 @@ impl PlainMetrics {
                 let y = y.floor() as i32;
                 return Self {
                     height: (m.height.ceil() as i32).max(y + line_h),
-                    x: (x.round() as i32).clamp(0, width - 1), y, line_h,
+                    x: (x.round() as i32).clamp(0, width - 1), y,
                 };
             }
         }
-        // Match the renderer's DrawTextW fallback on systems without DirectWrite.
         let line_h = font_px * 3 / 2;
         let mut rect = RECT { right: width, ..Default::default() };
         unsafe {
@@ -176,22 +182,12 @@ impl PlainMetrics {
             }
         }
         let height = rect.bottom.max(line_h);
-        Self { height, x: 0, y: height - line_h, line_h }
-    }
-
-    pub(crate) fn max_scroll(&self, view_px: i32, scale: f32) -> i32 {
-        ((self.height - view_px).max(0) as f32 / scale.max(0.5)).ceil() as i32
-    }
-
-    pub(crate) fn caret(&self, pad: RECT, clip: RECT, thickness: i32) -> Option<RECT> {
-        let left = (pad.left + self.x).min(pad.right - thickness);
-        let top = (pad.top + self.y).max(clip.top);
-        let bottom = (pad.top + self.y + self.line_h).min(clip.bottom);
-        (bottom > top).then_some(RECT { left, top, right: left + thickness, bottom })
+        Self { height, x: 0, y: height - line_h }
     }
 }
 
 /// Returns `true` when every non-empty line uses checklist syntax (`- [ ] ` or `- [x] `).
+#[cfg(test)]
 pub(crate) fn is_checklist(content: &str) -> bool {
     let mut saw = false;
     for line in content.lines() {
@@ -204,6 +200,7 @@ pub(crate) fn is_checklist(content: &str) -> bool {
     saw
 }
 
+#[cfg(test)]
 fn parse_check_line(line: &str) -> Option<(bool, &str)> {
     let s = line.trim_start();
     let rest = s.strip_prefix("- [")?;
@@ -216,6 +213,7 @@ fn parse_check_line(line: &str) -> Option<(bool, &str)> {
     Some((checked, after.strip_prefix(' ').unwrap_or(after)))
 }
 
+#[cfg(test)]
 pub(crate) fn parse_checklist(content: &str) -> Vec<(bool, String)> {
     if content.is_empty() {
         return vec![(false, String::new())];
@@ -229,6 +227,7 @@ pub(crate) fn parse_checklist(content: &str) -> Vec<(bool, String)> {
     }).collect()
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_checklist(items: &[(bool, String)]) -> String {
     items.iter()
         .map(|(done, txt)| format!("- [{}] {txt}", if *done { 'x' } else { ' ' }))
@@ -236,6 +235,7 @@ pub(crate) fn serialize_checklist(items: &[(bool, String)]) -> String {
         .join("\n")
 }
 
+#[cfg(test)]
 pub(crate) fn toggle_checklist_mode(content: &str) -> String {
     if is_checklist(content) {
         parse_checklist(content).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n")
@@ -253,22 +253,7 @@ pub(crate) fn toggle_checklist_mode(content: &str) -> String {
 }
 
 pub(crate) fn note_summary(note: &StickyNote) -> (String, Option<(usize, usize)>) {
-    if is_checklist(&note.content) {
-        let items = parse_checklist(&note.content);
-        let total = items.len();
-        let done = items.iter().filter(|(d, _)| *d).count();
-        let preview = items.iter()
-            .find(|(d, t)| !*d && !t.trim().is_empty())
-            .or_else(|| items.iter().find(|(_, t)| !t.trim().is_empty()))
-            .map(|(_, t)| t.clone())
-            .unwrap_or_default();
-        return (preview, Some((done, total)));
-    }
-    let preview = note.content.lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .to_string();
-    (preview, None)
+    doc::RichDoc::parse(&note.content).summary()
 }
 
 pub(crate) fn full_copy_text(note: &StickyNote) -> String {

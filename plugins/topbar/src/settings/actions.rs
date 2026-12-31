@@ -48,6 +48,8 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::StartWatchdog
             | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
+            | StudioAction::SetWindowsMode(_, false)
+            | StudioAction::CancelConfirm
             | StudioAction::SetLang(_)
     )
 }
@@ -82,14 +84,15 @@ pub(super) fn opt_needs_relayout(o: Opt) -> bool {
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {
-    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll) {
+    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll | StudioAction::SetWindowsMode(..)) {
         studio.borrow_mut().armed_confirm = None;
     }
     if matches!(act, StudioAction::RetrySave) { return save::retry(studio); }
     if matches!(act, StudioAction::DiscardSave) { return save::discard(studio); }
     if let StudioAction::SetTrayRule(key, _) = &act && !studio.borrow().visible_tray_key(key) { return; }
     if matches!(act, StudioAction::StepOpacity(0) | StudioAction::StepFlyoutOpacity(_, 0)) { return; }
-    let needs_writer = is_mutating(&act) || matches!(act, StudioAction::PauseAndRestore | StudioAction::SetLang(_));
+    let needs_writer = is_mutating(&act) || matches!(act,
+        StudioAction::PauseAndRestore | StudioAction::SetLang(_) | StudioAction::SetWindowsMode(..));
     if needs_writer && !studio.borrow().can_edit() {
         studio.borrow_mut().busy_message();
         return;
@@ -337,6 +340,13 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::SetLang(l) => save::start(studio, save::Request::Language(l)),
         StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
+        StudioAction::CancelConfirm => {}
+        StudioAction::SetWindowsMode(mode, enable) => {
+            if studio.borrow_mut().confirm_mode(id, mode, enable) {
+                crate::modes::request(mode, enable);
+                studio.borrow_mut().modes = crate::modes::snapshot();
+            }
+        }
         StudioAction::StartWatchdog => {
             let candidate = std::env::current_exe()
                 .ok()

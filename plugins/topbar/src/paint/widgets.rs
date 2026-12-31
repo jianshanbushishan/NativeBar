@@ -276,14 +276,11 @@ pub(crate) unsafe fn paint_bar_pomo(dc: HDC, rc: RECT, hot: bool, vertical: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 
     #[test]
     fn bar_notes_and_pomo_icons_render_non_empty_pixels_across_scales() {
         unsafe {
-            let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
-            inp.GdiplusVersion = 1;
-            let _ = GdiplusStartup(&mut tok, &inp, null_mut());
+            crate::main_tests::init_gdiplus();
             let prev_scale = SCALE.replace(1.0);
             let slot = Cell::new(FrameBuf::EMPTY);
             for scale in [1.0_f32, 2.0] {

@@ -22,13 +22,24 @@ try {
     try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
     if (!$held) { throw 'Another WinRust operation is running.' }
 
-    $conflict = Get-WinRustMachineConflict
+    $folder = Get-WinRustTaskFolder
+    $conflict = Get-WinRustMachineConflict $folder
     if ($Mode -eq 'Preview') {
-        $result.message = "Per-user destination $destination. HKCU Run only. $conflict"
+        $result.message = "Per-user destination $destination. Standard-user logon tasks WinRust.topbar.$userSid and WinRust.reshell.$userSid with no delay. HKCU Run fallback. $conflict"
     } else {
         if ($conflict) { throw $conflict }
-        Invoke-WinRustDeployment $destination (Join-Path $root 'payload') ($Mode -eq 'Remove')
-        $result.message = "$Mode succeeded for current user at $destination"
+        $winlogon = 'HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $shell = '"' + (Join-Path $destination 'reshell.exe') + '" --shell'
+        $session = $null
+        try {
+            if ([Threading.Mutex]::TryOpenExisting('Local\WinRust.Shell.Session.v1', [ref]$session) -or
+                $null -ne [Microsoft.Win32.Registry]::GetValue($winlogon, 'WinRust.PreviousShell', $null) -or
+                $shell -eq [Microsoft.Win32.Registry]::GetValue($winlogon, 'Shell', $null)) {
+                throw 'Restore the shell in WinRust Studio and sign out and back in first.'
+            }
+        } finally { if ($session) { $session.Dispose() } }
+        $logon = Invoke-WinRustDeployment $destination (Join-Path $root 'payload') ($Mode -eq 'Remove') $folder
+        $result.message = "$Mode succeeded for current user at $destination. $logon"
     }
     $result.ok = $true
 } catch {

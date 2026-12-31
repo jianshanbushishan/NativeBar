@@ -66,7 +66,7 @@ impl Index {
         if let Some(candidate) = self.candidate.as_ref().filter(|c| c.raw.eq_ignore_ascii_case(path)) {
             return Some(self.pins.iter().any(|pin| pin.matches(candidate)));
         }
-        if shortcut(path) {
+        if shortcut(path) || (has_exe_suffix(path) && msix_family(path).is_some()) {
             // Equal paths settle a hit, but a miss may still be an alias.
             return self.pins.iter().any(|id| id.raw.eq_ignore_ascii_case(path)).then_some(true);
         }
@@ -121,7 +121,13 @@ fn build(layout: &PinLayout, stamp: Stamp, path: &str) -> Index {
         old.as_ref().and_then(|s| s.candidate.as_ref()).map_or("", |c| c.raw.as_str())
     } else { path.trim() };
     if !path.is_empty() {
-        index.candidate = Some(index.find(path).cloned().unwrap_or_else(|| identity(path, old.as_deref(), &apps)));
+        index.candidate = Some(index.find(path).cloned().unwrap_or_else(|| {
+            // Keep the original menu key while comparing against the stable AppsFolder pin.
+            if let Some(target) = pins_io::StorePins::default().resolve(path) {
+                return Arc::new(Identity::new(path, target, None));
+            }
+            identity(path, old.as_deref(), &apps)
+        }));
     }
     index
 }
@@ -260,11 +266,14 @@ fn edit(files: &[String], expected: Option<bool>, hwnd: isize) {
         let current = lock_pins();
         (current.clone(), Stamp::read())
     };
-    let mut index = build(&layout, stamp, files.first().map_or("", String::as_str));
+    let store = pins_io::StorePins::default();
+    let mut index = build(&layout, stamp, "");
     let apps = apps_arc();
     let mut added = vec![];
     let mut changed = false;
     for path in files {
+        let resolved = store.resolve(path);
+        let path = resolved.as_ref().unwrap_or(path);
         let candidate = index.find(path).cloned().unwrap_or_else(|| identity(path, Some(&index), &apps));
         let hits: Vec<_> = index.pins.iter().filter(|p| p.matches(&candidate)).collect();
         // A stale "Remove" must never silently become "Add" or vice versa.

@@ -350,7 +350,7 @@ mod studio_tests {
 
     fn icon(app: &str, hidden: bool) -> TIcon {
         TIcon {
-            hwnd: null_mut(), uid: 0, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            hwnd: null_mut(), uid: 0, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0,
             hidden, standard_tip: false, tip: "Sensitive tooltip".into(), key: app.into(), overflow_key: String::new(),
         }
     }

@@ -13,7 +13,7 @@ use winrust_common::{
 
 const ANIM_TIMER: usize = 1;
 const LIVE_TIMER: usize = 2;
-const LOGIN_TASK_TIMER: usize = 3;
+const SYSTEM_TIMER: usize = 3;
 const TRAY_TIMER: usize = 4;
 const WATCHDOG_TIMER: usize = 5;
 const GEOCODE_TIMER: usize = 6;
@@ -105,9 +105,12 @@ pub(crate) unsafe fn bar_settings() {
 }
 
 pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
+    crate::modes::refresh();
+    let modes = crate::modes::snapshot();
     let existing = STUDIO.with_borrow(|s| s.hwnd);
     if !existing.is_null() && IsWindow(existing) != 0 {
         STUDIO.with_borrow_mut(|s| {
+            s.modes = modes;
             s.active_pillar = anchor.pillar_index().min(TAB_COUNT - 1);
             s.show_modified_only = false;
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
@@ -178,6 +181,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         *s = StudioState {
             hwnd: h,
             login_task,
+            modes,
             pending_save: s.pending_save.take(),
             status_msg: s.status_msg.take(),
             dpi_scale,
@@ -217,9 +221,9 @@ unsafe fn repaint(h: HWND) {
         let show_admin = s.active_pillar == 5 && s.expand_system
             && !s.show_modified_only && s.search_query.trim().is_empty();
         if show_admin && !s.login_task.busy() { s.login_task.update(true); }
-        s.login_task.busy()
+        s.login_task.busy() || s.modes.busy
     });
-    if poll { SetTimer(h, LOGIN_TASK_TIMER, 100, None); }
+    if poll { SetTimer(h, SYSTEM_TIMER, 100, None); }
     InvalidateRect(h, null(), 0);
 }
 
@@ -421,15 +425,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     s.project_draft();
                 });
                 repaint(h);
-            } else if wp == LOGIN_TASK_TIMER {
-                let busy = STUDIO.with_borrow_mut(|s| {
+            } else if wp == SYSTEM_TIMER {
+                let (busy, changed) = STUDIO.with_borrow_mut(|s| {
+                    let login_pending = s.login_task.busy();
                     s.login_task.update(false);
-                    s.login_task.busy()
+                    let mode_pending = s.modes.busy;
+                    if mode_pending { s.modes = crate::modes::snapshot(); }
+                    let finished = (login_pending && !s.login_task.busy()) || (mode_pending && !s.modes.busy);
+                    (s.login_task.busy() || s.modes.busy, finished)
                 });
-                if !busy {
-                    KillTimer(h, LOGIN_TASK_TIMER);
-                    repaint(h);
-                }
+                if !busy { KillTimer(h, SYSTEM_TIMER); }
+                if changed { repaint(h); }
             } else if wp == GEOCODE_TIMER {
                 if !crate::weather::geocode_is_searching() {
                     KillTimer(h, GEOCODE_TIMER);
@@ -695,7 +701,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             KillTimer(h, TRAY_TIMER);
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
-            KillTimer(h, LOGIN_TASK_TIMER);
+            KillTimer(h, SYSTEM_TIMER);
             KillTimer(h, GEOCODE_TIMER);
             STUDIO.with_borrow_mut(|s| {
                 *s = StudioState {

@@ -63,11 +63,16 @@ const CF_UNICODETEXT: u32 = 13;
 
 /// Copies UTF-8 text onto the system clipboard as `CF_UNICODETEXT`.
 pub(crate) unsafe fn set_clip_text(owner: windows_sys::Win32::Foundation::HWND, text: &str) -> bool {
+    set_clip_text_when(owner, text, || true)
+}
+
+/// Recheck a deferred copy under the clipboard lock. Prepare the replacement
+/// before emptying the clipboard so allocation failure preserves its contents.
+pub(crate) unsafe fn set_clip_text_when(owner: windows_sys::Win32::Foundation::HWND, text: &str, current: impl FnOnce() -> bool) -> bool {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     if OpenClipboard(owner) == 0 { return false; }
-    EmptyClipboard();
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
     let mut ok = false;
@@ -76,7 +81,7 @@ pub(crate) unsafe fn set_clip_text(owner: windows_sys::Win32::Foundation::HWND, 
         if !p.is_null() {
             std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
             GlobalUnlock(mem);
-            ok = !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+            ok = current() && EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, mem).is_null();
         }
         if !ok { GlobalFree(mem); }
     }

@@ -50,10 +50,22 @@ pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<String> {
     target_of(&load_shell_link(lnk, None)?)
 }
 
+unsafe fn browser_namespace(sl: &IShellLinkW) -> Option<&'static str> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING}};
+    let pidl = sl.GetIDList().ok()?;
+    if pidl.is_null() { return None; }
+    let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+    CoTaskMemFree(Some(pidl.cast()));
+    let name = name.ok()?;
+    let target = name.to_string().ok().and_then(|s| crate::file_browser::namespace(&s));
+    CoTaskMemFree(Some(name.0.cast()));
+    target
+}
+
 impl LaunchLink {
     unsafe fn read(path: &[u16]) -> Option<Self> {
         let sl = load_shell_link(path, None)?;
-        let target = target_of(&sl)?;
+        let mut target = target_of(&sl)?;
         let mut dir = [0u16; 520];
         let shell = sl.GetWorkingDirectory(&mut dir).is_err() || dir[0] != 0
             || !sl.GetShowCmd().is_ok_and(|cmd| cmd.0 == SW_SHOWNORMAL)
@@ -61,10 +73,22 @@ impl LaunchLink {
                 .and_then(|dl| dl.GetFlags().ok())
                 .is_none_or(|flags| flags & 0x0000_2000 != 0); // SLDF_RUNAS_USER
         let aumid = if target.is_empty() || msix_family(&target).is_some() { link_aumid(&sl) } else { String::new() };
-        Some(Self { target, args: link_args(&sl), aumid, shell })
+        let args = link_args(&sl);
+        if crate::startup::standalone() && !shell && target.is_empty() && aumid.is_empty() && args.is_empty()
+            && let Some(folder) = browser_namespace(&sl)
+        { target = folder.into(); }
+        Some(Self { target, args, aumid, shell })
     }
 
     fn direct(&self) -> bool { !self.shell && direct_app(&self.target) }
+
+    fn browser_target(&self) -> Option<&str> {
+        if self.shell || !self.args.is_empty() { return None; }
+        if self.target.is_empty() {
+            return self.aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer").then_some(i18n::THIS_PC);
+        }
+        Some(&self.target)
+    }
 
     unsafe fn app_id(&self) -> Option<String> {
         if self.target.is_empty() { return packaged(&self.aumid).then(|| self.aumid.clone()); }
@@ -169,6 +193,7 @@ unsafe fn instance_now(button: DragButton, pid: u32) {
         DragButton::Pin(lnk) => {
             let path = wstr_of(&lnk);
             if let Some(link) = LaunchLink::read(&lnk) {
+                if link.browser_target().and_then(|t| crate::file_browser::open(t, true)).is_some() { return; }
                 if link.direct() && i18n::launch::new_instance(&link.target, &link.args, "") { return; }
                 if link.app_id().is_some_and(|id| activate_app(&id)) { return; }
             }
@@ -179,6 +204,7 @@ unsafe fn instance_now(button: DragButton, pid: u32) {
             if pid == 0 || pid_of(w) != pid { return; }
             let exe = exe_of(w);
             if std::path::Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")) {
+                if crate::file_browser::open(&exe, true).is_some() { return; }
                 i18n::launch::program("explorer.exe");
             } else if direct_app(&exe) && !is_host(&exe) {
                 i18n::launch::new_instance(&exe, "", "");
@@ -241,6 +267,16 @@ unsafe fn open_now(path: &[u16]) {
     let p = wstr_of(path);
     let lower = p.to_lowercase();
     if lower.starts_with("ms-settings:") {
+        // ReShell's standard-user STA can invoke Settings directly. Keep the
+        // regular Explorer handoff for other bars and failed activations.
+        if startup::standalone() {
+            let uri = wide(&p);
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, lpFile: uri.as_ptr(),
+                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, nShow: SW_SHOWNORMAL, ..zeroed()
+            };
+            if ShellExecuteExW(&mut info) != 0 { return; }
+        }
         return winrust_common::settings::open(&p);
     }
     let link = lower.ends_with(".lnk").then(|| LaunchLink::read(path)).flatten();
@@ -256,7 +292,24 @@ unsafe fn open_now(path: &[u16]) {
     }
 }
 
+/// The desktop's own STA keeps the original UTF-16 path for ShellExecuteExW
+/// whenever this is a file or an unsupported shortcut.
+pub(crate) unsafe fn browse_desktop(path: &[u16]) -> bool {
+    let Ok(p) = String::from_utf16(path.strip_suffix(&[0]).unwrap_or(path)) else { return false };
+    let link = p.to_ascii_lowercase().ends_with(".lnk").then(|| LaunchLink::read(path)).flatten();
+    browse(&p, link.as_ref()).is_some()
+}
+
+fn browse(path: &str, link: Option<&LaunchLink>) -> Option<bool> {
+    let target = match link {
+        Some(link) => link.browser_target(),
+        None => Some(path),
+    };
+    crate::file_browser::open(target?, false)
+}
+
 unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>) -> bool {
+    if let Some(started) = browse(path, link) { return started; }
     if let Some(link) = link && link.direct()
         && i18n::launch::executable_cmdline(std::path::Path::new(&link.target), &link.args)
     {
@@ -274,6 +327,22 @@ unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_links_keep_special_arguments_and_shell_flags() {
+        let mut link = LaunchLink { target: String::new(), args: String::new(), aumid: "Microsoft.Windows.Explorer".into(), shell: false };
+        assert_eq!(link.browser_target(), Some(i18n::THIS_PC));
+        link.aumid.clear();
+        assert_eq!(link.browser_target(), None);
+        link.target = r"C:\Work".into();
+        assert_eq!(link.browser_target(), Some(r"C:\Work"));
+        link.shell = true;
+        assert_eq!(link.browser_target(), None);
+        link.shell = false;
+        link.target = r"C:\Windows\explorer.exe".into();
+        link.args = "/factory,example".into();
+        assert_eq!(link.browser_target(), None);
+    }
 
     #[test]
     fn shortcut_shell_flags_and_non_program_targets_keep_the_shell_path() {

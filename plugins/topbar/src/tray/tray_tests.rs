@@ -30,7 +30,7 @@ mod tray_cases {
     #[test]
     fn tray_slots_count_instances_but_share_one_overflow_slot() {
         let icon = |uid, key: &str, hidden| TIcon {
-            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0, hidden,
+            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0, hidden,
             standard_tip: false, tip: String::new(), key: key.into(), overflow_key: uid.to_string(),
         };
         let apps = TAPPS.replace(vec![icon(1, "a", false), icon(2, "a", false), icon(3, "b", false),
@@ -66,6 +66,7 @@ mod tray_cases {
             guid: [0; 16],
             pid: 0,
             icon: null_mut(),
+            blink: Default::default(),
             cb: 0,
             ver: 0,
             hidden: false,
@@ -117,7 +118,7 @@ mod tray_cases {
             let cb = WM_APP + 17;
             let add = |exe, uid, hwnd| TAPPS.with_borrow_mut(|icons| {
                 let overflow_key = overflow_key(icons, exe, uid, [0; 16], hwnd);
-                icons.push(TIcon { hwnd, uid, guid: [0; 16], pid: 0, icon: null_mut(), cb, ver: 0, hidden: false,
+                icons.push(TIcon { hwnd, uid, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb, ver: 0, hidden: false,
                     standard_tip: false, tip: String::new(), key: "app.exe".into(), overflow_key });
             });
             let apps = TAPPS.take();
@@ -200,7 +201,7 @@ mod tray_cases {
                 m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
                 m
             };
-            TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0,
                 hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), overflow_key: "7:fixture".into() }]);
             let mut tip = message(1, 4, 0);
             tip[32] = b'X';
@@ -221,6 +222,60 @@ mod tray_cases {
             assert!(TAPPS.with_borrow(|t| t.is_empty()));
             assert_eq!(tray_msg(&message(1, 2, icon)), (false, false), "modify of an icon we never saw must fail so the app adds it");
             TAPPS.set(Vec::new());
+        }
+    }
+
+    #[test]
+    fn wxwork_blink_recovers_without_a_mouse_move() {
+        unsafe {
+            let previous = TAPPS.replace(vec![TIcon {
+                hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(),
+                cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(),
+                key: "wxwork.exe".into(), overflow_key: "7:wxwork.exe".into(),
+            }]);
+            let update = |icon: HICON| {
+                let mut m = [0u8; TRAY_DATA];
+                m[4] = 1; // NIM_MODIFY
+                m[16] = 7;
+                m[20] = 2; // NIF_ICON
+                m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+                tray_update(&m)
+            };
+            let changed = (true, true, Some(0));
+            let visible = || TAPPS.with_borrow(|t| t[0].visible_icon());
+            assert_eq!(update(null_mut()), (true, false, None), "no image yet to blink");
+            assert_eq!(update(LoadIconW(null_mut(), IDI_INFORMATION)), changed);
+            let good = visible();
+            assert!(!good.is_null());
+            assert_eq!(update(null_mut()), changed);
+            assert!(visible().is_null(), "normal off frames must still blink");
+            assert_eq!(update(null_mut()), (true, false, None));
+            assert_eq!(update(-1isize as HICON), changed, "failed CopyIcon ends the blink");
+            assert_eq!(visible(), good);
+
+            // Legacy monochrome icons use an AND mask and XOR bitmap. Both have zero alpha.
+            let mono = |mask: u8| CreateIcon(null_mut(), 16, 16, 1, 1, [mask; 32].as_ptr(), [0; 32].as_ptr());
+            let transparent = mono(255);
+            let black = mono(0);
+            assert!(!transparent.is_null() && !black.is_null());
+            assert_eq!(update(transparent), changed);
+            assert!(visible().is_null());
+            recover_blinks(u64::MAX);
+            assert_eq!(update(transparent), (true, false, None));
+            assert_eq!(visible(), good);
+            assert!(!icon_contrast::tray_is_blank(good));
+            assert_eq!(update(black), changed);
+            assert!(!visible().is_null() && visible() != good);
+            DestroyIcon(transparent);
+            DestroyIcon(black);
+            assert_eq!(update(null_mut()), changed);
+            let mut delete = [0u8; TRAY_DATA];
+            delete[4] = 2;
+            delete[16] = 7;
+            assert_eq!(tray_update(&delete), (true, true, None));
+            recover_blinks(u64::MAX);
+            assert!(TAPPS.with_borrow(|t| t.is_empty()));
+            TAPPS.set(previous);
         }
     }
 
@@ -550,7 +605,7 @@ mod tray_cases {
             assert!(!bar.is_null() && !overflow.is_null());
             let prior_bar = BAR.swap(bar as isize, Relaxed);
             let prior_fly = TRAYFLY.replace(overflow);
-            TAPPS.set(vec![TIcon { hwnd: bar, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            TAPPS.set(vec![TIcon { hwnd: bar, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0,
                 hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), overflow_key: "7:fixture".into() }]);
             let query = |op: u32| {
                 let mut data = [0; 40];
@@ -683,7 +738,7 @@ mod tray_cases {
         profile::set_tray_rule("muted-app.exe", Some(TrayRule::Hidden)).unwrap();
 
         let mk = |uid, key: &str| TIcon {
-            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0,
             hidden: false, standard_tip: false, tip: key.into(), key: key.into(), overflow_key: format!("{uid}:{key}"),
         };
         let prev_apps = TAPPS.replace(vec![mk(1, "pinned-app.exe"), mk(2, "drawer-app.exe"), mk(3, "muted-app.exe")]);

@@ -3,7 +3,8 @@
 mod glass;
 mod pages;
 use glass::{
-    GlassTokens, argb, draw_bordered_pill, draw_glass_card, draw_soft_shadow, draw_top_catchlight,
+    GlassTokens, argb, draw_bordered_pill, draw_card_footer_band, draw_corner_glow,
+    draw_glass_card, draw_soft_shadow, draw_top_catchlight, draw_vertical_accent_bar,
     fill_gradient_round, glass_tokens,
 };
 use pages::*;
@@ -201,7 +202,8 @@ pub(in crate::fly) unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::S
     let (f_semi, _f_head, f_gs, f_label, f_tiny) = (font(face, 13, 600), font(face, 18, 700), font(gface, 11, 400), font(face, 12, 600), font(face, 11, 400));
     let f_hero = font(face, 40, 300); // airy light display weight for Weather hero temp
     let f_glyph_sm = font(gface, 13, 400); // refined compact action glyphs matching V2 13px icons
-    let f_serif = canvas.font("SimSun", sc(15), 400);
+    let f_serif = canvas.font("SimSun", sc(16), 400);
+    let f_serif_sm = canvas.font("SimSun", sc(14), 400);
     let f_seal = canvas.font("KaiTi", sc(11), 600);
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -213,7 +215,7 @@ pub(in crate::fly) unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::S
         Kind::Wifi => paint_wifi(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
-        Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_glyph_sm, f_semi, f_title, f_label, f_hero, f_big, f_tiny, f_serif, f_seal),
+        Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_glyph_sm, f_semi, f_title, f_label, f_hero, f_serif_sm, f_tiny, f_serif, f_seal),
         Kind::Notes => paint_notes(dc, f_txt, f_small, f_glyph, f_title, f_semi, f_tiny),
     }
     winrust_common::dwrite::finish_text_frame();
@@ -336,8 +338,8 @@ fn small_text_on_the_lit_row_is_readable_in_every_style() {
     };
     for p in PALS.iter() {
         let card = if luminance(p.bg) > 0.4 { rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) };
-        let hovered = mix(mix(card, p.accent, 0.2), p.text, 0.05); // as `paint_menu` draws the current row under the pointer
-        let (a, b) = (luminance(lit_dim(p.dim, p.text)), luminance(hovered));
+        let base = mix(card, p.accent, if luminance(p.bg) > 0.4 { 0.15 } else { 0.18 });
+        let (a, b) = (luminance(lit_dim(p.dim, p.text)), luminance(base));
         let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(contrast >= 4.5, "{contrast:.2} with the accent {:06x}", p.accent);
     }

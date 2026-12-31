@@ -3,6 +3,55 @@
 use super::*;
 use super::order::overflow_key;
 
+const WXWORK: &str = "wxwork.exe";
+
+/// The first registration after TaskbarCreated can itself be the off frame.
+/// Bind the worker result to the owner and slot, never a mutable position in TAPPS.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct MissingIcon {
+    hwnd: usize,
+    pid: u32,
+    uid: u32,
+    guid: [u8; 16],
+}
+
+impl MissingIcon {
+    fn of(x: &TIcon) -> Option<Self> {
+        (x.icon.is_null() && !x.hidden && x.pid != 0 && x.key.eq_ignore_ascii_case(WXWORK))
+            .then_some(Self { hwnd: x.hwnd as usize, pid: x.pid, uid: x.uid, guid: x.guid })
+    }
+
+    /// STA only. A tray callback window need not have a corresponding taskbar button.
+    pub(crate) unsafe fn load(self, px: i32) -> HICON {
+        let hwnd = self.hwnd as HWND;
+        if window_pid(hwnd) != self.pid { return null_mut(); }
+        let exe = exe_of(hwnd);
+        if !exe.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(WXWORK)) { return null_mut(); }
+        let mut icon = item_icon(&exe, px);
+        if icon.is_null() {
+            ExtractIconExW(wide(&exe).as_ptr(), 0, null_mut(), &mut icon, 1);
+        }
+        icon
+    }
+
+    /// The service still owns its handle. Never overwrite an app-supplied image
+    /// that arrived while the worker was reading the executable.
+    pub(crate) unsafe fn fill(self, icon: HICON) {
+        if icon.is_null() || window_pid(self.hwnd as HWND) != self.pid { return; }
+        let filled = TAPPS.with_borrow_mut(|icons| {
+            let index = icons.iter().position(|x| Self::of(x) == Some(self))?;
+            let x = &mut icons[index];
+            if !update_icon(x, icon) { return None; }
+            x.blink = tray_icon::Blink::Recovered;
+            Some(index)
+        });
+        if let Some(index) = filled {
+            proc::invalidate_frame(index);
+            settings::tray_changed();
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn hidden_line(content: &str, guid: &[u8; 16], exe: &str) -> bool {
     let hex: String = guid.iter().map(|b| format!("{b:02x}")).collect();
@@ -55,6 +104,30 @@ fn balloon(d: &[u8], name: &str) -> Option<notif::Note> {
     (!text.is_empty()).then(|| notif::Note { id: 0, aumid: String::new(), app, text })
 }
 
+/// Only replace the owned handle with a usable image. During a blink it stays available
+/// for recovery and for Studio's static snapshot, even when visible_icon() is null.
+unsafe fn update_icon(x: &mut TIcon, raw: HICON) -> bool {
+    if raw.is_null() {
+        return !x.icon.is_null() && x.blink.hide(now_ms());
+    }
+    let copy = CopyIcon(raw);
+    if copy.is_null() {
+        let was_off = x.blink.off();
+        x.blink.show();
+        return was_off;
+    }
+    // WXWork can use a transparent bitmap for the off frame. Keep the pixel
+    // check out of other apps' high-frequency animation updates.
+    if x.key.eq_ignore_ascii_case(WXWORK) && icon_contrast::tray_is_blank(copy) {
+        DestroyIcon(copy);
+        return !x.icon.is_null() && x.blink.hide(now_ms());
+    }
+    x.blink.show();
+    icon_contrast::destroy_tray_icon(x.icon);
+    x.icon = copy;
+    true
+}
+
 /// Any process may send this (the bar lets WM_COPYDATA through UIPI), so a short payload is dropped here as well as by the
 /// caller: with panic = "abort" one bad slice would end the bar (#423). Tells `(accepted, changed)`: what Shell_NotifyIcon
 /// answers its caller, and whether what the bar draws changed (an icon added, removed or replaced, or its visibility), so
@@ -84,6 +157,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
     let (mut changed, mut tip_changed, mut said) = (false, None, None);
     let mut frame = None;
     let mut supplied_icon = false;
+    let mut missing_icon = None;
     let ok = TAPPS.with_borrow_mut(|t| {
         // A GUID icon is identified by its GUID alone: H.NotifyIcon (Wave Link) sends modify, set version and delete
         // with hWnd = 0 and uID = 0. Without a GUID, window and id identify the icon.
@@ -136,7 +210,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                             j
                         } else {
                             let overflow_key = overflow_key(t, &exe, uid, guid, h);
-                            t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: n.to_string(), overflow_key });
+                            t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), blink: Default::default(), cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: n.to_string(), overflow_key });
                             changed = true;
                             t.len() - 1
                         }
@@ -154,25 +228,9 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                     x.cb = u(24);
                 }
                 if flags & 2 != 0 {
-                    // hIcon = 0 is the off half of a blink, not a no-op (#622)
-                    let raw = u(28) as i32 as isize as HICON;
-                    let ic = if raw.is_null() { null_mut() } else { CopyIcon(raw) };
-                    match tray_icon::icon_frame(!x.icon.is_null(), raw.is_null(), !ic.is_null()) {
-                        tray_icon::IconFrame::Clear => {
-                            icon_contrast::destroy_tray_icon(x.icon);
-                            x.icon = null_mut();
-                            changed = true;
-                        }
-                        tray_icon::IconFrame::Show => {
-                            supplied_icon = x.icon.is_null();
-                            if !x.icon.is_null() {
-                                icon_contrast::destroy_tray_icon(x.icon);
-                            }
-                            x.icon = ic;
-                            changed = true;
-                        }
-                        tray_icon::IconFrame::Keep => {}
-                    }
+                    let missing = x.icon.is_null();
+                    changed |= update_icon(x, u(28) as i32 as isize as HICON);
+                    supplied_icon = missing && !x.icon.is_null();
                 }
                 if op == 0 || flags & (4 | 0x80) != 0 {
                     if x.standard_tip != (flags & 0x80 != 0) { tip_changed = Some(i); }
@@ -196,12 +254,16 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                 }
                 // TaskbarCreated can prompt an owner to resend NIM_ADD for its
                 // existing slot. An exact match has the same geometry as MODIFY.
+                if op == 0 || was_hidden != x.hidden {
+                    missing_icon = MissingIcon::of(x);
+                }
                 if pos.is_some() && same_owner && was_hidden == x.hidden && changed { frame = Some(i); }
                 true
             }
             _ => true,
         }
     });
+    if let Some(request) = missing_icon { icon_service::request_tray(request, sc(tray_px())); }
     if let Some(note) = said {
         shared::spawn(move || {
             if notif::welcome() {

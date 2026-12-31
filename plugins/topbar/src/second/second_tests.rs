@@ -117,6 +117,41 @@ fn pinned_apps_keep_their_slot_on_each_bar() {
 }
 
 #[test]
+fn a_secondary_pin_only_targets_windows_on_its_own_monitor_unless_mirrored() {
+    let [bar, primary, local, moved]: [HWND; 4] = [1, 2, 3, 4].map(std::ptr::without_provenance_mut);
+    let monitor = |w| if w == bar || w == local { M as HMONITOR } else { O as HMONITOR };
+    let mut idle = vec![primary];
+    filter_windows(&mut idle, bar, true, monitor);
+    assert!(idle.is_empty());
+    let mut running = vec![local, moved];
+    filter_windows(&mut running, bar, true, monitor);
+    assert_eq!(running, [local]);
+    let mut mirrored = vec![primary, local];
+    filter_windows(&mut mirrored, bar, false, |_| panic!("mirroring needs no monitor lookup"));
+    assert_eq!(mirrored, [primary, local]);
+}
+
+#[test]
+fn regroup_after_reposition_or_unplug_keeps_an_unpinned_window_visible_once() {
+    let main = monitor_key([0, 0, 1920, 1080]);
+    let right = monitor_key([1920, 0, 3840, 1080]);
+    let left = monitor_key([-1920, 0, 0, 1080]);
+    let app = 2 as HWND;
+    let button = |wins| Btn { pin: None, wins, mon: 0, title: String::new() };
+    let project = |on| buttons::by_monitor(vec![button(vec![]), button(vec![app])], main, |_| on);
+    let visible = |(btns, primary): &(Vec<Btn>, usize), secondary: Option<isize>| {
+        let entries: Vec<_> = btns.iter().map(|b| e(b.mon, b.pin, !b.wins.is_empty())).collect();
+        let other = secondary.map(|mon| pick(&entries, Some(mon), false, false)).unwrap_or_default();
+        (0..*primary).chain(other).filter(|&i| btns[i].wins.contains(&app)).count()
+    };
+    let old = project(right);
+    assert_eq!(visible(&old, Some(right)), 1);
+    assert_eq!(visible(&old, Some(left)), 0); // moving the bar alone leaves a stale monitor key
+    assert_eq!(visible(&project(left), Some(left)), 1);
+    assert_eq!(visible(&project(main), None), 1);
+}
+
+#[test]
 fn without_pins_only_the_idle_ones_go() {
     // mirrored: the running pin stays, both idle ones go
     assert_eq!(pick(&mirrored(), None, false, true), [0, 2, 3]);

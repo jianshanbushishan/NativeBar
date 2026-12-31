@@ -15,13 +15,15 @@
 - **`topbar`**（`plugins/topbar`）：纯原生 Win32 任务栏。
   - **自由布局**：支持底/顶/左/右四边停靠、悬浮 Dock 模式、智能自动隐藏（仅窗口遮挡时隐藏）以及多显示器独立任务栏。
   - **4 套核心风格、12 套主题配色与三态 AutoDark**：内置 `Normal`、`Dock`、`Win11Light`、`Win11Dark` 与 12 套精选色板，支持固定主题、跟随系统（含防回声保护）与定时切换（按所选城市离线推算日出日落或自定义时刻），并支持任务栏、开始菜单、日历通知三路独立半透明调节。
-  - **内置原生态弹层与任务栏工具**：开始菜单（固定应用、分组、Bento 信息卡片——天气、案头一诗、番茄专注、今日待办、正在播放——即时搜索、所有应用、电源栏）、任务栏常驻**便笺**（默认在左侧，可在 Studio 中配置位置/隐藏，支持 `Win+Alt+N` 快捷键、与任务栏 12 套主题一致的纸色、可贴到桌面的悬浮便利贴——拖拽/缩放/折叠/置顶/清单模式，升级自动迁移旧 `topbar-note.txt`）、任务栏**番茄钟倒计时**（番茄图标 + 实时 `MM:SS` 剩余时间，左键开始/暂停，可在 Studio 中开关）、快捷设置（Wi-Fi、蓝牙、音量与混音器、亮度、媒体控制、三态 AutoDark 分体磁贴）、日历与通知中心（含离线农历/24 节气与勿扰模式）。
+  - **内置原生态弹层与任务栏工具**：开始菜单（固定应用、分组、Bento 信息卡片——天气、案头一诗、番茄专注、今日待办、正在播放——即时搜索、所有应用、电源栏）、任务栏常驻**便笺**（默认在左侧，可在 Studio 中配置位置/隐藏，支持 `Win+Alt+N` 快捷键、与任务栏 12 套主题一致的纸色、可贴到桌面的悬浮便利贴——拖拽/缩放/折叠/置顶、鼠标点选拖选、轻量富文本与实时 Markdown 渲染，升级自动迁移旧 `topbar-note.txt`）、任务栏**番茄钟倒计时**（番茄图标 + 实时 `MM:SS` 剩余时间，左键开始/暂停，可在 Studio 中开关）、快捷设置（Wi-Fi、蓝牙、音量与混音器、亮度、媒体控制、三态 AutoDark 分体磁贴）、日历与通知中心（含离线农历/24 节气与勿扰模式）。
+  - **任务栏右键菜单**。右键单击应用图标或任务栏空白处，鼠标悬停或键盘选中的整行会使用任务栏主题的强调色。移到窗口行的「×」上时，整行保持高亮，关闭按钮单独反色。即使菜单单独设置了深浅外观，高亮和勾选标记也会跟随任务栏配色，并自动调整明暗以保持清晰。
+  - **通知预览**。同一应用的多条通知如果因相同的长开头而难以区分，日历面板会用省略号缩短共同部分，优先显示不同的内容。每条通知仍可单独查看和关闭。
   - **中国大陆节假日**。简体中文日历用浅红底和「休」标出放假日，用灰色「班」标出调休上班日。点击日期查看安排。内置 2024–2027 年数据，每天在后台检查[中国政府网](https://www.gov.cn/zhengce/zuixin/)的年度通知，离线时保留已验证的安排。[更新和缓存说明](docs/calendar-days.md)
-  - **开始菜单操作**。打开开始菜单后直接键入应用名称，或选择“所有应用”。用 ↑/↓ 选择，Enter 打开，Esc 返回。短屏可用滚轮或 Page Up / Page Down 滚动正文。天气卡片标出城市当地的观测时间，离线缓存最多保留 24 小时用于显示。
+  - **开始菜单操作**。开始菜单底部电源栏和右键菜单（Win+X）中，“注销”紧跟在“锁定”之后，点击后需确认。打开开始菜单后直接键入应用名称，或选择“所有应用”。用 ↑/↓ 选择，Enter 打开，Esc 返回。对于能识别的 MSIX 应用，开始菜单使用 Windows 注册的应用 ID 固定，应用更新后仍可打开。这类固定项的右键菜单不显示“打开文件所在位置”。固定应用和分组中对比度不足的单色图标会随背景深浅自动调整，彩色图标保留原色。短屏可用滚轮或 Page Up / Page Down 滚动正文。天气卡片标出城市当地的观测时间，离线缓存最多保留 24 小时用于显示。
   - **天气与空气质量**。WinRust 使用所选城市的坐标向 [Open-Meteo](https://open-meteo.com/en/docs) 查询天气。预报获取失败时，自动向 [wttr.in](https://github.com/chubin/wttr.in) 查询每三小时的预报，无需密钥。
   - **内地空气质量**。WinRust 按城市查询[中国环境监测总站](https://www.cnemc.cn/sssj/)发布的数据，显示距所选坐标 25 公里内最近有效站点的“实测AQI”。卡片单独标出站名和观测时间（北京时间），单站读数可能与全市汇总值不同。无法取得两小时内的有效实测数据时，卡片显示“国标AQI ≈”，用 [Open-Meteo 提供的 CAMS 模型数据](https://open-meteo.com/en/docs/air-quality-api)按相邻整点浓度均值和 [HJ 633—2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144441.shtml) 估算。其他地区显示美标 AQI，空气数据缺失时显示“—”。
   - **案头一诗**在每次打开开始菜单时随机选取一首离线诗词，避开上次显示的那一首。菜单打开后，点击换一首按钮可继续切换。
-  - **便笺**会在停止输入约 250 毫秒后保存。读取或保存失败时，点击便笺列表上方的提示即可重试。如果编辑、粘贴或转换清单会使标题超过 80 个字符，或正文超过 4,000 个字符（含清单标记），便笺会保留原文。任务栏空间不足时会先临时隐藏番茄钟，再隐藏便笺。此时仍可用 `Win+Alt+N` 打开便笺，个人设置保持不变。
+  - **便笺**支持鼠标点选定位光标、拖选、双击选词、三击选段、`Shift`/`Ctrl` 方向键选区、选区感知 `Ctrl+C`/`Ctrl+X`/`Ctrl+V`、窗口内右键菜单、按便笺独立的文本撤销/重做（`Ctrl+Z`/`Ctrl+Y`）、精简行内格式工具栏（`B`/`I`/`U`/`S`/高亮/`Tx` 及拖选悬浮格式条、`MD` 速查）与实时 Markdown 渲染（`# ` 标题、`[] ` / `[x] ` 可勾选待办、`- ` 无序列表、`1. ` 有序列表、`> ` 引用与 `` `行内代码` ``）。便笺会在停止输入约 250 毫秒后保存。读取或保存失败时，点击便笺列表上方的提示即可重试。如果编辑、粘贴或转换会使标题超过 80 个字符，或正文超过 4,000 个字符（含 Markdown 标记），便笺会保留原文。任务栏空间不足时会先临时隐藏番茄钟，再隐藏便笺。此时仍可用 `Win+Alt+N` 打开便笺，个人设置保持不变。
   - **便笺透明度**。在 Studio → 外观与半透 → 半透明设置中，分别调节**便笺弹窗**和**桌面便利贴**的不透明度。两项范围均为 55%–100%，默认 100%。桌面设置对所有悬浮便利贴生效。快捷预设会保留这两项设置。Windows 高对比度模式下两者均保持不透明。
   - **保存与更新**。Studio 会合并保存期间的连续编辑。遇到保存错误时可重试或放弃草稿。更新程序会等待写入完成，超时后请先检查 Studio 和便签的保存状态，再重试更新。已安装但暂停时，可在安装器主页恢复任务栏。
   - **窗口管理与托盘**：DWM 实时窗口预览（含媒体/缩略图工具栏）、Jump List、任务栏拖拽放置（OLE）、托盘三态动态路由（`Bar` / `Overflow` / `Hidden`）、Win+X 菜单。
@@ -42,7 +44,7 @@
 需要 Windows x64/ARM64 及 Rust 1.95+（edition 2024）。
 
 ```powershell
-# 构建 topbar.exe 与 reshell.exe 到 payload\，并打包进 target\release\plugin-launcher.exe
+# 构建 topbar.exe 与 reshell.exe，并在 target\release 生成两个独立单文件安装器
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 
 # 运行 clippy（警告视为错误）与全部单元/集成测试
@@ -56,6 +58,14 @@ python -X utf8 scripts/check-adr-lines.py
 
 ### 当前用户安装（推荐）
 
+在文件资源管理器中双击 **`WinRust-Setup.exe`**，无需管理员权限，也无需联网或解压。尚未安装时，可直接安装或选择 15 分钟沙盒试用。试用到期会恢复 Windows 任务栏，点击**保留体验并正式安装**可沿用试用设置。
+
+再次运行同一个 EXE，即可更新、修复、暂停、恢复或卸载。安装器会识别已有 ZIP 版，沿用 `%LOCALAPPDATA%\Programs\WinRust\topbar` 目录。若 `topbar.exe` 和 `reshell.exe` 中有一个丢失，选择**立即热更新**即可补齐文件并保留设置。卸载保留个人设置和便笺。若操作中断，请用同一账户重新运行 EXE 并选择恢复。源码构建产物位于 `target\release\WinRust-Setup.exe`。
+
+**登录启动**　EXE 和 ZIP 版都会为当前用户注册两个普通权限的计划任务 `WinRust.topbar.<SID>` 和 `WinRust.reshell.<SID>`，登录时立即触发，不设置延迟。更新或修复旧版时，两项都验证成功后才移除原有 Run 启动项。若注册失败，安装器会清理已创建的任务，改用当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 启动两项。手动禁用的任务会保持禁用。如果无法核实已有任务，安装器会停止并提示检查。任务栏仍需等待 Explorer 就绪后才显示。
+
+### 可选的 ZIP 包与脚本
+
 解压 `WinRust-user.zip` 后运行 `Install.cmd`，以后用同一入口更新。`Preview.cmd` 预览目标位置和机器版冲突，`Uninstall.cmd` 卸载用户版并保留设置。源码用户可用 `scripts\package-user.ps1` 生成安装包，也可在仓库根目录依次按需执行预览、安装或更新、卸载命令。
 
 ```powershell
@@ -64,7 +74,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 to
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 topbar -Uninstall
 ```
 
-脚本将主栏和守护程序安装到 `%LOCALAPPDATA%\Programs\WinRust\topbar`，通过当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 登录启动。它不请求管理员权限。若已有机器版或遗留的同名登录任务，脚本会停止。迁移时请先用原安装器卸载机器版并保留设置，这一步可能需要一次管理员授权。更新中断后保留目录及备份，再次运行脚本恢复。
+脚本使用与 EXE 相同的安装目录和登录启动方式，不请求管理员权限。若已有机器版或冲突的登录任务，脚本会停止。迁移时请先用原安装器卸载机器版并保留设置，这一步可能需要一次管理员授权。更新中断后保留目录及备份，再次运行脚本恢复。
 
 ### 旧机器版与沙盒
 
@@ -98,13 +108,43 @@ plugin-launcher recover
 - 时钟默认跟随 Windows；切换显示秒数只影响 Topbar。
 - 试用中的设置、待办和专注次数保存在独立目录。Windows 任务栏固定项在试用期间只读，缺少快捷方式文件的项目可能不会显示。休眠唤醒后，过期提醒会显示原定时间，番茄钟会计入已过去的时间。
 
+### Windows 模式
+
+打开 **WinRust Studio → 习惯与系统 → Windows 模式**。精简模式和独立 Shell 默认关闭，可分别启用和还原。更改后请注销并重新登录。试用和预览不可操作，导入配置、出厂重置和 Ctrl+Z 不改变系统模式。
+
+**精简模式**需要管理员批准，影响本机所有用户。用户版需使用安装账户确认 UAC。它禁用 [Windows 搜索界面](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-search#disablesearch)、[文件资源管理器窗口预加载](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-fileexplorer#disablefileexplorerprelaunch)和[小组件](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests)。各项支持情况取决于系统版本，搜索策略需要 Windows 11 22H2 或更高版本，窗口预加载策略需要 24H2 26100.8099 或更高版本。不会卸载 WebView2、停用输入法或强制结束系统进程，也不保证相关进程消失。
+
+首次启用时，三项策略和原值备份（`HKLM\SOFTWARE\WinRust\LiteMode`）一起提交。点击精简模式右侧的**还原**可恢复原值，包括原先未设置的情况。若其他工具改过其中某项，保留该项当前值。卸载前请先还原。
+
+**原生开始菜单减负**是精简模式下的 Windows 11 可选项，默认关闭。启用精简模式后，点击该行的**启用**，无需再次授权 UAC。它只为当前用户隐藏 Windows 开始菜单中的[推荐或最近区域](https://www.elevenforum.com/t/add-or-remove-recommended-section-on-start-menu-in-windows-11.21508/)、[最近添加的应用](https://www.elevenforum.com/t/add-or-remove-recently-added-apps-on-start-menu-in-windows-11.1157/)和[个性化提示](https://winhancesoftware.org/docs/features/customizations/start-menu/)。可隐藏的内容取决于 Windows 版本和开始菜单布局。它保留 WinRust 开始菜单、文件资源管理器和跳转列表的最近文件设置，不阻止 `StartMenuExperienceHost.exe` 预加载，也不保证降低内存占用。
+
+**原生资源管理器减负**是另一项默认关闭的 Windows 11 选项。启用精简模式后，点击该行的**启用**，无需再次授权 UAC。资源管理器默认打开[此电脑](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows)，主页隐藏最近文件、常用文件夹和[云端内容与推荐](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows)，并收起[预览](https://www.elevenforum.com/t/show-or-hide-preview-pane-in-file-explorer-in-windows-11.1776/)和[详细信息](https://www.elevenforum.com/t/show-or-hide-details-pane-in-file-explorer-in-windows-11.1774/)窗格。保留缩略图、文件历史记录和现有 Shell。WinRust 不会重启 Explorer 或定时清理内存。实际效果取决于 Windows 版本和使用习惯，内存占用未必下降。
+
+两个减负项只影响当前用户，分别备份到 `HKCU\Software\WinRust\LiteMode` 下的 `NativeStart` 和 `NativeExplorer`。还原全机精简设置不会撤销它们。卸载前请分别点击相应行的**还原**。WinRust 会还原原值（包括原先未设置的项），保留外部更改。若后来切换了窗格，保留当前窗格选择。
+
+**独立 Shell（实验）**仅供普通权限的当前用户安装版，建议先在独立测试账户使用。点该行的**启用…**并确认替换 Explorer 后，将为当前用户设置 `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell`，由 ReShell 在下次登录时启动并监护任务栏和桌面。已有自定义 Shell 或相关策略时不会覆盖。桌面支持多屏壁纸、自动排列图标、键盘导航和基础右键菜单，暂不支持自由拖动图标和完整外壳扩展。文件夹等操作仍可能调用 Explorer。
+
+**登录自启**　桌面和任务栏就绪后，ReShell 以普通用户权限处理当前用户和计算机的 `Run` 项，以及个人和公共启动文件夹。仅支持本地固定磁盘上的普通 `.exe` 和直接指向这类程序的 `.lnk`。会检查启动项禁用状态和策略，按程序路径与参数去重，并跳过 `RunOnce`、常见脚本宿主、安装器和请求提权的快捷方式。安全模式或登录时按住 Shift 可跳过这一步。其他计划任务由 Windows 管理，不参与此次去重。
+
+**独立 Shell 中的文件浏览**　WinRust 会自动查找已安装的 Arke，优先用它打开桌面和开始菜单中的文件夹、回收站，以及 Win+E 和 Win+X 菜单中的文件资源管理器。“此电脑”和 Win+E 遵循 Arke 的新窗口设置。“打开文件所在位置”会在 Arke 中选中目标。若未找到 Arke、启动失败或定位请求失败，WinRust 会交给系统默认程序打开相应文件夹，此时可能不会选中目标。此行为仅限独立 Shell 会话，不改 Windows 文件关联或普通任务栏模式的快捷键。
+
+**任务视图与工作区**　按 Win+Tab、在触控板上滑打开任务视图，或点击任务视图按钮。用方向键和 Enter 切换当前工作区内各显示器上的窗口。选择“管理桌面…”可新建、切换或关闭工作区，“移动窗口…”可将选定窗口移到已有或新工作区。右击任务视图按钮可直接管理桌面，滚轮可切换。Win+Ctrl+D 新建，Win+Ctrl+←/→ 切换，Win+Ctrl+1/2/3 直达，Win+Ctrl+F4 关闭并将窗口并入相邻工作区。
+
+独立 Shell 最多支持 9 个会话内工作区，通过最小化和还原窗口实现，与 Windows 原生虚拟桌面分开。用户已最小化的窗口保持最小化。通过 Alt+Tab 或应用自行还原的窗口会加入当前工作区。退出后不保留分组，异常退出时窗口可能仍处于最小化状态。
+
+**系统快捷键**　Win+S 或 Win+Q 打开应用搜索，Win+A 打开快捷设置，Win+N 打开通知，Win+P 打开投影，Win+I 打开设置，Win+Pause 打开系统信息，Win+U 打开辅助功能显示设置。Win+1 至 Win+9 和 Win+0 对应前十个任务栏按钮。可在 Studio 的快捷键页调整工作区和面板快捷键。
+
+**故障恢复**　ReShell 在启动后每 15 秒检查一次任务栏和桌面。任一窗口无响应时，每 3 秒复查，连续 5 次失败才启动恢复。ReShell 会尝试还原下次登录的 Shell，等待任务栏保存数据，并在确认 Explorer 的桌面和任务栏响应、原生任务栏可见后关闭 WinRust 桌面。若任务栏无法退出，强制关闭前会先征得确认，未保存的便签可能丢失。选择“否”会打开任务管理器并等待任务栏退出。若两次尝试后仍无法确认 Explorer 接管，可以重试或选择“取消”打开任务管理器。
+
+**还原与应急**。更新、暂停或卸载用户版前，请点击独立 Shell 右侧的**还原**并重新登录。独立会话启动超时或子进程异常退出时，ReShell 会尝试撤销设置并启动 Explorer。若无法打开 Studio，按 Ctrl+Shift+Esc 打开任务管理器，在“运行新任务”中以当前用户普通权限运行 `"%LOCALAPPDATA%\Programs\WinRust\topbar\reshell.exe" --restore-shell`，然后重新登录。可单独运行 `explorer.exe` 临时恢复桌面。请勿直接删除安装目录。
+
 ## Topbar 运行权限
 
-Topbar 默认以普通用户权限启动。从旧版自动提权的版本升级时，也会切换为普通权限。仅机器版安装器需要管理员授权。
+Topbar 默认以普通用户权限启动。从旧版自动提权的版本升级时，也会切换为普通权限。机器版安装器和精简模式的策略更改需要管理员授权。
 
 如果点击管理员程序的托盘图标没有反应，可以在 **WinRust Studio → 习惯与系统 → 高级选项与出厂重置 → 以管理员身份运行** 中开启此选项。Windows 可能会请求授权。更改在下次登录时生效，后续更新会保留你的选择。建议平时保持关闭，方便普通权限的截图工具和文件拖放正常工作。
 
-此开关依赖已安装的 Topbar 登录任务。沙盒试用或仅通过注册表 Run 项启动时不可用。导入配置和恢复出厂设置均不会改变此选项。
+此开关仅适用于已配置 Topbar 登录任务的机器版。用户版和沙盒试用均不支持提权。导入配置和恢复出厂设置均不会改变此选项。
 
 ## 许可证
 

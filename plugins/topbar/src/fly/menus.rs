@@ -91,6 +91,14 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
 
 pub(super) mod desktop;
 
+/// Both menu painters use the taskbar accent, adjusted against the menu's own background.
+pub(super) fn menu_highlight(accent: u32, background: u32) -> (u32, u32) {
+    let fill = winrust_ui::ensure_contrast(accent, background, 4.5);
+    let white = rgb(255, 255, 255);
+    let ink = if winrust_ui::contrast_ratio(white, fill) >= 4.5 { white } else { rgb(0, 0, 0) };
+    (fill, ink)
+}
+
 fn show_menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items: Vec<MItem>, desktop: Option<desktop::Look>, pick: impl FnOnce(usize) + 'static) {
     MENU_ADD.set((0, MENU_ADD.get().0));
     let old = detach_for_replace();

@@ -119,8 +119,9 @@ impl Journal {
             }
         }
         if ids[2].is_some() != ids[3].is_some() || (committed && ids[2].is_none()) { return Err(invalid()); }
-        if (intent == Intent::Remove) != ids[2].is_none() || !intent.accepts(ids[0].is_some()) { return Err(invalid()); }
-        Ok(Self { intent, original: [ids[0], ids[1]], payload: [ids[2], ids[3]], desktop: data.to_vec(), committed })
+        let original = [ids[0], ids[1]];
+        if (intent == Intent::Remove) != ids[2].is_none() || !intent.accepts_pair(original) { return Err(invalid()); }
+        Ok(Self { intent, original, payload: [ids[2], ids[3]], desktop: data.to_vec(), committed })
     }
 
     pub(crate) fn discard_unpublished(root: &Path) -> Result<(), String> {

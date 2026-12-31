@@ -266,6 +266,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return; // only whole windows (not carets, cursors, parts of controls)
     }
     center_open_with_once(ev, w);
+    if ev == 0x8001 && startup::standalone() { workspaces::forget(w); }
     let bar = BAR.load(Relaxed) as HWND;
     let known = buttons::model::target(w).is_some();
     if ev == 0x8001 && (!known || bar.is_null()) {
