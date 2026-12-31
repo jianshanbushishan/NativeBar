@@ -1,9 +1,12 @@
 //! Lightweight weather data for the Start Menu card & Studio Location: 8 curated city presets,
-//! 72-city offline gazetteer, async Open-Meteo Geocoding + Forecast via dynamically-loaded
+//! 72-city offline gazetteer, async Open-Meteo + wttr.in via dynamically-loaded
 //! `winhttp.dll` (zero external crate dependencies), local disk cache, and graceful offline fallback.
 
-#[cfg(not(test))]
-use std::ffi::c_void;
+mod provider;
+mod air;
+mod stations;
+use air::AirQuality;
+
 use std::fmt::Write as _;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicBool;
@@ -38,7 +41,7 @@ const PRESET_META: &[(&str, &str, &str)] = &[
 ];
 
 /// Offline gazetteer: `(zh_name, en_or_pinyin, region, lat, lon)` — 72 major domestic & global cities.
-const GAZETTEER: &[(&str, &str, &str, f32, f32)] = &[
+const MAINLAND_CITIES: &[(&str, &str, &str, f32, f32)] = &[
     ("广州", "Guangzhou", "广东", 23.13, 113.26), ("重庆", "Chongqing", "直辖市", 29.56, 106.55), ("天津", "Tianjin", "直辖市", 39.13, 117.20),
     ("苏州", "Suzhou", "江苏", 31.30, 120.59), ("青岛", "Qingdao", "山东", 36.07, 120.38), ("大连", "Dalian", "辽宁", 38.91, 121.61),
     ("厦门", "Xiamen", "福建", 24.48, 118.09), ("长沙", "Changsha", "湖南", 28.23, 112.94), ("郑州", "Zhengzhou", "河南", 34.75, 113.62),
@@ -56,6 +59,8 @@ const GAZETTEER: &[(&str, &str, &str, f32, f32)] = &[
     ("乌鲁木齐", "Urumqi", "新疆", 43.83, 87.62), ("拉萨", "Lhasa", "西藏", 29.65, 91.17), ("大理", "Dali", "云南", 25.61, 100.27),
     ("丽江", "Lijiang", "云南", 26.87, 100.23), ("桂林", "Guilin", "广西", 25.27, 110.29), ("洛阳", "Luoyang", "河南", 34.62, 112.45),
     ("宜昌", "Yichang", "湖北", 30.69, 111.29), ("襄阳", "Xiangyang", "湖北", 32.01, 112.12), ("南昌", "Nanchang", "江西", 28.68, 115.86),
+];
+const OTHER_CITIES: &[(&str, &str, &str, f32, f32)] = &[
     ("香港", "Hong Kong", "中国香港", 22.32, 114.17), ("澳门", "Macau", "中国澳门", 22.20, 113.54), ("台北", "Taipei", "中国台湾", 25.03, 121.57),
     ("高雄", "Kaohsiung", "中国台湾", 22.63, 120.30), ("东京", "Tokyo", "日本", 35.68, 139.69), ("首尔", "Seoul", "韩国", 37.57, 126.98),
     ("新加坡", "Singapore", "新加坡", 1.35, 103.82), ("伦敦", "London", "英国", 51.51, -0.13), ("巴黎", "Paris", "法国", 48.86, 2.35),
@@ -86,7 +91,7 @@ pub(crate) struct WeatherSnapshot {
     pub(crate) low: i32,
     pub(crate) kind: WeatherKind,
     pub(crate) desc: &'static str,
-    pub(crate) aqi: String,
+    pub(crate) aqi: AirQuality,
     pub(crate) humidity: u8,
     pub(crate) wind: String,
     pub(crate) slots: [(String, i32, WeatherKind); 4],
@@ -134,10 +139,10 @@ fn current_loc_key() -> LocKey {
     LocKey { name, lat_x100: to_x100(lat, 9000.0), lon_x100: to_x100(lon, 18000.0), preset_idx }
 }
 
-struct WeatherCache { loc: LocKey, snap: Option<WeatherSnapshot>, last_fetch: Option<Instant> }
+struct WeatherCache { loc: LocKey, snap: Option<WeatherSnapshot>, next_fetch: Option<Instant> }
 static STATE: Mutex<WeatherCache> = Mutex::new(WeatherCache {
     loc: LocKey { name: String::new(), lat_x100: 0, lon_x100: 0, preset_idx: None },
-    snap: None, last_fetch: None,
+    snap: None, next_fetch: None,
 });
 
 struct GeocodeState { query: String, searching: bool, results: Vec<CityCandidate>, error: Option<&'static str> }
@@ -221,7 +226,7 @@ fn search_offline_ranked(query: &str, limit: usize, max_rank: u8) -> Vec<CityCan
             hits.push((r, false, CityCandidate { name: if zh_ui { zh } else { en }.to_string(), sub: sub.to_string(), lat: c.lat, lon: c.lon, preset_idx: Some(i) }));
         }
     }
-    for &(zh, en, sub, lat, lon) in GAZETTEER {
+    for &(zh, en, sub, lat, lon) in MAINLAND_CITIES.iter().chain(OTHER_CITIES) {
         if let Some(r) = match_rank(&q, zh, en, sub) && r <= max_rank {
             hits.push((r, true, CityCandidate { name: if zh_ui { zh } else { en }.to_string(), sub: sub.to_string(), lat, lon, preset_idx: None }));
         }
@@ -318,7 +323,7 @@ fn sync_autodark_lat(lat_x10: i16) {
 pub(crate) fn on_location_changed() {
     let loc = current_loc_key();
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    st.loc = loc; st.snap = None; st.last_fetch = None;
+    st.loc = loc; st.snap = None; st.next_fetch = None;
     drop(st);
     GEN.fetch_add(1, Relaxed);
     trigger_refresh_if_stale();
@@ -375,7 +380,9 @@ pub(crate) fn snapshot() -> Option<WeatherSnapshot> {
     let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if st.loc != loc { return None; }
     let mut snap = st.snap.clone()?;
-    let age = now().checked_sub(snap.fetched)?;
+    let wall = now();
+    let age = wall.checked_sub(snap.fetched)?;
+    snap.aqi.expire(wall);
     if age > 86400 { return None; }
     snap.live &= age < REFRESH_SECS;
     Some(snap)
@@ -387,21 +394,35 @@ fn now() -> u64 {
 
 const REFRESH_SECS: u64 = 1800;
 
+// Only retry on the existing refresh triggers. A transient outage at startup
+// should not leave the card blank for the whole half-hour interval.
+fn refresh_delay(air: Option<&AirQuality>, fetched: u64) -> u64 {
+    match air {
+        None => 120,
+        Some(AirQuality::Missing) => 600,
+        Some(AirQuality::Station { at, .. }) => at.saturating_add(stations::MAX_AGE).saturating_sub(fetched).clamp(60, REFRESH_SECS),
+        Some(_) => REFRESH_SECS,
+    }
+}
+
 // Preserve the original refresh deadline across a bar restart. A cache hit
 // must not grant the forecast another full interval on every launch.
-fn cached_fetch_time(fetched: u64, wall: u64, at: Instant) -> Option<Instant> {
+fn cached_deadline(fetched: u64, wall: u64, at: Instant, delay: u64) -> Option<Instant> {
     let age = wall.checked_sub(fetched)?;
-    if age >= REFRESH_SECS { return None; }
-    at.checked_sub(Duration::from_secs(age))
+    if age >= delay { return None; }
+    at.checked_add(Duration::from_secs(delay - age))
 }
 
 #[test]
 fn restarting_reuses_only_the_remaining_forecast_interval() {
-    let at = Instant::now() + Duration::from_secs(3600);
-    assert_eq!(cached_fetch_time(100, 100, at), Some(at));
-    assert_eq!(cached_fetch_time(100, 1899, at), Some(at - Duration::from_secs(1799)));
-    assert_eq!(cached_fetch_time(100, 1900, at), None);
-    assert_eq!(cached_fetch_time(101, 100, at), None);
+    let at = Instant::now();
+    assert_eq!(refresh_delay(None, 0), 120);
+    assert_eq!(refresh_delay(Some(&AirQuality::Missing), 0), 600);
+    let delay = refresh_delay(Some(&AirQuality::ChinaEstimate(37)), 0);
+    assert_eq!(cached_deadline(100, 100, at, delay), Some(at + Duration::from_secs(1800)));
+    assert_eq!(cached_deadline(100, 1899, at, delay), Some(at + Duration::from_secs(1)));
+    assert_eq!(cached_deadline(100, 1900, at, delay), None);
+    assert_eq!(cached_deadline(101, 100, at, delay), None);
 }
 
 pub(crate) fn trigger_refresh_if_stale() {
@@ -411,9 +432,9 @@ pub(crate) fn trigger_refresh_if_stale() {
         let read_disk = {
             let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             if st.loc != loc {
-                st.loc = loc.clone(); st.snap = None; st.last_fetch = None;
+                st.loc = loc.clone(); st.snap = None; st.next_fetch = None;
             }
-            if st.last_fetch.is_some_and(|t| t.elapsed() < Duration::from_secs(REFRESH_SECS))
+            if st.next_fetch.is_some_and(|t| Instant::now() < t)
                 || FETCHING.swap(true, Relaxed) { return; }
             st.snap.is_none()
         };
@@ -424,8 +445,11 @@ pub(crate) fn trigger_refresh_if_stale() {
                 && let Some(cached) = decode_cache(&raw, &loc) {
                 let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 if st.loc == loc {
-                    st.last_fetch = cached_fetch_time(cached.fetched, now(), Instant::now());
-                    fresh = st.last_fetch.is_some();
+                    // Keep old weather caches usable offline, but upgrade immediately when online.
+                    st.next_fetch = if !raw.starts_with("v5\t") { None } else {
+                        cached_deadline(cached.fetched, now(), Instant::now(), refresh_delay(Some(&cached.aqi), cached.fetched))
+                    };
+                    fresh = st.next_fetch.is_some();
                     st.snap = Some(cached);
                     GEN.fetch_add(1, Relaxed);
                 }
@@ -441,12 +465,13 @@ pub(crate) fn trigger_refresh_if_stale() {
 
 #[cfg(not(test))]
 fn refresh_forecast(loc: &LocKey, file: &std::path::Path) {
-    let res = fetch_open_meteo(loc);
+    let res = provider::fetch(loc, winhttp_get);
     let encoded = res.as_ref().map(encode_cache);
     let same = {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         if &st.loc == loc {
-            st.last_fetch = Some(Instant::now());
+            let delay = refresh_delay(res.as_ref().map(|s| &s.aqi), now());
+            st.next_fetch = Instant::now().checked_add(Duration::from_secs(delay));
             if res.is_some() { st.snap = res; }
             else if let Some(old) = &mut st.snap { old.live = false; }
             GEN.fetch_add(1, Relaxed);
@@ -462,9 +487,9 @@ fn cache_sig(name: &str, lat_x100: i32, lon_x100: i32) -> String {
 
 fn encode_cache(s: &WeatherSnapshot) -> String {
     format!(
-        "v3\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{}\t{}\t{}\t{},{},{}\n",
+        "v5\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{}\t{}\t{}\t{},{},{}\n",
         cache_sig(&s.city, s.lat_x100, s.lon_x100), s.temp, s.high, s.low, s.kind as u8, s.humidity,
-        s.wind.replace('\t', " "), s.aqi.replace('\t', " "),
+        s.wind.replace('\t', " "), s.aqi.encode(),
         s.slots[0].1, s.slots[1].1, s.slots[2].1, s.slots[3].1,
         s.fetched, s.observed, s.slots[1].0, s.slots[2].0, s.slots[3].0,
     )
@@ -472,13 +497,13 @@ fn encode_cache(s: &WeatherSnapshot) -> String {
 
 fn decode_cache(raw: &str, want: &LocKey) -> Option<WeatherSnapshot> {
     let f: Vec<&str> = raw.lines().next()?.trim().split('\t').collect();
-    if f.len() != 13 || f[0] != "v3" || f[1] != cache_sig(&want.name, want.lat_x100, want.lon_x100) { return None; }
+    if f.len() != 13 || !matches!(f[0], "v3" | "v4" | "v5") || f[1] != cache_sig(&want.name, want.lat_x100, want.lon_x100) { return None; }
     let (temp, high, low) = (f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?);
     let kind = match f[5].parse::<u8>().ok()? {
         0 => WeatherKind::Clear, 1 => WeatherKind::PartlyCloudy, 2 => WeatherKind::Cloudy,
         3 => WeatherKind::Rain, 4 => WeatherKind::Snow, _ => return None,
     };
-    let (humidity, wind, aqi) = (f[6].parse().ok()?, f[7].to_string(), f[8].to_string());
+    let (humidity, wind, aqi) = (f[6].parse().ok()?, f[7].to_string(), AirQuality::decode(f[8]));
     let nums: Vec<i32> = f[9].split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
     let fetched = f[10].parse().ok()?;
     let hrs: Vec<_> = f[12].split(',').map(str::to_string).collect();
@@ -526,7 +551,7 @@ fn parse_open_meteo_for(json: &str, name: &str, lat_x100: i32, lon_x100: i32, pr
     let slots = [(observed.get(11..16)?.to_owned(), temp, kind), slot(3)?, slot(6)?, slot(9)?];
     Some(WeatherSnapshot {
         city_idx: preset_idx.unwrap_or(0), city: name.to_string(), lat_x100, lon_x100,
-        temp, high, low, kind, desc: kind.label(), aqi: "—".into(), humidity: hum, wind: wind_level(wind_kmh),
+        temp, high, low, kind, desc: kind.label(), aqi: AirQuality::Missing, humidity: hum, wind: wind_level(wind_kmh),
         slots, observed, fetched: now(), live: true,
     })
 }
@@ -646,76 +671,10 @@ fn extract_num(hay: &str, key: &str) -> Option<f32> {
     rest[..end].parse::<f32>().ok()
 }
 
-#[cfg(not(test))]
-fn fetch_open_meteo(loc: &LocKey) -> Option<WeatherSnapshot> {
-    let path = format!(
-        "/v1/forecast?latitude={:.2}&longitude={:.2}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto",
-        loc.lat_x100 as f32 / 100.0, loc.lon_x100 as f32 / 100.0,
-    );
-    let body = winhttp_get("api.open-meteo.com", &path)?;
-    parse_open_meteo_for(&body, &loc.name, loc.lat_x100, loc.lon_x100, loc.preset_idx)
-}
-
-#[cfg(not(test))]
 fn winhttp_get(host: &str, path: &str) -> Option<String> {
-    use windows_sys::Win32::Foundation::FreeLibrary;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    type HInternet = *mut c_void;
-    type FnOpen = unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> HInternet;
-    type FnConnect = unsafe extern "system" fn(HInternet, *const u16, u16, u32) -> HInternet;
-    type FnOpenReq = unsafe extern "system" fn(HInternet, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> HInternet;
-    type FnSend = unsafe extern "system" fn(HInternet, *const u16, u32, *const c_void, u32, u32, usize) -> i32;
-    type FnRecv = unsafe extern "system" fn(HInternet, *mut c_void) -> i32;
-    type FnRead = unsafe extern "system" fn(HInternet, *mut u8, u32, *mut u32) -> i32;
-    type FnTimeout = unsafe extern "system" fn(HInternet, i32, i32, i32, i32) -> i32;
-    type FnClose = unsafe extern "system" fn(HInternet) -> i32;
-
-    let dll_name: Vec<u16> = "winhttp.dll\0".encode_utf16().collect();
-    let hmod = unsafe { LoadLibraryExW(dll_name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if hmod.is_null() { return None; }
-    macro_rules! sym {
-        ($name:literal, $ty:ty) => {{
-            let p = unsafe { GetProcAddress(hmod, concat!($name, "\0").as_ptr()) };
-            if p.is_none() { unsafe { FreeLibrary(hmod); } return None; }
-            unsafe { std::mem::transmute::<_, $ty>(p.unwrap()) }
-        }};
-    }
-    let open = sym!("WinHttpOpen", FnOpen);
-    let connect = sym!("WinHttpConnect", FnConnect);
-    let open_req = sym!("WinHttpOpenRequest", FnOpenReq);
-    let send = sym!("WinHttpSendRequest", FnSend);
-    let recv = sym!("WinHttpReceiveResponse", FnRecv);
-    let read = sym!("WinHttpReadData", FnRead);
-    let set_to = sym!("WinHttpSetTimeouts", FnTimeout);
-    let close = sym!("WinHttpCloseHandle", FnClose);
-
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-    let (ua, whost, wverb, wpath) = (wide("WinRustTopbar/1.0"), wide(host), wide("GET"), wide(path));
-    const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
-    let mut out = Vec::new();
-    unsafe {
-        let sess = open(ua.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
-        if !sess.is_null() {
-            let _ = set_to(sess, 3000, 3000, 3500, 3500);
-            let conn = connect(sess, whost.as_ptr(), 443, 0);
-            if !conn.is_null() {
-                let req = open_req(conn, wverb.as_ptr(), wpath.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
-                if !req.is_null() {
-                    if send(req, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0 && recv(req, std::ptr::null_mut()) != 0 {
-                        let (mut buf, mut got) = ([0u8; 4096], 0u32);
-                        while out.len() < 65_536 && read(req, buf.as_mut_ptr(), buf.len() as u32, &mut got) != 0 && got > 0 {
-                            out.extend_from_slice(&buf[..got as usize]);
-                        }
-                    }
-                    close(req);
-                }
-                close(conn);
-            }
-            close(sess);
-        }
-        FreeLibrary(hmod);
-    }
-    String::from_utf8(out).ok().filter(|s| !s.is_empty())
+    let port = if host == stations::HOST { 18007 } else { 443 };
+    let limit = if host == stations::HOST && path == stations::CITY_LIST { 262_144 } else { 65_536 };
+    crate::https::get(host, path, port, limit, true)
 }
 
 #[cfg(test)]

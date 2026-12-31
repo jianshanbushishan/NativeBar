@@ -61,7 +61,7 @@ fn build_metrics(
     notif_rows: usize,
     note_count: usize,
     reading_note: bool,
-    show_sel_strip: bool,
+    cal_sel_h: i32,
     cd_form_open: bool,
     cd_vis_rows: usize,
 ) -> CalMetrics {
@@ -81,7 +81,6 @@ fn build_metrics(
     let cal_y = if show_notifs { notif_y + notif_h + CARD_GAP } else { PAD };
     let cal_grid_y = cal_y + 112;
     let cal_sel_y = cal_grid_y + 6 * CAL_ROW_H + 2;
-    let cal_sel_h = if show_sel_strip { 24 } else { 0 };
     let cal_h = 112 + 6 * CAL_ROW_H + if cal_sel_h > 0 { cal_sel_h + 8 } else { 6 };
 
     let bottom_y = cal_y + cal_h + CARD_GAP;
@@ -137,7 +136,9 @@ pub(super) fn cal_metrics_for(
     let mut cd_vis_rows = cd_rows.clamp(1, CD_ROWS);
 
     // Gracefully reduce visible rows when monitor height is tight (e.g. 1080p @ 150% DPI).
-    let mut m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, cd_form_open, cd_vis_rows);
+    let strip = if show_sel_strip { 24 } else { 0 };
+    let build = |rows, height, tiles| build_metrics(show_notifs, notif_collapsed, rows, note_count, reading_note, height, cd_form_open, tiles);
+    let mut m = build(notif_rows, strip, cd_vis_rows);
     while m.total_h > avail_h && (notif_rows > 1 || cd_vis_rows > 1) {
         if notif_rows > 1 && !reading_note {
             notif_rows -= 1;
@@ -146,7 +147,12 @@ pub(super) fn cal_metrics_for(
         } else {
             break;
         }
-        m = build_metrics(show_notifs, notif_collapsed, notif_rows, note_count, reading_note, show_sel_strip, cd_form_open, cd_vis_rows);
+        m = build(notif_rows, strip, cd_vis_rows);
+    }
+    // Reserve the second line across date changes so selecting a holiday never moves the grid.
+    // A short screen keeps every existing row and uses the compact single-line holiday text.
+    if show_sel_strip && winrust_common::lang!() == winrust_common::Lang::Zh && m.total_h + 16 <= avail_h {
+        m = build(notif_rows, strip + 16, cd_vis_rows);
     }
     m
 }

@@ -213,6 +213,13 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&wide(u));
             close();
         }
+        a @ (Act::NotesNew | Act::NotesRetry | Act::NotesSearchToggle | Act::NotesSearchInput | Act::NotesFilterAll
+            | Act::NotesFilterColor(_) | Act::NotesOpen(_) | Act::NotesPin(_) | Act::NotesCopy(_)
+            | Act::NotesDelete(_) | Act::NotesUndo | Act::NotesToggleAllDesktop | Act::NotesBack
+            | Act::NotesTitleInput | Act::NotesBodyInput | Act::NotesCheckToggle(_)
+            | Act::NotesCheckEdit(_) | Act::NotesSetColor(_) | Act::NotesModeToggle) => {
+            notes_panel::run_act(FH.get(), a);
+        }
         other => actions_panel::run_panel_act(other, rect, x),
     }
 }

@@ -1,4 +1,4 @@
-//! One background writer for Studio and the clock menu. The bar owns the
+//! One background writer for Studio and taskbar menus. The bar owns the
 //! completion timer so a save also works when no Studio window exists.
 use super::*;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -36,13 +36,16 @@ pub(super) struct Pending {
     job: Request,
     next: Option<Box<draft::Draft>>,
     result: Option<Receiver<Outcome>>,
+    // While a released slider still owns the live desktop alpha, retain the
+    // last committed raw value (including 0, the default) for rollback.
+    desktop_baseline: Option<u32>,
     close: bool,
     stop_trial: bool,
 }
 
 impl Pending {
     fn new(job: Request) -> Self {
-        Self { job, next: None, result: None, close: false, stop_trial: false }
+        Self { job, next: None, result: None, desktop_baseline: None, close: false, stop_trial: false }
     }
 
     fn promote(&mut self) -> bool {
@@ -66,6 +69,44 @@ impl StudioState {
         self.pending_save.as_ref().is_some_and(|p| p.result.is_none())
     }
 
+    pub(super) fn keep_desktop_preview(&mut self, baseline: u32) -> bool {
+        let Some(p) = self.pending_save.as_mut().filter(|p| p.result.is_some()) else { return false };
+        p.desktop_baseline.get_or_insert(baseline);
+        true
+    }
+
+    fn rollback_desktop_preview(&mut self) -> Option<u32> {
+        let committed = self.pending_save.as_mut()?.desktop_baseline.take()?;
+        if let Some((Opt::DesktopNotesOpacity, baseline)) = &mut self.flyout_preview {
+            *baseline = committed;
+        }
+        Some(committed)
+    }
+
+    /// Once undo has been recorded, only publish the newest visible opacity.
+    /// A newer queued release takes precedence over the completed write, and
+    /// a drag still under the pointer takes precedence over either of them.
+    fn project_opacity(&mut self, applied: &mut Applied) {
+        if let Some(p) = &mut self.pending_save && let Some(committed) = p.desktop_baseline {
+            let queued = p.next.as_ref().and_then(|d| d.desktop_opacity());
+            let mut baseline = committed;
+            if let Some((_, value)) = applied.options.iter_mut().find(|(o, _)| *o == Opt::DesktopNotesOpacity) {
+                baseline = *value;
+                if let Some(next) = queued { *value = next; }
+            } else if let Some(next) = queued {
+                // The transaction omits unchanged options. A keyboard step
+                // may have superseded the released preview in the meantime.
+                applied.options.push((Opt::DesktopNotesOpacity, next));
+            }
+            p.desktop_baseline = queued.map(|_| baseline);
+        }
+        if let Some((o, baseline)) = &mut self.flyout_preview
+            && let Some((_, value)) = applied.options.iter_mut().find(|(key, _)| key == o) {
+            *baseline = *value;
+            if let Some((_, pct)) = self.drag_slider { *value = crate::encode_flyout_opacity(pct); }
+        }
+    }
+
     pub(super) fn project_draft(&mut self) {
         if let (Some(p), Some(v)) = (&self.pending_save, &mut self.model) {
             if let Request::Draft(d) = &p.job { d.show(v); }
@@ -74,23 +115,31 @@ impl StudioState {
     }
 
     fn queue(&mut self, action: &StudioAction) -> bool {
-        let Some(v) = &mut self.model else { return false };
+        let mut update = |draft: &mut draft::Draft| {
+            if let Some(v) = &mut self.model {
+                if !draft.update(v, action) { return false; }
+                draft.show(v);
+            } else if let StudioAction::SetOpt(o, value) = *action {
+                // Absolute menu edits need no Studio window or view-model capture.
+                draft.opt(o, value);
+            } else {
+                return false;
+            }
+            true
+        };
         if let Some(p) = &mut self.pending_save {
             let releasing = matches!(action, StudioAction::SetOpacity(..)) && matches!(p.job, Request::Draft(_));
             if !p.editable() && !releasing { return false; }
             if let Some(next) = p.next.as_mut() {
-                if !next.update(v, action) { return false; }
-                next.show(v);
+                if !update(next) { return false; }
             } else {
                 let mut next = Box::<draft::Draft>::default();
-                if !next.update(v, action) { return false; }
-                next.show(v);
+                if !update(&mut next) { return false; }
                 p.next = Some(next);
             }
         } else {
             let mut first = Box::<draft::Draft>::default();
-            if !first.update(v, action) { return false; }
-            first.show(v);
+            if !update(&mut first) { return false; }
             self.pending_save = Some(Pending::new(Request::Draft(first)));
         }
         self.recording_action = None;
@@ -152,6 +201,7 @@ pub(super) unsafe fn retry(studio: &RefCell<StudioState>) {
 
 pub(super) unsafe fn discard(studio: &RefCell<StudioState>) {
     if !studio.borrow().failed_save() { return; }
+    rollback_desktop(studio);
     {
         let mut state = studio.borrow_mut();
         state.pending_save = None;
@@ -159,6 +209,11 @@ pub(super) unsafe fn discard(studio: &RefCell<StudioState>) {
     }
     restore_preview();
     wnd::invalidate();
+}
+
+fn rollback_desktop(studio: &RefCell<StudioState>) {
+    let restore = studio.borrow_mut().rollback_desktop_preview();
+    if let Some(value) = restore { crate::options::set_opt_memory(Opt::DesktopNotesOpacity, value); }
 }
 
 unsafe fn launch(state: &mut StudioState, first: bool) {
@@ -194,6 +249,7 @@ unsafe fn restore_preview() {
     i18n::style::reload();
     repaint_bar_opacity();
     crate::fly::refresh_open_opacity();
+    crate::notes::refresh_opacity();
 }
 
 fn finish_marker(ok: bool) {
@@ -243,17 +299,15 @@ pub(super) unsafe fn check(studio: &RefCell<StudioState>, owner: HWND) {
         (account(&mut state, result), state.hwnd)
     };
     let bar = BAR.load(Relaxed) as HWND;
-    let Some((_job, applied)) = done else {
+    let Some((_job, mut applied)) = done else {
         studio.borrow_mut().pending_save.as_mut().unwrap().result = None;
         finish_marker(false);
+        rollback_desktop(studio);
         restore_preview();
         if !h.is_null() { wnd::invalidate(); }
         return;
     };
-    if let Some((o, baseline)) = &mut studio.borrow_mut().flyout_preview
-        && let Some((_, value)) = applied.options.iter().find(|(key, _)| key == o) {
-        *baseline = *value;
-    }
+    studio.borrow_mut().project_opacity(&mut applied);
     apply(bar, &applied);
     if !h.is_null() { actions::apply_window_frame(h); }
     let pending = {
@@ -261,7 +315,9 @@ pub(super) unsafe fn check(studio: &RefCell<StudioState>, owner: HWND) {
         if state.pending_save.as_mut().unwrap().promote() {
             // Keep the sandbox marker and both deferred-close flags across the batch.
             launch(&mut state, false);
+            let failed = state.failed_save();
             drop(state);
+            if failed { rollback_desktop(studio); }
             if !h.is_null() { wnd::invalidate(); }
             return;
         }
@@ -366,6 +422,117 @@ pub(crate) unsafe fn apply(bar: HWND, applied: &Applied) {
 mod tests {
     use super::*;
 
+    fn desktop_save(baseline: u32, first: u8) -> StudioState {
+        let mut state = StudioState::default();
+        assert!(state.queue(&StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, first)));
+        // A synchronous launch failure must not keep the released preview.
+        assert!(!state.keep_desktop_preview(baseline));
+        state.pending_save.as_mut().unwrap().result = Some(mpsc::channel().1);
+        assert!(state.keep_desktop_preview(baseline));
+        state
+    }
+
+    fn publish_desktop(state: &mut StudioState, committed: u32) -> u32 {
+        let mut applied = Applied { options: vec![(Opt::DesktopNotesOpacity, committed)], ..Default::default() };
+        state.project_opacity(&mut applied);
+        applied.options[0].1
+    }
+
+    #[test]
+    fn desktop_releases_keep_the_latest_preview_until_its_own_commit() {
+        let mut s = desktop_save(0, 85);
+        for (old, pct) in [(85, 70), (70, 55)] {
+            assert!(s.queue(&StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, pct)));
+            assert!(s.keep_desktop_preview(old));
+        }
+        assert_eq!(publish_desktop(&mut s, 85), 55);
+        assert!(s.pending_save.as_mut().unwrap().promote());
+        assert_eq!(publish_desktop(&mut s, 55), 55);
+        assert_eq!(s.rollback_desktop_preview(), None);
+    }
+
+    #[test]
+    fn a_keyboard_step_can_replace_a_queued_preview_even_when_both_writes_are_no_ops() {
+        let mut s = desktop_save(85, 85);
+        assert!(s.queue(&StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, 80)));
+        assert!(s.keep_desktop_preview(85));
+        assert!(s.queue(&StudioAction::StepFlyoutOpacity(Opt::DesktopNotesOpacity, 5)));
+        let mut applied = Applied::default();
+        s.project_opacity(&mut applied);
+        assert_eq!(applied.options, [(Opt::DesktopNotesOpacity, 85)]);
+        assert!(s.pending_save.as_mut().unwrap().promote());
+        s.project_opacity(&mut Applied::default());
+        assert_eq!(s.rollback_desktop_preview(), None);
+    }
+
+    #[test]
+    fn desktop_failure_and_discard_restore_only_the_last_committed_value() {
+        let mut s = desktop_save(0, 85);
+        assert!(s.queue(&StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, 70)));
+        assert!(s.keep_desktop_preview(85));
+        assert_eq!(s.rollback_desktop_preview(), Some(0));
+        assert_eq!(s.rollback_desktop_preview(), None);
+
+        let mut s = desktop_save(0, 85);
+        assert!(s.queue(&StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, 70)));
+        assert!(s.keep_desktop_preview(85));
+        s.flyout_preview = Some((Opt::DesktopNotesOpacity, 70));
+        s.drag_slider = Some((SLIDER_DESKTOP_NOTES, 57));
+        assert_eq!(publish_desktop(&mut s, 85), 57);
+        assert_eq!(s.flyout_preview, Some((Opt::DesktopNotesOpacity, 70)));
+        assert!(s.pending_save.as_mut().unwrap().promote());
+        assert_eq!(s.rollback_desktop_preview(), Some(85));
+        assert_eq!(s.flyout_preview, Some((Opt::DesktopNotesOpacity, 85)));
+        assert_eq!(s.rollback_desktop_preview(), None);
+    }
+
+    #[test]
+    fn commit_during_a_second_drag_advances_the_cancel_baseline_without_moving_the_thumb() {
+        let mut s = StudioState::default();
+        assert!(s.queue(&StudioAction::StepFlyoutOpacity(Opt::DesktopNotesOpacity, -5)));
+        s.flyout_preview = Some((Opt::DesktopNotesOpacity, 0));
+        s.drag_slider = Some((SLIDER_DESKTOP_NOTES, 60));
+        assert_eq!(publish_desktop(&mut s, 95), 60);
+        assert_eq!(s.flyout_preview, Some((Opt::DesktopNotesOpacity, 95)));
+    }
+
+    #[test]
+    fn hide_pomodoro_without_studio_queues_an_absolute_retryable_edit() {
+        let mut state = StudioState::closed();
+        let hide = StudioAction::SetOpt(Opt::HideBarPomo, 1);
+        assert!(actions::is_mutating(&hide));
+        assert!(state.queue(&hide));
+        assert!(state.model.is_none());
+        let mut model = view::StudioViewModel::capture(1.0);
+        model.opts[Opt::HideBarPomo as usize] = 0;
+        let Request::Draft(draft) = &state.pending_save.as_ref().unwrap().job else { panic!() };
+        draft.show(&mut model);
+        assert_eq!(model.opt(Opt::HideBarPomo), 1);
+        assert!(!draft.patch().is_empty());
+        assert!(account(&mut state, Err("write error".into())).is_none());
+        assert!(state.failed_save() && state.undo_stack.is_empty());
+        assert!(!state.queue(&hide));
+    }
+
+    #[test]
+    fn hiding_pomodoro_joins_a_pending_clock_save_without_toggling_back() {
+        let mut state = StudioState::closed();
+        let mut clock = Box::<draft::Draft>::default();
+        clock.clock = Some(clock_format::current().with_seconds(true));
+        let (_tx, result) = mpsc::channel();
+        state.pending_save = Some(Pending { result: Some(result), ..Pending::new(Request::Draft(clock)) });
+        for _ in 0..2 {
+            assert!(state.queue(&StudioAction::SetOpt(Opt::HideBarPomo, 1)));
+        }
+        state.model = Some(view::StudioViewModel::capture(1.0));
+        state.project_draft();
+        assert!(state.view().seconds);
+        assert_eq!(state.view().opt(Opt::HideBarPomo), 1);
+        let pending = state.pending_save.as_mut().unwrap();
+        assert!(pending.promote());
+        assert!(!pending.promote());
+    }
+
     #[test]
     fn delayed_save_keeps_three_steps_and_waits_for_last_commit() {
         let mut state = StudioState::default();
@@ -400,7 +567,7 @@ mod tests {
         let mut s = StudioState::default();
         let v = s.model.as_mut().unwrap();
         v.auto.light_mins = 1410;
-        let original = v.start_prefs.show_note;
+        let original = v.start_prefs.show_media;
         assert!(s.queue(&StudioAction::StepLightMins(30)));
         let (tx, rx) = mpsc::channel();
         s.pending_save.as_mut().unwrap().result = Some(rx);
@@ -408,7 +575,7 @@ mod tests {
             assert!(s.queue(&StudioAction::SetOpacity(SLIDER_START, pct)));
         }
         for _ in 0..2 {
-            assert!(s.queue(&StudioAction::ToggleStartWidget(5)));
+            assert!(s.queue(&StudioAction::ToggleStartWidget(4)));
             assert!(s.queue(&StudioAction::StepLightMins(30)));
         }
         assert!(defer_close(&mut s));
@@ -422,7 +589,7 @@ mod tests {
         s.project_draft();
         assert_eq!(s.view().start_opacity, 87);
         assert_eq!(s.view().auto.light_mins, 60);
-        assert_eq!(s.view().start_prefs.show_note, original);
+        assert_eq!(s.view().start_prefs.show_media, original);
         assert!(s.undo_stack.is_empty());
     }
 

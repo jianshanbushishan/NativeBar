@@ -6,7 +6,7 @@
 
 use super::*;
 use super::start_bento_widgets::{
-    paint_media_card, paint_note_card, paint_poetry_card, paint_pomo_card, paint_todo_card,
+    paint_media_card, paint_poetry_card, paint_pomo_card, paint_todo_card,
 };
 use super::start_weather::paint_weather_card;
 use super::start_tiles::{draw_drag_ghost, draw_pin_tile, draw_stack_on_outline, tile_inset};
@@ -61,7 +61,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     // Left stage: Editorial Weather + Museum Poetry + Precision Pomodoro
     if visible(b.weather) { paint_weather_card(dc, &b, &gt, &g, f_small, f_semi, f_hero, f_tiny); }
     if visible(b.poetry) { paint_poetry_card(dc, &b, &gt, &g, over, f_serif, f_big, f_tiny, f_seal, f_glyph_sm); }
-    if visible(b.pomo) { paint_pomo_card(dc, &b, &gt, &g, f_txt, f_semi, f_tiny); }
+    if visible(b.pomo) { paint_pomo_card(dc, &b, &gt, &g, f_glyph_sm, f_title, f_semi, f_tiny); }
 
     // Right cabin: Open Pinned Apps grid (no heavy enclosing card border!)
     let apps = apps_arc();
@@ -78,7 +78,6 @@ pub(in crate::fly::draw) unsafe fn paint_start(
     // Right cabin: Today's To-Do + Optional Media + Optional Scratchpad
     if visible(b.todo_card) { paint_todo_card(dc, &b, &gt, &g, over, f_small, f_semi, f_label, f_tiny, f_glyph); }
     if visible(b.media_card) { paint_media_card(dc, &b, &gt, &g, f_small, f_semi, f_glyph); }
-    if visible(b.note_card) { paint_note_card(dc, &b, &gt, &g, f_small, f_semi, f_tiny); }
 
     if b.scroll_max > 0 {
         let fy = b.footer_y;

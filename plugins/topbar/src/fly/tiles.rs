@@ -10,6 +10,7 @@ pub(super) fn size(k: Kind) -> (i32, i32) {
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Bt => (360, bt_rows().2),
         Kind::Start => (start_w(), start_h()),
+        Kind::Notes => notes_panel::panel_size(),
         Kind::Menu => (mw(), menu_rows().1),
     }
 }

@@ -190,6 +190,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
 unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work) {
     let today_cal = (now_cal.wYear as i32, now_cal.wMonth as i32, now_cal.wDay as i32);
     if work.minute {
+        cn_holidays::tick(today_cal.0);
         let due_todos = todo::poll_due(today_cal, now_cal.wHour as u8, now_cal.wMinute as u8);
         for item in due_todos {
             let (h, m) = item.reminder.unwrap_or((now_cal.wHour as u8, now_cal.wMinute as u8));
@@ -200,7 +201,7 @@ unsafe fn calendar(now_cal: SYSTEMTIME, work: &scheduler::Work) {
             );
         }
     }
-    if work.pomo {
+    if work.pomo || pomodoro::is_running() {
         if let Some(done) = pomodoro::tick(today_cal) {
             if done.was_focus {
                 if let Some(tid) = done.linked_todo {
@@ -276,7 +277,7 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
         i18n::shortcuts::reload();
         quiet::reload();
     }
-    if work.status || work.clock || work.reconcile { repaint_if_changed(hwnd, true); }
+    if work.status || work.clock || work.reconcile || work.pomo || pomodoro::is_running() { repaint_if_changed(hwnd, true); }
     // Potentially slow shell calls can cross a wall-clock boundary.
     let wall_now = display_now();
     let wall_ms = u32::from(wall_now.wSecond) * 1000 + u32::from(wall_now.wMilliseconds);

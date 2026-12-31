@@ -90,6 +90,9 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 reset_notes();
                 cal_cd_input::reset_on_open();
             }
+            Kind::Notes => {
+                notes_panel::reset_on_open();
+            }
             Kind::Start => {
                 start_bento::reset_on_open();
                 cal_todo_input::reset_on_open();
@@ -116,7 +119,21 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         }
         let (sys_bx, sys_bw) = crate::bar_x_w();
         // screen y of the Start button on a side bar, at the bar's own scale
-        let sys_start_y = if vert() && k == Kind::Start { crate::barmon::top() + crate::bar_layout(crate::BAR.load(Relaxed) as HWND).btn_pos(0) } else { 0 };
+        let sys_start_y = if vert() && k == Kind::Start { crate::barmon::top() + crate::bar_layout(crate::BAR.load(Relaxed) as HWND).btn_pos(0) }
+            else if vert() && k == Kind::Notes {
+                let bar_hw = crate::BAR.load(Relaxed) as HWND;
+                let fallback_y = crate::barmon::top() + crate::barmon::height() / 2;
+                if bar_hw.is_null() { fallback_y } else {
+                    crate::bar_layout(bar_hw).notes.map_or(fallback_y, |(a, b)| crate::barmon::top() + (a + b) / 2)
+                }
+            } else { 0 };
+        let sys_notes_x = if !vert() && k == Kind::Notes {
+            let bar_hw = crate::BAR.load(Relaxed) as HWND;
+            let fallback_x = sys_bx + sys_bw / 2;
+            Some(if bar_hw.is_null() { fallback_x } else {
+                crate::bar_layout(bar_hw).notes.map_or(fallback_x, |(a, b)| sys_bx + (a + b) / 2)
+            })
+        } else { None };
         let class = wide("topbar_fly");
         // with Windows' animation effects off the flyout is there opaque at its place at once
         let animate = winrust_common::motion::enabled();
@@ -139,7 +156,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 let bx = map_coord(sys_bx, sys_mon[0], sys_mon[2], ml, mr);
                 let br = map_coord(sys_bx + sys_bw, sys_mon[0], sys_mon[2], ml, mr);
                 let bw = (br - bx).max(1);
-                let menu_x = map_coord(MENU_X.get(), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
+                let menu_x = map_coord(sys_notes_x.unwrap_or(MENU_X.get()), sys_mon[0], sys_mon[2], ml, mr) - w / 2;
                 ml + flyout_x(k, w, sw, bx - ml, bw, opens_at_left(k), menu_x - ml, sc(8))
             };
             // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
@@ -147,7 +164,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             let fy = if vert() && k == Kind::Menu {
                 let menu_y = map_coord(MENU_X.get(), sys_mon[1], sys_mon[3], mt, mb);
                 (menu_y - h / 2).min(mb - h - sc(8)).max(mt + sc(8))
-            } else if vert() && k == Kind::Start {
+            } else if vert() && matches!(k, Kind::Start | Kind::Notes) {
                 side_start_y(map_coord(sys_start_y, sys_mon[1], sys_mon[3], mt, mb), h, mt, mb, sc(8)) // beside its button (#1641)
             } else if vert() {
                 (mb - sc(8) - h).max(mt + sc(8))
@@ -193,7 +210,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         if k == Kind::Cal { hover_calendar(hw); }
         // Standalone Start also uses the loader's WM_APP_APPS completion notification.
         drop(catalog);
-        if matches!(k, Kind::Start | Kind::Cal) {
+        if matches!(k, Kind::Start | Kind::Cal | Kind::Notes) {
             // The fade changes only opacity and position. Draw the panel before it begins.
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
             if FH.get() != hw || IsWindow(hw) == 0 { return; }

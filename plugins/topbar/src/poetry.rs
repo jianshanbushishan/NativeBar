@@ -1,7 +1,11 @@
-//! Curated offline classical Chinese poetry deck ("案头一诗") for the redesigned Start Menu.
-//! Pure data and state; no network or external assets required.
+//! Curated offline classical Chinese poetry & aphorism deck ("案头一诗") for the Start Menu.
+//! Backed by `poetry_data.tsv` embedded in `.rdata`: zero heap allocation at lookup, no network.
 
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::cell::Cell;
+use std::hash::{BuildHasher, RandomState};
+use std::time::{Duration, Instant};
+
+const RAW: &str = include_str!("poetry_data.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Poem {
@@ -12,124 +16,149 @@ pub(crate) struct Poem {
     pub(crate) note: &'static str,
 }
 
-pub(crate) const POEMS: &[Poem] = &[
-    Poem {
-        lines: ["绿蚁新醅酒，红泥小火炉。", "晚来天欲雪，能饮一杯无？"],
-        dynasty: "唐",
-        author: "白居易 ·《问刘十九》",
-        seal: "冬韵",
-        note: "白描冬暮围炉邀饮，简淡二十字里自有一室融融暖意。",
-    },
-    Poem {
-        lines: ["行到水穷处，坐看云起时。", "偶然值林叟，谈笑无还期。"],
-        dynasty: "唐",
-        author: "王维 ·《终南别业》",
-        seal: "闲适",
-        note: "于行止无碍间照见天地生机，最宜案头静心一读。",
-    },
-    Poem {
-        lines: ["疏影横斜水清浅，", "暗香浮动月黄昏。"],
-        dynasty: "宋",
-        author: "林逋 ·《山园小梅》",
-        seal: "暗香",
-        note: "清浅水色与微茫月影交织，传神写出梅花风骨与清气。",
-    },
-    Poem {
-        lines: ["竹杖芒鞋轻胜马，谁怕？", "一蓑烟雨任平生。"],
-        dynasty: "宋",
-        author: "苏轼 ·《定风波》",
-        seal: "旷达",
-        note: "风雨骤来仍从容徐行，是东坡最温润也最坚定的心境。",
-    },
-    Poem {
-        lines: ["空山新雨后，天气晚来秋。", "明月松间照，清泉石上流。"],
-        dynasty: "唐",
-        author: "王维 ·《山居秋暝》",
-        seal: "清秋",
-        note: "声色静动相映成画，仿佛把山林夜色搬到窗前。",
-    },
-    Poem {
-        lines: ["柴门闻犬吠，风雪夜归人。", "日暮苍山远，天寒白屋贫。"],
-        dynasty: "唐",
-        author: "刘长卿 ·《逢雪宿芙蓉山主人》",
-        seal: "雪夜",
-        note: "以暮雪荒山衬一灯归人，冷冽画境中藏着人间温度。",
-    },
-    Poem {
-        lines: ["采菊东篱下，悠然见南山。", "山气日夕佳，飞鸟相与还。"],
-        dynasty: "晋",
-        author: "陶渊明 ·《饮酒》",
-        seal: "悠然",
-        note: "不求而遇的南山暮色，写尽日常里片刻抽离的自在。",
-    },
-    Poem {
-        lines: ["春风得意马蹄疾，", "一日看尽长安花。"],
-        dynasty: "唐",
-        author: "孟郊 ·《登科后》",
-        seal: "春风",
-        note: "久积之后的轻快舒展，读来仍觉神采飞扬。",
-    },
-    Poem {
-        lines: ["小舟从此逝，江海寄余生。", "长恨此身非我有，何时忘却营营。"],
-        dynasty: "宋",
-        author: "苏轼 ·《临江仙》",
-        seal: "归舟",
-        note: "夜饮临皋、静听江声，于忙碌尘嚣外留一叶清风。",
-    },
-    Poem {
-        lines: ["松风吹解带，山月照弹琴。", "君问穷通理，渔歌入浦深。"],
-        dynasty: "唐",
-        author: "王维 ·《酬张少府》",
-        seal: "松月",
-        note: "松风山月、渔歌远浦，不答而答，余韵绵长。",
-    },
-    Poem {
-        lines: ["醉后不知天在水，", "满船清梦压星河。"],
-        dynasty: "元",
-        author: "唐温如 ·《题龙阳县青草湖》",
-        seal: "星河",
-        note: "水天倒映成梦境，奇崛瑰丽而轻盈无尘。",
-    },
-    Poem {
-        lines: ["晚风庭院落梅初，淡云来往月疏疏。", "玉鸭熏炉闲瑞脑，朱樱斗帐掩流苏。"],
-        dynasty: "宋",
-        author: "李清照 ·《浣溪沙》",
-        seal: "疏月",
-        note: "微风落梅、淡云疏月，一幅清雅静谧的宋代小品。",
-    },
-];
-
-static INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-fn initial_index() -> usize {
-    let (y, m, d) = unsafe {
-        let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
-        (st.wYear as i32, st.wMonth as u32, st.wDay as u32)
-    };
-    let day = crate::lunar::days_from_civil(y, m, d).rem_euclid(POEMS.len() as i32);
-    day as usize
-}
-
-pub(crate) fn index() -> usize {
-    let cur = INDEX.load(Relaxed);
-    if cur < POEMS.len() {
-        return cur;
+const fn count_entries(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let start = i;
+        while i < b.len() && b[i] != b'\n' {
+            i += 1;
+        }
+        let mut end = i;
+        if end > start && b[end - 1] == b'\r' {
+            end -= 1;
+        }
+        if end > start && b[start] != b'#' {
+            count += 1;
+        }
+        if i < b.len() {
+            i += 1;
+        }
     }
-    let init = initial_index();
-    let _ = INDEX.compare_exchange(usize::MAX, init, Relaxed, Relaxed);
-    INDEX.load(Relaxed) % POEMS.len()
+    count
 }
 
-pub(crate) fn current() -> &'static Poem {
-    &POEMS[index()]
+const fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
 }
 
-pub(crate) fn next() -> &'static Poem {
-    let cur = index();
-    let nxt = (cur + 1) % POEMS.len();
-    INDEX.store(nxt, Relaxed);
-    &POEMS[nxt]
+const fn coprime_stride(n: usize) -> usize {
+    if n <= 2 {
+        return 1;
+    }
+    let mut s = n / 4 + 13;
+    while s < n {
+        if gcd(s, n) == 1 {
+            return s;
+        }
+        s += 1;
+    }
+    1
+}
+
+pub(crate) const COUNT: usize = count_entries(RAW);
+const STRIDE: usize = coprime_stride(COUNT);
+
+fn parse_line(line: &'static str) -> Option<Poem> {
+    let mut parts = line.split('\t');
+    let l0 = parts.next()?;
+    let l1 = parts.next()?;
+    let dynasty = parts.next()?;
+    let author = parts.next()?;
+    let seal = parts.next()?;
+    let note = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if [l0, l1, dynasty, author, seal, note].iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(Poem { lines: [l0, l1], dynasty, author, seal, note })
+}
+
+fn raw_lines() -> impl Iterator<Item = &'static str> {
+    RAW.lines().filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+fn raw_entry(raw_idx: usize) -> Poem {
+    raw_lines()
+        .nth(raw_idx)
+        .and_then(parse_line)
+        .or_else(|| raw_lines().find_map(parse_line))
+        .unwrap_or(Poem {
+            lines: ["行到水穷处，坐看云起时。", "偶然值林叟，谈笑无还期。"],
+            dynasty: "唐",
+            author: "王维 ·《终南别业》",
+            seal: "闲适",
+            note: "于行止无碍间照见天地生机，最宜案头静心一读。",
+        })
+}
+
+pub(crate) fn get(slot: usize) -> Poem {
+    if COUNT == 0 {
+        return raw_entry(0);
+    }
+    let raw_idx = ((slot % COUNT) * STRIDE) % COUNT;
+    raw_entry(raw_idx)
+}
+
+// Start, its appreciation popover and its clipboard actions share one UI-thread
+// selection. Parse the TSV only when changing poems, never on animation frames.
+#[derive(Clone, Copy)]
+struct Selection {
+    slot: usize,
+    poem: Poem,
+    copied_at: Option<Instant>,
+}
+
+thread_local! {
+    static CARD: Cell<Option<Selection>> = const { Cell::new(None) };
+}
+
+fn draw_slot(count: usize, previous: Option<usize>, draw: usize) -> usize {
+    if count < 2 { return 0; }
+    // Sample from the remaining slots without retrying if the draw repeats.
+    let Some(last) = previous else { return draw % count };
+    let slot = draw % (count - 1);
+    slot + usize::from(slot >= last)
+}
+
+fn select(slot: usize) -> Poem {
+    let poem = get(slot);
+    CARD.set(Some(Selection { slot, poem, copied_at: None }));
+    poem
+}
+
+pub(crate) fn on_open() {
+    let previous = CARD.get().map(|s| s.slot);
+    let draw = RandomState::new().hash_one(previous) as usize;
+    select(draw_slot(COUNT, previous, draw));
+}
+
+pub(crate) fn current() -> Poem {
+    CARD.get().map_or_else(|| select(0), |s| s.poem)
+}
+
+pub(crate) fn next() -> Poem {
+    let slot = CARD.get().map_or(0, |s| s.slot);
+    select((slot + 1) % COUNT.max(1))
+}
+
+pub(crate) fn mark_copied() {
+    if let Some(mut s) = CARD.get() {
+        s.copied_at = Some(Instant::now());
+        CARD.set(Some(s));
+    }
+}
+
+pub(crate) fn recently_copied() -> bool {
+    CARD.get().and_then(|s| s.copied_at).is_some_and(|at| at.elapsed() < Duration::from_millis(1600))
 }
 
 pub(crate) fn copy_text() -> String {
@@ -140,19 +169,116 @@ pub(crate) fn copy_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
-    fn poems_are_well_formed_and_cycle_cleanly() {
-        assert!(POEMS.len() >= 10);
-        for p in POEMS {
-            assert!(!p.lines[0].is_empty() && !p.lines[1].is_empty());
-            assert!(!p.dynasty.is_empty() && !p.author.is_empty());
-            assert_eq!(p.seal.chars().count(), 2, "seal must be 2 chars: {}", p.seal);
-            assert!(!p.note.is_empty());
+    fn draws_cover_every_poem_except_the_last_one() {
+        assert_eq!(draw_slot(0, None, usize::MAX), 0);
+        assert_eq!(draw_slot(1, Some(0), usize::MAX), 0);
+        for last in [None, Some(0), Some(COUNT / 2), Some(COUNT - 1)] {
+            let expected: Vec<_> = (0..COUNT).filter(|&i| Some(i) != last).collect();
+            let actual: Vec<_> = (0..expected.len()).map(|draw| draw_slot(COUNT, last, draw)).collect();
+            assert_eq!(actual, expected);
         }
-        let first = index();
-        let p2 = next();
-        assert_eq!(p2, &POEMS[(first + 1) % POEMS.len()]);
-        assert!(copy_text().contains(p2.author));
+    }
+
+    #[test]
+    fn opening_and_manual_changes_keep_the_card_and_clipboard_in_sync() {
+        on_open();
+        for _ in 0..20 {
+            let p = current();
+            assert_eq!(copy_text(), format!("{}\n{}\n—— [{}] {}", p.lines[0], p.lines[1], p.dynasty, p.author));
+            mark_copied();
+            assert_eq!(current(), p);
+            let manual = next();
+            assert_ne!(manual, p);
+            assert!(!recently_copied());
+            mark_copied();
+            on_open();
+            assert_ne!(current(), manual);
+            assert!(!recently_copied());
+        }
+    }
+
+    #[test]
+    fn rain_verses_keep_their_original_attributions() {
+        for (verse, dynasty, author) in [
+            ("晴明风日雨干时，", "宋", "杨万里 ·《桑茶坑道中》"),
+            ("半夜灯前十年事，", "唐", "杜荀鹤 ·《旅舍遇雨》"),
+        ] {
+            let p = raw_lines().filter_map(parse_line).find(|p| p.lines[0] == verse).unwrap();
+            assert_eq!((p.dynasty, p.author), (dynasty, author));
+        }
+    }
+
+    #[test]
+    fn poems_are_well_formed_unique_and_cycle_cleanly() {
+        assert_eq!(COUNT, 1000, "expected exactly 1000 entries, got {COUNT}");
+        let lines: Vec<&'static str> = raw_lines().collect();
+        assert_eq!(lines.len(), COUNT);
+
+        let mut seen_l0 = HashSet::new();
+        let mut seen_pair = HashSet::new();
+        let mut by_dynasty: HashMap<&'static str, usize> = HashMap::new();
+        let mut caigentan = 0usize;
+
+        for (i, line) in lines.iter().enumerate() {
+            let p = parse_line(line).unwrap_or_else(|| panic!("bad TSV at raw entry #{i}: {line}"));
+            for (k, field) in [p.lines[0], p.lines[1], p.dynasty, p.author, p.seal, p.note].iter().enumerate() {
+                assert_eq!(*field, field.trim(), "leading/trailing whitespace in entry #{i} field {k}: {field:?}");
+            }
+            assert!(
+                (1..=14).contains(&p.lines[0].chars().count()),
+                "entry #{i} line0 len out of range ({}): {}",
+                p.lines[0].chars().count(),
+                p.lines[0]
+            );
+            assert!(
+                (1..=14).contains(&p.lines[1].chars().count()),
+                "entry #{i} line1 len out of range ({}): {}",
+                p.lines[1].chars().count(),
+                p.lines[1]
+            );
+            assert_eq!(p.dynasty.chars().count(), 1, "entry #{i} dynasty must be 1 char: {}", p.dynasty);
+            assert!(
+                p.author.chars().count() <= 14,
+                "entry #{i} author too long ({}): {}",
+                p.author.chars().count(),
+                p.author
+            );
+            assert_eq!(p.seal.chars().count(), 2, "entry #{i} seal must be 2 chars: {}", p.seal);
+            let note_len = p.note.chars().count();
+            assert!(
+                (14..=55).contains(&note_len),
+                "entry #{i} note len out of range ({note_len}): {}",
+                p.note
+            );
+            assert!(seen_l0.insert(p.lines[0]), "duplicate line0 at entry #{i}: {}", p.lines[0]);
+            assert!(seen_pair.insert((p.lines[0], p.lines[1])), "duplicate pair at entry #{i}: {:?}", p.lines);
+
+            *by_dynasty.entry(p.dynasty).or_insert(0) += 1;
+            if p.author.contains("菜根谭") {
+                caigentan += 1;
+            }
+        }
+
+        assert!(by_dynasty.get("唐").copied().unwrap_or(0) >= 340, "expected >= 340 Tang entries: {by_dynasty:?}");
+        assert!(by_dynasty.get("宋").copied().unwrap_or(0) >= 300, "expected >= 300 Song entries: {by_dynasty:?}");
+        assert_eq!(caigentan, 100, "expected exactly 100 Caigentan entries, got {caigentan}");
+        for d in ["周", "楚", "汉", "魏", "晋", "元", "明", "清"] {
+            assert!(by_dynasty.contains_key(d), "missing dynasty {d}: {by_dynasty:?}");
+        }
+
+        // Full bijection check with STRIDE.
+        let mut visited = HashSet::new();
+        for slot in 0..COUNT {
+            let p = get(slot);
+            assert!(visited.insert((p.lines[0], p.lines[1])), "stride collision at slot {slot}");
+        }
+        assert_eq!(visited.len(), COUNT);
+
+        select(COUNT - 1);
+        assert_eq!(next(), get(0));
+        assert!(copy_text().contains(get(0).author));
     }
 }

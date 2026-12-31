@@ -13,7 +13,7 @@ fn tray_order(p: ConfigPatch) -> ConfigPatch {
 fn start_bento_defaults(p: ConfigPatch) -> ConfigPatch {
     p.start_pin_cols(4).start_pin_rows(2)
         .start_weather(true).start_poetry(true).start_pomo(true).start_todo(true)
-        .start_media(false).start_note(false)
+        .start_media(false)
         .start_weather_city(0)
 }
 
@@ -22,7 +22,7 @@ pub(super) fn patch(tab: usize) -> ConfigPatch {
     let (mut patch, options): (_, &[Opt]) = match tab {
         0 => (p.style(st::Style::Win11Dark).colors([u32::MAX; 8]).opacity(88)
             .corners(st::Corners::Style).autodark(autodark::AutoDarkConfig::default()), &[
-                Opt::StartOpacity, Opt::CalOpacity, Opt::IndicatorStyle,
+                Opt::StartOpacity, Opt::CalOpacity, Opt::NotesOpacity, Opt::DesktopNotesOpacity, Opt::IndicatorStyle,
             ]),
         1 => (monitors(p.reset_side().bar_size(1).icon_size(60)
             .autohide(st::AutoHide::Off).floating(false)
@@ -32,7 +32,7 @@ pub(super) fn patch(tab: usize) -> ConfigPatch {
             ]),
         2 => (start_bento_defaults(p.user_file(clock_format::FILE, None)), &[
                 Opt::StartLogo, Opt::HideStartPower, Opt::NoTaskView,
-                Opt::NoClock, Opt::ShowLunar, Opt::CalNoNotifs,
+                Opt::NoClock, Opt::ShowLunar, Opt::CalNoNotifs, Opt::NotesPos, Opt::HideBarPomo,
             ]),
         3 => (tray_order(p.tray_all(false)), &[]),
         4 => return p.reset_shortcuts(),

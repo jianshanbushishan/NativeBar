@@ -5,7 +5,7 @@ use super::*;
 
 thread_local! {
     static PENDING: RefCell<Changes> = RefCell::new(Changes::default());
-    static LAST_VIEW: Cell<Option<BarView>> = const { Cell::new(None) };
+    static LAST_VIEW: Cell<BarHistory> = const { Cell::new(BarHistory { last: None, pomo_visible: false }) };
     static TASKBAR_SHOWS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     pub(super) static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
 }
@@ -110,6 +110,8 @@ pub(super) unsafe fn app_window() -> HWND {
     if IsWindow(last) != 0 { last } else { fg }
 }
 
+type PomoDisplay = (pomodoro::PomoMode, u32, bool, bool);
+
 /// Only the main bar has the network, volume and battery group. A simultaneous
 /// clock change still needs to reach the clocks on the other monitors.
 #[derive(Clone, Copy)]
@@ -118,7 +120,36 @@ struct BarView {
     network: NetworkIcon,
     volume: (&'static str, bool),
     battery: Option<(i32, bool, u32)>,
+    pomo: Option<PomoDisplay>,
+    notes_badge: bool,
     clock: u64,
+}
+
+#[derive(Clone, Copy)]
+struct BarHistory {
+    last: Option<BarView>,
+    pomo_visible: bool,
+}
+
+impl BarHistory {
+    fn presented(&mut self, pomo: Option<(i32, i32)>) {
+        self.pomo_visible = pomo.is_some();
+        // The full frame has already removed the pill. Don't invalidate it again on the next tick.
+        if !self.pomo_visible && let Some(last) = &mut self.last { last.pomo = None; }
+    }
+
+    fn update(&mut self, mut view: BarView, countdown: impl FnOnce() -> PomoDisplay) -> Damage {
+        view.pomo = self.pomo_visible.then(countdown);
+        view.damage(self.last.replace(view))
+    }
+}
+
+/// Keep the actual primary-bar slot across partial repaints. Sampling on every tick would
+/// repeat tray enumeration and label layout even when the countdown has no room.
+pub(crate) fn primary_frame_presented(pomo: Option<(i32, i32)>) {
+    let mut history = LAST_VIEW.get();
+    history.presented(pomo);
+    LAST_VIEW.set(history);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,7 +161,8 @@ enum Damage {
 impl BarView {
     fn damage(self, last: Option<Self>) -> Damage {
         let Some(old) = last.filter(|v| v.shared == self.shared) else { return Damage::All };
-        let status = old.network != self.network || old.volume != self.volume || old.battery != self.battery;
+        let status = old.network != self.network || old.volume != self.volume || old.battery != self.battery
+            || old.pomo != self.pomo || old.notes_badge != self.notes_badge;
         Damage::Local { status, clocks: old.clock != self.clock }
     }
 }
@@ -155,9 +187,17 @@ pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
         network: net().into(),
         volume: volume_icon(VOL.get()),
         battery: (pct >= 0).then(|| (pct, ac, battery_color(pct, ac, SAVER.load(Relaxed), icon_ink()))),
+        pomo: None,
+        notes_badge: notes::pinned_count() > 0 && notes::desktop_visible(),
         clock: if bar_timer::clock_visible() { key_of(clock_texts_on(vert())) } else { 0 },
     };
-    match view.damage(LAST_VIEW.replace(Some(view))) {
+    let mut history = LAST_VIEW.get();
+    let damage = history.update(view, || {
+        let s = pomodoro::bar_snapshot();
+        (s.mode, s.remaining, s.running, s.remaining < s.total)
+    });
+    LAST_VIEW.set(history);
+    match damage {
         Damage::All => {
             InvalidateRect(hwnd, null(), 0);
             second::invalidate();
@@ -378,7 +418,7 @@ mod tests {
     fn status_damage_tracks_visible_arcs_glyphs_and_route_changes() {
         let view = |q, volume| BarView {
             shared: 42, network: link(q, true, false).into(), volume: volume_icon((volume, false)),
-            battery: None, clock: 10,
+            battery: None, pomo: None, notes_badge: false, clock: 10,
         };
         let idle = Damage::Local { status: false, clocks: false };
         let primary = Damage::Local { status: true, clocks: false };
@@ -404,7 +444,7 @@ mod tests {
     fn clock_damage_survives_simultaneous_primary_status_updates() {
         let old = BarView {
             shared: 42, network: NetworkIcon::Cable, volume: volume_icon((20, false)),
-            battery: None, clock: 10,
+            battery: None, pomo: None, notes_badge: false, clock: 10,
         };
         assert_eq!(old.damage(None), Damage::All);
         let new = BarView { clock: 11, ..old };
@@ -412,6 +452,59 @@ mod tests {
         let plugged = BarView { battery: Some((75, true, GOOD)), ..new };
         assert_eq!(plugged.damage(Some(old)), Damage::Local { status: true, clocks: true });
         assert_eq!(BarView { shared: 43, ..plugged }.damage(Some(old)), Damage::All);
+    }
+
+    #[test]
+    fn hidden_pomo_skips_countdown_damage_until_its_slot_returns() {
+        let base = BarView {
+            shared: 7, network: NetworkIcon::Cable, volume: volume_icon((50, false)),
+            battery: None, pomo: None, notes_badge: false, clock: 99,
+        };
+        let idle = Damage::Local { status: false, clocks: false };
+        let primary = Damage::Local { status: true, clocks: false };
+        let timer = |remaining| (pomodoro::PomoMode::Focus, remaining, true, true);
+        let mut history = BarHistory { last: None, pomo_visible: false };
+        history.presented(Some((100, 144)));
+        assert_eq!(history.update(base, || timer(120)), Damage::All);
+        assert_eq!(history.update(base, || timer(119)), primary);
+
+        history.presented(None);
+        for _ in 0..3 {
+            assert_eq!(history.update(base, || unreachable!("no slot to paint")), idle);
+        }
+        let minute = BarView { clock: 100, ..base };
+        assert_eq!(history.update(minute, || unreachable!()), Damage::Local { status: false, clocks: true });
+
+        history.presented(Some((180, 224)));
+        assert_eq!(history.update(minute, || timer(114)), primary);
+        assert_eq!(history.update(minute, || timer(114)), idle);
+        assert_eq!(history.update(minute, || timer(113)), primary);
+    }
+
+    #[test]
+    fn visible_pomo_countdown_tick_marks_primary_status_dirty() {
+        let base = BarView {
+            shared: 7,
+            network: NetworkIcon::Cable,
+            volume: volume_icon((50, false)),
+            battery: None,
+            pomo: Some((pomodoro::PomoMode::Focus, 1500, true, false)),
+            notes_badge: false,
+            clock: 99,
+        };
+        assert_eq!(base.damage(Some(base)), Damage::Local { status: false, clocks: false });
+        for rem in [1499, 1498, 1497] {
+            let next = BarView { pomo: Some((pomodoro::PomoMode::Focus, rem, true, true)), ..base };
+            let prev = BarView { pomo: Some((pomodoro::PomoMode::Focus, rem + 1, true, rem + 1 < 1500)), ..base };
+            assert_eq!(next.damage(Some(prev)), Damage::Local { status: true, clocks: false });
+        }
+        let paused = BarView { pomo: Some((pomodoro::PomoMode::Focus, 1497, false, true)), ..base };
+        let running = BarView { pomo: Some((pomodoro::PomoMode::Focus, 1497, true, true)), ..base };
+        assert_eq!(paused.damage(Some(running)), Damage::Local { status: true, clocks: false });
+        let brk = BarView { pomo: Some((pomodoro::PomoMode::Break, 300, false, false)), ..base };
+        assert_eq!(brk.damage(Some(paused)), Damage::Local { status: true, clocks: false });
+        let badge = BarView { notes_badge: true, ..base };
+        assert_eq!(badge.damage(Some(base)), Damage::Local { status: true, clocks: false });
     }
 
     #[test]

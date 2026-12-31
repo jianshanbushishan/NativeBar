@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-launcher"
-version = "0.11.2"
+version = "0.11.5"
 dependencies = [
  "embed-resource",
  "windows-sys",
@@ -473,6 +473,8 @@ version = "0.1.0"
 dependencies = [
  "dhat",
  "embed-resource",
+ "serde",
+ "serde_json",
  "windows",
  "windows-core",
  "windows-sys",

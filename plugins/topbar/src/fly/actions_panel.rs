@@ -78,12 +78,10 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::TodoScope => cal_todo_input::toggle_show_all(),
         Act::TodoAddToggle => {
-            start_bento::set_note_focused(false);
             cal_todo_input::toggle_add_open();
             if is_open(Kind::Start) { resize_state_panel(FH.get(), Kind::Start); }
         }
         Act::TodoInput => {
-            start_bento::set_note_focused(false);
             cal_todo_input::set_focused(true);
         }
         Act::TodoDraftRem => {
@@ -171,20 +169,10 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         Act::StartPoemNext => { crate::poetry::next(); }
         Act::StartPoemCopy => {
             if crate::shared::set_clip_text(FH.get(), &crate::poetry::copy_text()) {
-                start_bento::mark_poem_copied();
+                crate::poetry::mark_copied();
             }
         }
         Act::StartPoemNote => {} // hover-only floating appreciation card; no layout change
-        Act::StartNoteInput => {
-            crate::scratchpad::retry();
-            cal_todo_input::set_focused(false);
-            start_bento::set_note_focused(true);
-        }
-        Act::StartNoteCopy => {
-            if crate::shared::set_clip_text(FH.get(), &crate::scratchpad::text()) {
-                start_bento::mark_note_copied();
-            }
-        }
         Act::StartThemeToggle => {
             start_popovers::set_city_open(false);
             cal_todo_input::close_rem_picker();

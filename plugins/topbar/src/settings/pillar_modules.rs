@@ -37,7 +37,7 @@ fn draw_start_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let show_custom = state.custom_start_grid || (!is_compact && !is_roomy);
     let density_idx = if show_custom { 2 } else if is_roomy { 1 } else { 0 };
 
-    let bento_h = grid_total_height(3, m.ctrl_h, m.px(6), 6);
+    let bento_h = grid_total_height(3, m.ctrl_h, m.px(6), 5);
     let power_ids = state.view().power;
     let power_h = grid_total_height(4, m.ctrl_h, m.px(6), power_ids.len().max(1));
 
@@ -100,13 +100,12 @@ fn draw_start_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
 
             let widgets = [
                 (3070u32, 0u8, t!("Погода", "Weather", zh: "天气"), sp.show_weather),
-                (3071, 1, t!("Стих дня", "Poetry", zh: "案头一诗"), sp.show_poetry),
+                (3071, 1, t!("Поэзия", "Poetry", zh: "案头一诗"), sp.show_poetry),
                 (3072, 2, t!("Помодоро", "Pomodoro", zh: "番茄专注"), sp.show_pomo),
                 (3073, 3, t!("Задачи", "To-Do", zh: "今日待办"), sp.show_todo),
                 (3074, 4, t!("Музыка", "Now Playing", zh: "正在播放"), sp.show_media),
-                (3075, 5, t!("Заметка", "Scratchpad", zh: "灵感便签"), sp.show_note),
             ];
-            let w_cells = grid_cells(inner.next(bento_h), 3, m.ctrl_h, m.px(6), m.px(6), 6);
+            let w_cells = grid_cells(inner.next(bento_h), 3, m.ctrl_h, m.px(6), m.px(6), 5);
             for ((id, widx, lbl, on), &cr) in widgets.into_iter().zip(w_cells.iter()) {
                 let txt = if on { format!("✓ {lbl}") } else { lbl.to_string() };
                 state.bind(id, StudioAction::ToggleStartWidget(widx));
@@ -163,6 +162,8 @@ fn draw_clock_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let show_sec = state.view().seconds;
     let cal_no_notif = state.view().opt(Opt::CalNoNotifs) != 0;
     let show_tv = state.view().opt(Opt::NoTaskView) == 0;
+    let notes_pos = (state.view().opt(Opt::NotesPos) as usize).min(3);
+    let show_bar_pomo = state.view().opt(Opt::HideBarPomo) == 0;
     let preview_badge = state.view().live.preview.clone();
 
     let card = draw_card_block(
@@ -174,13 +175,31 @@ fn draw_clock_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             t!("Часы, календарь и навигация", "Clock, Calendar & Navigation", zh: "时钟、日历与导航", tw: "時鐘、行事曆與導覽"),
             Some((preview_badge.as_str(), ctx.tok.accent)),
         ),
-        &[row_h, tile_h, tile_h, tile_h],
+        &[row_h, row_h, tile_h, tile_h, tile_h, tile_h],
         |ctx, inner| {
             let h_idx = match cf.hour { 12 => 1, 24 => 2, _ => 0 };
             state.bind(3410, StudioAction::SetClockHour(0));
             state.bind(3411, StudioAction::SetClockHour(12));
             state.bind(3412, StudioAction::SetClockHour(24));
             draw_segmented_row(ctx, 3410, inner.next(row_h), t!("Формат времени", "Time Format", zh: "时间制式"), "", &[t!("Сист.", "System", zh: "跟随系统"), "12 h", "24 h"], h_idx);
+
+            for i in 0..4u32 {
+                state.bind(3440 + i, StudioAction::SetOpt(Opt::NotesPos, i));
+            }
+            draw_segmented_row(
+                ctx,
+                3440,
+                inner.next(row_h),
+                t!("Заметки", "Sticky Notes", zh: "任务栏便笺", tw: "工作列便籤"),
+                "",
+                &[
+                    t!("Слева", "Left", zh: "左侧"),
+                    t!("У трея", "Tray", zh: "托盘旁"),
+                    t!("У часов", "Clock", zh: "时钟旁"),
+                    t!("Скрыть", "Hide", zh: "隐藏"),
+                ],
+                notes_pos,
+            );
 
             let pairs: [[(u32, &str, bool, StudioAction); 2]; 3] = [
                 [
@@ -204,6 +223,18 @@ fn draw_clock_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
                     draw_switch_tile(ctx, id, cells[j], lbl, "", on, tv, !state.locked);
                 }
             }
+            let pomo_t = state.switch_val(3445, show_bar_pomo);
+            state.bind(3445, StudioAction::ToggleOpt(Opt::HideBarPomo));
+            draw_switch_tile(
+                ctx,
+                3445,
+                inner.next(tile_h),
+                t!("Помодоро на панели", "Taskbar Pomodoro", zh: "任务栏番茄钟", tw: "工作列番茄鐘"),
+                t!("Значок и таймер", "Icon & countdown", zh: "显示番茄图标与剩余时间", tw: "顯示番茄圖示與剩餘時間"),
+                show_bar_pomo,
+                pomo_t,
+                !state.locked,
+            );
         },
     );
     state.note_anchor(StudioAnchor::ClockFormat, card.top);

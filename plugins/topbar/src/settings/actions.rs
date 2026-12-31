@@ -60,7 +60,7 @@ pub(super) unsafe fn preview_opacity_pct(pct: u8) {
     repaint_bar_opacity();
 }
 
-/// Applies an in-memory Start Menu or Calendar opacity preview during slider drag.
+/// Preview flyout and desktop note opacity without persisting each drag event.
 pub(super) fn preview_flyout_opacity(o: Opt, pct: u8) {
     crate::options::set_opt_memory(o, crate::encode_flyout_opacity(pct));
 }
@@ -78,7 +78,7 @@ pub(super) fn opt_needs_relayout(o: Opt) -> bool {
     if matches!(o, Opt::FitContent | Opt::SideTitles) {
         return true;
     }
-    crate::fit_mode() && matches!(o, Opt::Spacing | Opt::NoTaskView | Opt::NoClock | Opt::NeverCombine)
+    crate::fit_mode() && matches!(o, Opt::Spacing | Opt::NoTaskView | Opt::NoClock | Opt::NeverCombine | Opt::NotesPos | Opt::HideBarPomo)
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {

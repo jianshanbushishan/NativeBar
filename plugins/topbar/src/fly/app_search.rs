@@ -58,7 +58,7 @@ impl Search {
 pub(super) fn showing() -> bool { SEARCH.with_borrow(Option::is_some) }
 pub(super) fn close_search() { SEARCH.set(None); OVER.set(None); }
 pub(super) fn available() -> bool {
-    !cal_todo_input::focused() && !start_bento::note_focused() && !start_popovers::city_open()
+    !cal_todo_input::focused() && !start_popovers::city_open()
         && !start_bento::theme_open() && cal_todo_input::pending_rem().is_none()
         && OPEN_PIN_GROUP.get().is_none() && PIN_DRAG.get().is_none() && !asks_power()
         && GROUP_RENAME.with_borrow(Option::is_none) && CTX.with_borrow(Option::is_none)
@@ -135,8 +135,8 @@ pub(super) unsafe fn ime(hw: HWND, msg: u32, lp: LPARAM) -> bool {
         ImmSetCandidateWindow(ctx, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: pt, rcArea: area });
     }
     let flags = if msg == WM_IME_COMPOSITION { lp as u32 } else { 0 };
-    let result = (flags & GCS_RESULTSTR != 0).then(|| start_bento::read_ime(ctx, GCS_RESULTSTR)).flatten();
-    let pre = (flags & GCS_COMPSTR != 0).then(|| start_bento::read_ime(ctx, GCS_COMPSTR)).flatten();
+    let result = (flags & GCS_RESULTSTR != 0).then(|| notes_panel::read_ime(ctx, GCS_RESULTSTR)).flatten();
+    let pre = (flags & GCS_COMPSTR != 0).then(|| notes_panel::read_ime(ctx, GCS_COMPSTR)).flatten();
     ImmReleaseContext(hw, ctx);
     SEARCH.with_borrow_mut(|s| {
         let Some(s) = s else { return };

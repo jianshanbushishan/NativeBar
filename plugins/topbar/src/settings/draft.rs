@@ -17,15 +17,19 @@ pub(super) struct Draft {
     tray_all: Option<bool>,
     cols: Option<u8>,
     rows: Option<u8>,
-    widgets: [Option<bool>; 6],
+    widgets: [Option<bool>; 5],
     // Absolute, independent settings that need no read-modify-write.
     patch: ConfigPatch,
 }
 
 impl Draft {
-    fn opt(&mut self, o: Opt, value: u32) {
+    pub(super) fn opt(&mut self, o: Opt, value: u32) {
         self.opts.retain(|&(key, _)| key != o);
         self.opts.push((o, value));
+    }
+
+    pub(super) fn desktop_opacity(&self) -> Option<u32> {
+        self.opts.iter().find(|(o, _)| *o == Opt::DesktopNotesOpacity).map(|&(_, value)| value)
     }
 
     fn bar(&mut self, v: &StudioViewModel, pct: u8) {
@@ -43,14 +47,20 @@ impl Draft {
                 self.opt(Opt::StartOpacity, crate::encode_flyout_opacity(start));
                 self.opt(Opt::CalOpacity, crate::encode_flyout_opacity(cal));
             }
-            SetOpacity(id, pct) => match id {
-                SLIDER_START => self.opt(Opt::StartOpacity, crate::encode_flyout_opacity(pct)),
-                SLIDER_CAL => self.opt(Opt::CalOpacity, crate::encode_flyout_opacity(pct)),
-                _ => self.bar(v, pct),
+            SetOpacity(id, pct) => match slider_option(id) {
+                Some(o) => self.opt(o, crate::encode_flyout_opacity(pct)),
+                None if id == SLIDER_BAR => self.bar(v, pct),
+                None => return false,
             },
             StepOpacity(delta) => self.bar(v, step(v.opacity, delta, 0)),
             StepFlyoutOpacity(o, delta) => {
-                let cur = if o == Opt::StartOpacity { v.start_opacity } else { v.cal_opacity };
+                let cur = match o {
+                    Opt::StartOpacity => v.start_opacity,
+                    Opt::CalOpacity => v.cal_opacity,
+                    Opt::NotesOpacity => v.notes_opacity,
+                    Opt::DesktopNotesOpacity => v.desktop_notes_opacity,
+                    _ => return false,
+                };
                 self.opt(o, crate::encode_flyout_opacity(step(cur, delta, crate::MIN_FLYOUT_OPACITY)));
             }
             StepLightMins(_) | StepDarkMins(_) | ToggleSyncGlobalApps | CycleDayStyle | CycleNightStyle
@@ -120,6 +130,8 @@ impl Draft {
             v.opts[o as usize] = n;
             if o == Opt::StartOpacity { v.start_opacity = n as u8; }
             if o == Opt::CalOpacity { v.cal_opacity = n as u8; }
+            if o == Opt::NotesOpacity { v.notes_opacity = n as u8; }
+            if o == Opt::DesktopNotesOpacity { v.desktop_notes_opacity = n as u8; }
         }
         if let Some(f) = self.clock { v.clock = f; v.seconds = clock_format::shows_seconds(f); }
         if let Some(on) = self.floating { v.floating = on; }
@@ -154,7 +166,6 @@ impl Draft {
         if let Some(on) = self.widgets[2] { p = p.start_pomo(on); }
         if let Some(on) = self.widgets[3] { p = p.start_todo(on); }
         if let Some(on) = self.widgets[4] { p = p.start_media(on); }
-        if let Some(on) = self.widgets[5] { p = p.start_note(on); }
         p
     }
 }
@@ -166,7 +177,6 @@ fn widget(sp: &mut view::StartPrefsView, idx: usize) -> Option<&mut bool> {
         2 => &mut sp.show_pomo,
         3 => &mut sp.show_todo,
         4 => &mut sp.show_media,
-        5 => &mut sp.show_note,
         _ => return None,
     })
 }

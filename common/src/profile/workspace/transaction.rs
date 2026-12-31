@@ -26,7 +26,6 @@ struct StartEdit {
     show_pomo: Option<bool>,
     show_todo: Option<bool>,
     show_media: Option<bool>,
-    show_note: Option<bool>,
     weather_city: Option<u8>,
     weather_city_name: Option<String>,
     weather_lat_x100: Option<i32>,
@@ -43,7 +42,6 @@ impl StartEdit {
         if let Some(v) = self.show_pomo { p.show_pomo = v; }
         if let Some(v) = self.show_todo { p.show_todo = v; }
         if let Some(v) = self.show_media { p.show_media = v; }
-        if let Some(v) = self.show_note { p.show_note = v; }
         if let Some(v) = self.weather_city { p.weather_city = v.min(15); }
         if let Some(v) = &self.weather_city_name { p.weather_city_name = startmenu::sanitize_city_name(v); }
         if let Some(v) = self.weather_lat_x100 { p.weather_lat_x100 = v.clamp(-9000, 9000); }
@@ -118,7 +116,6 @@ impl ConfigPatch {
     pub fn start_pomo(mut self, on: bool) -> Self { self.start.show_pomo = Some(on); self }
     pub fn start_todo(mut self, on: bool) -> Self { self.start.show_todo = Some(on); self }
     pub fn start_media(mut self, on: bool) -> Self { self.start.show_media = Some(on); self }
-    pub fn start_note(mut self, on: bool) -> Self { self.start.show_note = Some(on); self }
     pub fn start_weather_city(mut self, city: u8) -> Self {
         self.start.weather_city = Some(city);
         self.start.weather_city_name = Some(String::new());
@@ -433,7 +430,6 @@ fn merge_undo(store: &SettingsStore, current: &Setting, expected: &Setting, old:
             restore_slot(START, &mut cur.show_pomo, saved.show_pomo, applied.show_pomo)?;
             restore_slot(START, &mut cur.show_todo, saved.show_todo, applied.show_todo)?;
             restore_slot(START, &mut cur.show_media, saved.show_media, applied.show_media)?;
-            restore_slot(START, &mut cur.show_note, saved.show_note, applied.show_note)?;
             restore_slot(START, &mut cur.weather_city, saved.weather_city, applied.weather_city)?;
             restore_eq(START, &mut cur.weather_city_name, &saved.weather_city_name, &applied.weather_city_name)?;
             restore_slot(START, &mut cur.weather_lat_x100, saved.weather_lat_x100, applied.weather_lat_x100)?;
@@ -491,6 +487,49 @@ mod tests {
             let root = self.0.shared.parent().unwrap();
             if root.exists() { fs::remove_dir_all(root).unwrap(); }
         }
+    }
+
+    #[test]
+    fn notes_opacities_round_trip_and_undo_independently() {
+        let f = Fixture::new();
+        let panel = Opt::NotesOpacity;
+        let desktop = Opt::DesktopNotesOpacity;
+        let mut snapshot = ProfileSnapshot::default();
+        snapshot.bar_opts.extend([(opt_name(panel).into(), 65), (opt_name(desktop).into(), 90)]);
+        let imported = ProfileSnapshot::from_share_code(&snapshot.to_share_code()).unwrap();
+        f.commit(&ConfigPatch::profile(&imported));
+        let read = |o: Opt| f.text(OPTS[o as usize].1);
+        assert_eq!(read(panel), "65");
+        assert_eq!(read(desktop), "90");
+        let changed = f.commit(&ConfigPatch::default().opt(desktop, 55));
+        assert_eq!(changed.options, [(desktop, 55)]);
+        assert_eq!(read(panel), "65");
+        let reset = f.commit(&ConfigPatch::default().opt(panel, 0));
+        assert!(f.bytes(OPTS[panel as usize].1).is_none());
+        assert_eq!(read(desktop), "55");
+        f.commit(&changed.undo);
+        f.commit(&reset.undo);
+        assert_eq!(read(panel), "65");
+        assert_eq!(read(desktop), "90");
+    }
+
+    #[test]
+    fn hide_pomodoro_publishes_only_on_success_and_undo_restores_visibility() {
+        let f = Fixture::new();
+        let opt = Opt::HideBarPomo;
+        let file = OPTS[opt as usize].1;
+        let hide = ConfigPatch::default().opt(opt, 1);
+        let failed = hide.commit_in(&f.0, |s| {
+            if s.value.is_some() { return Err(io::Error::other("write failed")); }
+            f.0.put(s)
+        }, |_| panic!("published failed edit"));
+        assert!(failed.is_err());
+        assert!(f.bytes(file).is_none());
+        let applied = f.commit(&hide);
+        assert_eq!(applied.options, [(opt, 1)]);
+        assert_eq!(f.text(file), "1");
+        assert_eq!(f.commit(&applied.undo).options, [(opt, 0)]);
+        assert!(f.bytes(file).is_none());
     }
 
     #[test]
@@ -584,6 +623,7 @@ mod tests {
     fn preset_ownership_matches_curated_options_and_preserves_personal_data() {
         let f = Fixture::new();
         let personal = ConfigPatch::default().opt(Opt::StartOpacity, 75).opt(Opt::CalOpacity, 80)
+            .opt(Opt::NotesOpacity, 65).opt(Opt::DesktopNotesOpacity, 90)
             .opt(Opt::ShowLunar, 1).color(2, 0x234567).corners(Corners::Square)
             .shortcut(Action::BarHdr, shortcuts::NONE).tray_rule("a.exe", Some(TrayRule::Hidden));
         f.commit(&personal);

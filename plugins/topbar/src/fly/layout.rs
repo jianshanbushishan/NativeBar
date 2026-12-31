@@ -85,6 +85,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Start => start_bento::bento_hits(),
+        Kind::Notes => notes_panel::hits(),
     }
 }
 
@@ -103,6 +104,9 @@ pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     if k == Kind::Cal { return calendar_hit(x, y); }
     if k == Kind::Start {
         return start_bento::bento_hit_at(x, y);
+    }
+    if k == Kind::Notes {
+        return notes_panel::hit_at(x, y);
     }
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }

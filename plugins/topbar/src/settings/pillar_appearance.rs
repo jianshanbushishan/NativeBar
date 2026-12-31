@@ -1,6 +1,5 @@
 //! Studio Tab 0 — Appearance & Glass:
-//! - Card 1: Independent translucency sliders for Taskbar, Start Menu, and Calendar/Notifications
-//!   with one-click quick presets (Airy / Balanced / Solid).
+//! - Card 1: Taskbar, Start and Calendar opacity presets plus independent Notes controls.
 //! - Card 2: AutoDark (Fixed / Follow Windows / Sunrise-Sunset or Custom Schedule) + 12 MyMusic
 //!   color themes + collapsible "More appearance details" drawer (base styles, corners, indicator,
 //!   custom background/accent with WCAG AA contrast auto-fix).
@@ -36,13 +35,15 @@ fn draw_glass_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let hdr_h = m.px(28);
     let row_h = m.row_min_h;
     let hint_h = m.px(18);
-    let total_h = m.pad_card * 2 + hdr_h + row_h * 3 + hint_h + m.gap_row * 4;
+    let total_h = m.pad_card * 2 + hdr_h + row_h * 5 + hint_h + m.gap_row * 6;
     let card = col.next(total_h);
     draw_card_shell(ctx, card, state.is_highlighted(StudioAnchor::Appearance));
 
     let bar_op = slider_val(state, SLIDER_BAR, state.view().opacity);
     let start_op = slider_val(state, SLIDER_START, state.view().start_opacity);
     let cal_op = slider_val(state, SLIDER_CAL, state.view().cal_opacity);
+    let notes_op = slider_val(state, SLIDER_NOTES, state.view().notes_opacity);
+    let desktop_op = slider_val(state, SLIDER_DESKTOP_NOTES, state.view().desktop_notes_opacity);
 
     let mut inner = FlexCol::new(card.inset(m.pad_card, m.pad_card), m.gap_row);
     let hr = inner.next(hdr_h);
@@ -83,41 +84,27 @@ fn draw_glass_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     );
 
     let span = (100 - crate::MIN_FLYOUT_OPACITY) as f32;
-    state.bind(1020, StudioAction::StepFlyoutOpacity(Opt::StartOpacity, -5));
-    state.bind(SLIDER_START, StudioAction::StepFlyoutOpacity(Opt::StartOpacity, 0));
-    state.bind(1022, StudioAction::StepFlyoutOpacity(Opt::StartOpacity, 5));
-    draw_slider_row(
-        ctx,
-        1020,
-        SLIDER_START,
-        1022,
-        inner.next(row_h),
-        t!("Меню «Пуск»", "Start Menu", zh: "开始菜单", tw: "開始功能表"),
-        "",
-        &format!("{start_op}%"),
-        start_op.saturating_sub(crate::MIN_FLYOUT_OPACITY) as f32 / span,
-    );
-
-    state.bind(1030, StudioAction::StepFlyoutOpacity(Opt::CalOpacity, -5));
-    state.bind(SLIDER_CAL, StudioAction::StepFlyoutOpacity(Opt::CalOpacity, 0));
-    state.bind(1032, StudioAction::StepFlyoutOpacity(Opt::CalOpacity, 5));
-    draw_slider_row(
-        ctx,
-        1030,
-        SLIDER_CAL,
-        1032,
-        inner.next(row_h),
-        t!("Календарь", "Calendar & Alerts", zh: "日历与通知", tw: "行事曆與通知"),
-        "",
-        &format!("{cal_op}%"),
-        cal_op.saturating_sub(crate::MIN_FLYOUT_OPACITY) as f32 / span,
-    );
+    for (id, label, pct) in [
+        (SLIDER_START, t!("Меню «Пуск»", "Start Menu", zh: "开始菜单", tw: "開始功能表"), start_op),
+        (SLIDER_CAL, t!("Календарь", "Calendar & Alerts", zh: "日历与通知", tw: "行事曆與通知"), cal_op),
+        (SLIDER_NOTES, t!("Панель заметок", "Notes Panel", zh: "便笺弹窗", tw: "便箋面板"), notes_op),
+        (SLIDER_DESKTOP_NOTES, t!("Заметки на столе", "Desktop Notes", zh: "桌面便利贴", tw: "桌面便利貼"), desktop_op),
+    ] {
+        let opt = slider_option(id).unwrap();
+        for (key, step) in [(id - 1, -5), (id, 0), (id + 1, 5)] {
+            state.bind(key, StudioAction::StepFlyoutOpacity(opt, step));
+        }
+        draw_slider_row(
+            ctx, id - 1, id, id + 1, inner.next(row_h), label, "", &format!("{pct}%"),
+            pct.saturating_sub(crate::MIN_FLYOUT_OPACITY) as f32 / span,
+        );
+    }
 
     ctx.cv.text(
         t!(
-            "100% — непрозрачный фон, влево — полупрозрачное стекло (применяется сразу).",
-            "100% is solid, drag left for translucency — updates live on the desktop.",
-            zh: "100% 为实色，向左拖动即为半透明；调节会实时生效。"
+            "100% — непрозрачный фон. Пресеты меняют только первые три значения.",
+            "100% is opaque. Presets only change Taskbar, Start and Calendar.",
+            zh: "100% 为不透明。预设仅调整任务栏、开始菜单和日历与通知。"
         ),
         inner.next(hint_h).inset(m.px(10), 0),
         m.font_caption,

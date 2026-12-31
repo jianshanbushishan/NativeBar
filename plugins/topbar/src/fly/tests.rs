@@ -65,7 +65,7 @@ mod group_tests {
 mod fly_tests {
     #[test]
     fn flyout_timer_ids_are_distinct() {
-        let mut ids = [1, 2, 3, 6, super::ICON_TIMER, super::RECLAIM_TIMER, super::CARET_TIMER_ID];
+        let mut ids = [1, 2, 3, 6, super::ICON_TIMER, super::RECLAIM_TIMER, super::CARET_TIMER_ID, super::notes_panel::UNDO_TIMER];
         ids.sort_unstable();
         for w in ids.windows(2) {
             assert_ne!(w[0], w[1], "duplicate flyout timer id {}", w[0]);
@@ -215,11 +215,14 @@ mod fly_tests {
             init(GetModuleHandleW(null()));
             toggle(Kind::Start);
             assert!(is_open(Kind::Start), "the first press opens Start");
+            let first_poem = crate::poetry::current();
             assert_eq!(GetUpdateRect(FH.get(), null_mut(), 0), 0, "Start paints before returning to the message loop");
             toggle(Kind::Start);
             assert!(!is_open(Kind::Start), "the second press closes it");
+            assert_eq!(crate::poetry::current(), first_poem, "closing must not draw a poem");
             toggle(Kind::Start);
             assert!(is_open(Kind::Start), "a press right after the close opens it again");
+            assert_ne!(crate::poetry::current(), first_poem, "even an immediate reopen gets a different poem");
             let live = FH.get();
             assert!(!live.is_null() && IsWindow(live) != 0);
             // Search has no edit control. A click must restore focus if Start stayed active but lost the keyboard.

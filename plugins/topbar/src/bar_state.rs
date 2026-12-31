@@ -11,6 +11,8 @@ pub(crate) const BAR_H: i32 = 48;
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 pub(crate) const NONE: i32 = -1;
 pub(crate) const TASKVIEW: i32 = -14;
+pub(crate) const NOTES_I: i32 = -15;
+pub(crate) const POMO_I: i32 = -16;
 pub(crate) const CLOCK: i32 = -4;
 pub(crate) const LANG: i32 = -6;
 pub(crate) const WIFI_I: i32 = -7;
@@ -31,6 +33,9 @@ pub(crate) unsafe fn register_bar_msgs(hwnd: HWND) {
     ChangeWindowMessageFilterEx(hwnd, SANDBOX_STOP_MSG.get(), MSGFLT_ALLOW, null_mut());
 }
 pub(crate) const GEAR_X: (i32, i32) = (6, 36);
+pub(crate) const NOTES_BAR_W: i32 = 36;
+pub(crate) const POMO_BAR_W: i32 = 76;
+pub(crate) const POMO_VERT_H: i32 = 44;
 // The right group: language label, then one pill with wifi, volume and (on a laptop) battery with percentage.
 pub(crate) const SYS_LANG: i32 = 42;
 pub(crate) const SYS_WIFI: i32 = 32;
@@ -46,6 +51,10 @@ pub(crate) const START_CHANGED: u32 = WM_APP + 22;
 pub(crate) const WIN_START: u32 = WM_APP + 10;
 pub(crate) const WIN_TAB: u32 = WM_APP + 90;
 pub(crate) const BAR_TOGGLE: u32 = WM_APP + 91;
+pub(crate) const BAR_NOTES: u32 = WM_APP + 92;
+pub(crate) const NOTES_READY: u32 = WM_APP + 185;
+pub(crate) const NOTES_SYNC: u32 = WM_APP + 186;
+pub(crate) const NOTES_STATUS: u32 = WM_APP + 188;
 pub(crate) static HOT_TASKVIEW: AtomicBool = AtomicBool::new(false);
 pub(crate) static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 pub(crate) static DESK_HIDE: AtomicBool = AtomicBool::new(false);

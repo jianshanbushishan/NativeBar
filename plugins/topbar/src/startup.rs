@@ -8,6 +8,22 @@ unsafe fn init_dpi_awareness() {
     let _ = winrust_common::dpi::per_monitor_aware_v2();
 }
 
+// The notes reader may finish immediately. Its completion message needs a live bar.
+fn publish_bar(bar: &AtomicIsize, hwnd: HWND, preload: impl FnOnce()) {
+    bar.store(hwnd as isize, Relaxed);
+    preload();
+}
+
+#[test]
+fn immediate_notes_load_can_notify_the_published_bar() {
+    let bar = AtomicIsize::new(0);
+    let mut notified = None;
+    publish_bar(&bar, 42 as HWND, || {
+        notified = Some(bar.load(Relaxed));
+    });
+    assert_eq!(notified, Some(42));
+}
+
 pub(crate) unsafe fn main_bar_scale() -> f32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let (mut dx, mut dy) = (0u32, 0u32);
@@ -59,7 +75,7 @@ pub(super) fn run() {
             end_app(&[h as HWND], winrust_common::launch::args().any(|a| a == "dry"));
             return;
         }
-        // `topbar --preview quick|wifi|bt|volume|start|menu|bar-menu|lang|settings`
+        // `topbar --preview quick|wifi|bt|volume|start|notes|menu|bar-menu|lang|settings`
         if let Some(p) = winrust_common::launch::args().skip_while(|a| a != "--preview").nth(1) {
             init_dpi_awareness();
             barmon::apply();
@@ -105,6 +121,9 @@ pub(super) fn run() {
                 fly::menu_closer(|_| {});
             } else if p == "lang" {
                 lang::preview_picker();
+            } else if p == "notes" {
+                notes::init_preview();
+                fly::toggle(fly::Kind::Notes);
             } else if p == "start" {
                 fly::preview_start(catalog.and_then(|r| r.ok()));
             } else {
@@ -148,6 +167,7 @@ pub(super) fn run() {
         mark_colors(|_| ()); // read app accents before the first frame
         fly::init(GetModuleHandleW(null()));
         let hi = GetModuleHandleW(null());
+        notes::init_desktop(hi);
         let class = wide("topbar");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
         RegisterClassW(&wc);
@@ -190,7 +210,7 @@ pub(super) fn run() {
         residency::after_burst();
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
         lang::poll_language(hwnd);
-        BAR.store(hwnd as isize, Relaxed);
+        publish_bar(&BAR, hwnd, notes::preload);
         bar_timer::start(hwnd);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();

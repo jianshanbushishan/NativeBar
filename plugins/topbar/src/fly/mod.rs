@@ -25,6 +25,7 @@ mod actions;
 mod actions_panel;
 mod layout;
 mod menu_keys;
+mod notes_panel;
 mod open; mod own_click;
 mod panel;
 mod panel_keys;
@@ -54,6 +55,7 @@ use wheel::*;
 use wnd::{proc, unfocused_unwatch, unfocused_watch};
 pub(crate) use wnd::on_external_foreground;
 pub use panel::{close, close_now, init, preview_start, toggle, toggle_click};
+pub(crate) fn request_new_note() { notes_panel::request_open_new(); }
 pub(crate) use panel::{refresh_open_opacity, sweep_ghost};
 pub(crate) use pos::{move_menu, move_to_bar};
 pub use state::{MItem, sleep_now};
@@ -83,6 +85,7 @@ pub enum Kind {
     Bt,
     Cal,
     Start,
+    Notes,
     Menu, // right-click menu of the bar
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,8 +167,25 @@ enum Act {
     StartPoemNext,
     StartPoemCopy,
     StartPoemNote,
-    StartNoteInput,
-    StartNoteCopy,
+    NotesNew,
+    NotesRetry,
+    NotesSearchToggle,
+    NotesSearchInput,
+    NotesFilterAll,
+    NotesFilterColor(u8),
+    NotesOpen(u64),
+    NotesPin(u64),
+    NotesCopy(u64),
+    NotesDelete(u64),
+    NotesUndo,
+    NotesToggleAllDesktop,
+    NotesBack,
+    NotesTitleInput,
+    NotesBodyInput,
+    NotesCheckToggle(usize),
+    NotesCheckEdit(usize),
+    NotesSetColor(u8),
+    NotesModeToggle,
     StartThemeToggle, // opens/closes the 12-theme swatch popover in Start footer
     StartThemePick(usize),
     StartThemeBackdrop,
@@ -255,9 +275,16 @@ pub(crate) fn open_kind() -> Option<Kind> {
 }
 
 pub fn has_text_input() -> bool {
-    (FLY.get() == Some(Kind::Start) && (app_search::showing() || cal_todo_input::focused() || start_bento::note_focused() || start_popovers::city_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
+    (FLY.get() == Some(Kind::Start) && (app_search::showing() || cal_todo_input::focused() || start_popovers::city_focused() || GROUP_RENAME.with_borrow(|r| r.is_some())))
+        || (FLY.get() == Some(Kind::Notes) && notes_panel::has_text_input())
         || (FLY.get() == Some(Kind::Cal) && cal_cd_input::focused())
         || (FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some()))
+}
+
+pub(crate) unsafe fn notes_changed() {
+    if is_open(Kind::Notes) {
+        invalidate();
+    }
 }
 
 pub fn any_open() -> bool { FLY.get().is_some() }

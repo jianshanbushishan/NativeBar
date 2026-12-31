@@ -1,5 +1,5 @@
 //! WinRust Studio Win32 window host, double-buffered Direct2D painting, inline hotkey capture,
-//! 3-slider live opacity dragging, and spring timer gating (0 idle wakeups).
+//! live opacity dragging, and spring timer gating (0 idle wakeups).
 
 use super::*;
 use windows_sys::Win32::UI::{
@@ -29,6 +29,13 @@ thread_local! {
 }
 
 pub(crate) unsafe fn finish_save(bar: HWND) { STUDIO.with(|s| save::check(s, bar)); }
+
+pub(crate) unsafe fn hide_bar_pomo() {
+    STUDIO.with(|s| {
+        actions::dispatch_action(s, null_mut(), 0, StudioAction::SetOpt(Opt::HideBarPomo, 1));
+    });
+    invalidate();
+}
 
 pub(super) unsafe fn toggle_seconds() {
     STUDIO.with(|s| {
@@ -254,6 +261,28 @@ impl StudioState {
         let id = self.focus.focused_node().filter(|n| n.enabled)?.id;
         Some((id, self.actions.get(&id)?.clone()))
     }
+
+    fn slider_key(&self, vk: u32) -> Option<(u32, StudioAction)> {
+        if self.drag_slider.is_some() { return None; }
+        let id = self.focus.focused_node().filter(|n| n.enabled && n.role == winrust_ui::UiRole::Slider)?.id;
+        // Use the same steps as the two buttons flanking the track.
+        let button = match vk {
+            0x25 | 0x6D | 0xBD => id - 1, // Left, numpad minus, minus
+            0x27 | 0x6B | 0xBB => id + 1, // Right, numpad plus, plus
+            _ => return None,
+        };
+        Some((button, self.actions.get(&button)?.clone()))
+    }
+
+    fn finish_slider(&mut self, released: bool) -> (Option<(u32, u8)>, Option<(Opt, u32)>) {
+        self.dragging_slider = None;
+        let restore = self.flyout_preview.take();
+        let slider = self.drag_slider.take();
+        // Losing capture cancels a temporary option override. The taskbar's own
+        // style preview still follows its existing commit-on-release behavior.
+        let commit = slider.filter(|_| released || restore.is_none());
+        (commit, restore)
+    }
 }
 
 unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
@@ -264,7 +293,7 @@ unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
 
 fn slider_pct(id: u32, x: i32, track: RectI) -> u8 {
     let frac = ((x - track.left) as f32 / track.w().max(1) as f32).clamp(0.0, 1.0);
-    if matches!(id, SLIDER_START | SLIDER_CAL) {
+    if slider_option(id).is_some() {
         let min = crate::MIN_FLYOUT_OPACITY as f32;
         (min + frac * (100.0 - min)).round() as u8
     } else {
@@ -273,10 +302,25 @@ fn slider_pct(id: u32, x: i32, track: RectI) -> u8 {
 }
 
 unsafe fn preview_slider(id: u32, pct: u8) {
-    match id {
-        SLIDER_START => actions::preview_flyout_opacity(Opt::StartOpacity, pct),
-        SLIDER_CAL => actions::preview_flyout_opacity(Opt::CalOpacity, pct),
-        _ => actions::preview_opacity_pct(pct),
+    match slider_option(id) {
+        Some(o) => actions::preview_flyout_opacity(o, pct),
+        None => actions::preview_opacity_pct(pct),
+    }
+}
+
+unsafe fn end_slider(released: bool) {
+    let (commit, restore) = STUDIO.with_borrow_mut(|s| s.finish_slider(released));
+    if let Some((id, pct)) = commit {
+        let saved = STUDIO.with(|s| save::change(s, &StudioAction::SetOpacity(id, pct)));
+        if saved && let Some((Opt::DesktopNotesOpacity, baseline)) = restore
+            && STUDIO.with_borrow_mut(|s| s.keep_desktop_preview(baseline)) {
+            return;
+        }
+    }
+    if let Some((o, value)) = restore {
+        crate::options::set_opt_memory(o, value);
+        // A refresh during the drag may have sampled the temporary value.
+        if commit.is_none() { invalidate(); }
     }
 }
 
@@ -464,11 +508,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             match press {
                 Press::Slider(id, track, pct) => {
                     STUDIO.with_borrow_mut(|s| {
-                        s.flyout_preview = match id {
-                            SLIDER_START => Some((Opt::StartOpacity, crate::opt(Opt::StartOpacity))),
-                            SLIDER_CAL => Some((Opt::CalOpacity, crate::opt(Opt::CalOpacity))),
-                            _ => None,
-                        };
+                        s.flyout_preview = slider_option(id).map(|o| (o, crate::opt(o)));
                         s.dragging_slider = Some((id, track));
                         s.drag_slider = Some((id, pct));
                     });
@@ -490,18 +530,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             repaint(h);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            let (commit_slider, restore) = STUDIO.with_borrow_mut(|s| {
+            STUDIO.with_borrow_mut(|s| {
                 s.pressed_id = None;
-                s.dragging_slider = None;
                 s.dragging_scroll = None;
-                (s.drag_slider.take(), s.flyout_preview.take())
             });
-            // Only the drag owns this in-memory override. Failure/discard must
-            // never leave an unsaved preview as the live flyout setting.
-            if let Some((o, value)) = restore { crate::options::set_opt_memory(o, value); }
-            if let Some((id, pct)) = commit_slider {
-                STUDIO.with(|s| { save::change(s, &StudioAction::SetOpacity(id, pct)); });
-            }
+            end_slider(msg == WM_LBUTTONUP || crate::bar_proc::stopping());
             if msg == WM_LBUTTONUP {
                 ReleaseCapture();
             }
@@ -525,6 +558,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
+            if vk == 0x1B && STUDIO.with_borrow(|s| s.flyout_preview.is_some()) && GetCapture() == h {
+                // Consume the explicit cancellation before ReleaseCapture sends
+                // WM_CAPTURECHANGED, even while Setup is draining pending edits.
+                end_slider(false);
+                ReleaseCapture();
+                return 0;
+            }
             if matches!(vk, 0x20 | 0x0D) && !winrust_ui::focus::first_key_press(lp) {
                 return 0;
             }
@@ -585,6 +625,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     }
                     _ => return 0,
                 }
+            }
+            if !ctrl && msg == WM_KEYDOWN && let Some((id, action)) = STUDIO.with_borrow(|s| s.slider_key(vk)) {
+                dispatch(h, id, action);
+                repaint(h);
+                return 0;
             }
             match vk {
                 0x1B => {
@@ -721,6 +766,44 @@ mod input_tests {
             s.mark_dirty();
             s.present(ctx.cv.dc(), ctx.cv.bounds());
         });
+    }
+
+    #[test]
+    fn escape_consumes_the_drag_before_capture_loss_can_commit_it_during_shutdown() {
+        let mut s = StudioState {
+            drag_slider: Some((SLIDER_DESKTOP_NOTES, 55)),
+            flyout_preview: Some((Opt::DesktopNotesOpacity, 85)),
+            ..StudioState::closed()
+        };
+        // Escape, followed synchronously by WM_CAPTURECHANGED while stopping.
+        assert_eq!(s.finish_slider(false), (None, Some((Opt::DesktopNotesOpacity, 85))));
+        assert_eq!(s.finish_slider(true), (None, None));
+        assert!(s.pending_save.is_none());
+    }
+
+    #[test]
+    fn notes_tracks_support_keyboard_steps_and_cancel_or_commit_one_drag() {
+        let mut s = StudioState::default();
+        draw(&mut s, &[]);
+        for (id, opt) in [(SLIDER_NOTES, Opt::NotesOpacity), (SLIDER_DESKTOP_NOTES, Opt::DesktopNotesOpacity)] {
+            let track = s.focus.nodes().iter().find(|n| n.id == id).unwrap().rect;
+            assert_eq!(slider_option(id), Some(opt));
+            assert_eq!(slider_pct(id, track.left - 10, track), 55);
+            assert_eq!(slider_pct(id, track.right + 10, track), 100);
+            s.focus.set_focus(Some(id), true);
+            for (vk, step) in [(0xBD, -5), (0xBB, 5), (0x25, -5), (0x27, 5)] {
+                assert!(matches!(s.slider_key(vk), Some((_, StudioAction::StepFlyoutOpacity(o, n))) if o == opt && n == step));
+            }
+            for released in [false, true] {
+                s.dragging_slider = Some((id, track));
+                s.drag_slider = Some((id, 70));
+                s.flyout_preview = Some((opt, 0));
+                let (commit, restore) = s.finish_slider(released);
+                assert_eq!(restore, Some((opt, 0)));
+                assert_eq!(commit, released.then_some((id, 70)));
+                assert_eq!(s.finish_slider(false), (None, None));
+            }
+        }
     }
 
     #[test]

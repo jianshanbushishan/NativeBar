@@ -13,6 +13,7 @@ const USER_FILES: &[&str] = &[
     "topbar-bar-monitor.txt", "topbar-primary-only.txt", "topbar-tray-monitors.txt",
     "topbar-lock.txt", r"WinRust\folder-style.txt", "topbar-start.txt", "topbar-pin-order.txt", "topbar-app-colors.txt",
     "topbar-todos.txt", "topbar-pomo.txt", "topbar-countdowns.txt", "topbar-note.txt", "topbar-weather.txt",
+    r"WinRust\sticky-notes.txt",
     "bar-clock.txt", r"WinRust\tiles.txt",
 ];
 
@@ -117,8 +118,8 @@ fn trial_changes(root: &Path) -> io::Result<Vec<Setting>> {
     Ok(changes)
 }
 
-/// The installer impersonates the interactive user for roaming settings. Studio
-/// uses the caller's profile (or trial root), including its shortcut override.
+/// Setup and elevated taskbar writers use the interactive user's rights for
+/// profile files. Studio retains its trial root and shortcut path override.
 #[derive(Clone)]
 struct SettingsStore {
     shared: PathBuf,
@@ -137,16 +138,20 @@ impl SettingsStore {
         let user = ipc::sandbox_config_root().map(|r| r.join("user"))
             .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
             .ok_or_else(|| io::Error::other("APPDATA"))?;
-        Ok(Self { shared: shared_dir()?, user, impersonate: false, keys: shortcuts::file() })
+        Ok(Self { shared: shared_dir()?, user, impersonate: crate::proc::elevated(), keys: shortcuts::file() })
+    }
+
+    fn user_path(&self, name: &str) -> PathBuf {
+        if name == KEYS && let Some(path) = &self.keys { return path.clone(); }
+        self.user.join(name)
     }
 
     fn access<T>(&self, area: Area, name: &str, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
         match area {
             Area::Shared => f(&self.shared.join(name)),
-            Area::User if self.impersonate => as_user(|| f(&self.user.join(name))),
             Area::User => {
-                if name == KEYS && let Some(path) = &self.keys { return f(path); }
-                f(&self.user.join(name))
+                let path = self.user_path(name);
+                if self.impersonate { as_user(|| f(&path)) } else { f(&path) }
             }
         }
     }
@@ -197,6 +202,18 @@ pub use install::InstallProfile;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_rights_do_not_change_trial_or_shortcut_destinations() {
+        for impersonate in [false, true] {
+            let store = SettingsStore {
+                shared: "shared".into(), user: "trial/user".into(), impersonate,
+                keys: Some("custom/keys.txt".into()),
+            };
+            assert_eq!(store.user_path(KEYS), Path::new("custom/keys.txt"));
+            assert_eq!(store.user_path("topbar-hide-bar-pomo.txt"), store.user.join("topbar-hide-bar-pomo.txt"));
+        }
+    }
 
     #[test]
     fn promotion_preserves_trial_edits_and_undo_restores_missing_and_empty_values() {

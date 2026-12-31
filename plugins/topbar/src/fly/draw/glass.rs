@@ -513,6 +513,13 @@ mod tests {
             OVER.set(None);
             start_bento::invalidate_cache();
             render(Kind::Start, &format!("start_{tag}.png"));
+            if tag == "graphite" && first_todo_id != 0 {
+                crate::pomodoro::toggle_link_todo(first_todo_id);
+                start_bento::invalidate_cache();
+                render(Kind::Start, "start_graphite_unlinked.png");
+                crate::pomodoro::toggle_link_todo(first_todo_id);
+                start_bento::invalidate_cache();
+            }
             if tag == "sunset" {
                 start_bento::set_theme_open(true);
                 start_bento::invalidate_cache();

@@ -218,8 +218,17 @@ pub(crate) fn snapshot() -> PomoSnapshot {
     s.snapshot(Instant::now())
 }
 
+/// The bar needs only the in-memory countdown. Leave daily count I/O to the scheduler.
+pub(crate) fn bar_snapshot() -> PomoSnapshot {
+    STATE.lock().unwrap().snapshot(Instant::now())
+}
+
 pub(crate) fn countdown() -> Option<Countdown> {
     STATE.lock().unwrap().countdown(Instant::now())
+}
+
+pub(crate) fn is_running() -> bool {
+    STATE.lock().unwrap().deadline.is_some()
 }
 
 fn change(f: impl FnOnce(&mut PomoState)) {

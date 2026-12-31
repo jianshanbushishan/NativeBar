@@ -50,7 +50,6 @@ pub(super) struct StartPrefsView {
     pub show_pomo: bool,
     pub show_todo: bool,
     pub show_media: bool,
-    pub show_note: bool,
 }
 
 impl StartPrefsView {
@@ -80,6 +79,8 @@ pub(super) struct StudioViewModel {
     pub opacity: u8,
     pub start_opacity: u8,
     pub cal_opacity: u8,
+    pub notes_opacity: u8,
+    pub desktop_notes_opacity: u8,
     pub corners: Corners,
     pub hide: AutoHide,
     pub size: u8,
@@ -123,7 +124,6 @@ impl StudioViewModel {
             show_pomo: sp.show_pomo,
             show_todo: sp.show_todo,
             show_media: sp.show_media,
-            show_note: sp.show_note,
         };
         Self {
             changes: modified::collect_modified().into(),
@@ -142,6 +142,8 @@ impl StudioViewModel {
             opacity: st::bar_opacity(),
             start_opacity: crate::start_opacity(),
             cal_opacity: crate::cal_opacity(),
+            notes_opacity: crate::notes_opacity(),
+            desktop_notes_opacity: crate::desktop_notes_opacity(),
             corners: st::corners(),
             hide: st::autohide_mode(),
             size: st::bar_size(),

@@ -60,6 +60,7 @@ fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.ico");
     rerun_on_rs(Path::new("src"));
+    println!("cargo:rerun-if-changed=src/poetry_data.tsv");
     println!("cargo:rustc-env=WINRUST_VERSION={}", workspace_version());
     println!("cargo:rustc-env=WINRUST_BUILD_TIME={}", local_build_time());
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_optional().unwrap();

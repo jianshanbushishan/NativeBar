@@ -18,7 +18,7 @@ fn can_exit(saving: bool, notes_flushed: bool, pins_flushed: bool, launches_done
 }
 
 unsafe fn close_if_saved(hwnd: HWND) -> bool {
-    if !can_exit(settings::saving(), crate::scratchpad::flush_ready(), fly::pin_writes_ready(),
+    if !can_exit(settings::saving(), crate::notes::flush_ready(), fly::pin_writes_ready(),
         activate::launches_done(), winrust_common::usage::flush_ready()) { return false; }
     DestroyWindow(hwnd) != 0
 }
@@ -81,6 +81,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         if wp == SPI_SETNONCLIENTMETRICS as usize && BAR.load(Relaxed) == hwnd as isize {
             i18n::style::broadcast();
         }
+        if wp == SPI_SETHIGHCONTRAST as usize {
+            notes::refresh_opacity();
+            fly::refresh_open_opacity();
+        }
         if autodark_rt::is_immersive_color_set(lp) && autodark_rt::on_system_theme_change(hwnd) {
             return 0;
         }
@@ -88,6 +92,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
     if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && !winrust_common::autodark::is_self_theme_echo() && i18n::style::refresh_windows_look() {
         if BAR.load(Relaxed) != 0 { relook(true); }
         i18n::style::broadcast();
+        notes::retheme_desktop();
         fly::invalidate();
         for popup in [thumbs::PVWND.get(), TIPWND.get(), TRAYFLY.get()] {
             if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
@@ -97,6 +102,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         if wp == std::process::id() as usize { return 0; } // published by our settings writer
         i18n::style::reload();
         bar_timer::apply_style_change(hwnd);
+        notes::retheme_desktop();
         settings::invalidate(); // style reload also forgets the cached UI language
     }
     if msg != 0 && msg == SH_MSG.get() {
@@ -178,6 +184,13 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             keys(&[VK_LWIN, VK_TAB]);
         }
         BAR_TOGGLE => toggle_bar_reveal(hwnd),
+        BAR_NOTES => fly::toggle(fly::Kind::Notes),
+        NOTES_READY => {
+            notes::on_loaded();
+            InvalidateRect(hwnd, null(), 0);
+        }
+        NOTES_SYNC => notes::flush_deferred_sync(),
+        NOTES_STATUS => fly::notes_changed(),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
         WIN_PANEL => match wp {
@@ -250,6 +263,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_WTSSESSION_CHANGE => session_changed(hwnd, wp as u32),
         0x0218 if on_power_broadcast(hwnd, wp) => { bar_timer::wake(); return 1; }
         WM_DESTROY => {
+            notes::close_all_desktop();
             icon_service::shutdown();
             KillTimer(hwnd, 1);
             lang::stop();

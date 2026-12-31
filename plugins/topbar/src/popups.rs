@@ -54,6 +54,31 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
         0 => t!("Пуск", "Start", ar: "ابدأ", ja: "スタート", pt: "Iniciar", de: "Start", fr: "Démarrer", tr: "Başlat", ko: "시작", tw: "開始", zh: "开始", es: "Iniciar", uk: "Пуск", pl: "Start").into(),
         TAPP => t!("Скрытые значки", "Hidden icons", ar: "الأيقونات المخفية", ja: "隠れているアイコン", pt: "Ícones ocultos", de: "Ausgeblendete Symbole", fr: "Icônes cachées", tr: "Gizli simgeler", ko: "숨겨진 아이콘", tw: "隱藏的圖示", zh: "隐藏的图标", es: "Iconos ocultos", uk: "Приховані значки", pl: "Ukryte ikony").into(),
         GEAR => t!("Настройки панели", "Bar settings", ar: "إعدادات الشريط", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정", uk: "Налаштування панелі", pl: "Ustawienia paska").into(),
+        NOTES_I => {
+            let total = notes::list().len();
+            let pinned = notes::pinned_count();
+            if pinned > 0 {
+                tf!("Заметки · {} ({} на экране)", "Sticky Notes · {} ({} on desktop)", zh: "便笺 · {} 条（{} 张贴在桌面）", total, pinned)
+            } else {
+                tf!("Заметки · {}", "Sticky Notes · {}", zh: "便笺 · {} 条", total)
+            }
+        }
+        POMO_I => {
+            let snap = pomodoro::snapshot();
+            let mode = if snap.mode == pomodoro::PomoMode::Break {
+                t!("Перерыв", "Break", zh: "休息")
+            } else {
+                t!("Фокус", "Focus", zh: "专注")
+            };
+            let st = if snap.running {
+                t!("идёт", "running", zh: "进行中")
+            } else if snap.remaining < snap.total {
+                t!("пауза", "paused", zh: "已暂停")
+            } else {
+                t!("готов", "ready", zh: "点击开始")
+            };
+            tf!("{} · {} ({}) · {} шт", "{} · {} ({}) · {} done", zh: "{} · {}（{}）· 今日 {} 轮", mode, snap.mmss(), st, snap.completed_today)
+        }
         SHOWDESK => t!("Показать рабочий стол", "Show desktop", ar: "إظهار سطح المكتب", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面", es: "Mostrar escritorio", de: "Desktop anzeigen", fr: "Afficher le bureau", tr: "Masaüstünü göster", tw: "顯示桌面", uk: "Показати робочий стіл", pl: "Pokaż pulpit").into(),
         CLOCK => {
             let mut t: SYSTEMTIME = zeroed();

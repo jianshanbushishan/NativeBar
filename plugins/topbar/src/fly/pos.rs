@@ -295,7 +295,7 @@ pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_l
     let raw = match k {
         Kind::Start if start_left => bar_x,
         Kind::Start => bar_x + (bar_w - w) / 2,
-        Kind::Menu => menu_x,
+        Kind::Menu | Kind::Notes => menu_x,
         Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)

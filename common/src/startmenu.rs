@@ -29,7 +29,6 @@ pub struct StartPrefs {
     pub show_pomo: bool,
     pub show_todo: bool,
     pub show_media: bool,
-    pub show_note: bool,
     pub weather_city: u8,
     pub weather_city_name: String,
     pub weather_lat_x100: i32,
@@ -48,7 +47,6 @@ impl Default for StartPrefs {
             show_pomo: true,
             show_todo: true,
             show_media: false,
-            show_note: false,
             weather_city: 0,
             weather_city_name: String::new(),
             weather_lat_x100: 0,
@@ -100,7 +98,6 @@ pub fn parse(text: &str) -> StartPrefs {
             "show_pomo" => if let Some(b) = parse_bool(value) { p.show_pomo = b; },
             "show_todo" => if let Some(b) = parse_bool(value) { p.show_todo = b; },
             "show_media" => if let Some(b) = parse_bool(value) { p.show_media = b; },
-            "show_note" => if let Some(b) = parse_bool(value) { p.show_note = b; },
             "weather_city" => if let Ok(v) = value.parse::<u8>() { p.weather_city = v.min(15); },
             "weather_city_name" => p.weather_city_name = sanitize_city_name(value),
             "weather_lat_x100" => if let Ok(v) = value.parse::<i32>() { p.weather_lat_x100 = v.clamp(-9000, 9000); },
@@ -117,7 +114,7 @@ pub fn parse(text: &str) -> StartPrefs {
 
 pub fn encode(p: &StartPrefs) -> String {
     let mut out = format!(
-        "version=2\nlayout={}\ngroup_by_initial={}\npin_cols={}\npin_rows={}\nshow_weather={}\nshow_poetry={}\nshow_pomo={}\nshow_todo={}\nshow_media={}\nshow_note={}\nweather_city={}\n",
+        "version=2\nlayout={}\ngroup_by_initial={}\npin_cols={}\npin_rows={}\nshow_weather={}\nshow_poetry={}\nshow_pomo={}\nshow_todo={}\nshow_media={}\nweather_city={}\n",
         if p.layout == StartLayout::Grid { "grid" } else { "list" },
         u8::from(p.group_by_initial),
         p.pin_cols.clamp(MIN_PIN_COLS, MAX_PIN_COLS),
@@ -127,7 +124,6 @@ pub fn encode(p: &StartPrefs) -> String {
         u8::from(p.show_pomo),
         u8::from(p.show_todo),
         u8::from(p.show_media),
-        u8::from(p.show_note),
         p.weather_city.min(15),
     );
     let city = sanitize_city_name(&p.weather_city_name);
@@ -210,7 +206,7 @@ mod tests {
         assert!(p.group_by_initial);
         assert_eq!((p.pin_cols, p.pin_rows, p.pins_per_page()), (4, 2, 8));
         assert!(p.show_weather && p.show_poetry && p.show_pomo && p.show_todo);
-        assert!(!p.show_media && !p.show_note);
+        assert!(!p.show_media);
         assert_eq!(parse(""), p);
         assert_eq!(parse("version=1\ngarbage\nlayout=sideways\n"), p);
     }
@@ -222,7 +218,7 @@ mod tests {
                 let p = StartPrefs {
                     layout, group_by_initial: group, pin_cols: 5, pin_rows: 3,
                     show_weather: false, show_poetry: true, show_pomo: false,
-                    show_todo: true, show_media: true, show_note: true, weather_city: 2,
+                    show_todo: true, show_media: true, weather_city: 2,
                     weather_city_name: String::new(), weather_lat_x100: 0, weather_lon_x100: 0,
                 };
                 assert_eq!(parse(&encode(&p)), p);

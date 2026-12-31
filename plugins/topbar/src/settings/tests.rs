@@ -143,13 +143,13 @@ fn studio_search_modified_and_locked_banner_audit_cleanly() {
 }
 
 #[test]
-fn studio_has_three_opacity_sliders_location_cities_and_two_languages() {
+fn studio_has_five_opacity_sliders_location_cities_and_two_languages() {
     let tok = Tokens::for_style(Style::Win11Dark, false, 1.0, 100);
-    // Tab 0 exposes all 3 opacity slider tracks
+    // Appearance exposes all five opacity slider tracks.
     let mut s0 = StudioState { active_pillar: 0, ..StudioState::default() };
     let (_f, a) = audit_scene(&tok, 780, 520, |ctx| render_studio(&mut s0, ctx));
     assert!(a.is_ok(), "{:?}", a.violations);
-    for id in [SLIDER_BAR, SLIDER_START, SLIDER_CAL, 1140] {
+    for id in [SLIDER_BAR, SLIDER_START, SLIDER_CAL, SLIDER_NOTES, SLIDER_DESKTOP_NOTES, 1140] {
         assert!(s0.actions.contains_key(&id), "missing control {id}");
     }
 
@@ -167,6 +167,26 @@ fn studio_has_three_opacity_sliders_location_cities_and_two_languages() {
     assert!(matches!(s5.actions.get(&5107), Some(StudioAction::SubmitLocationInput)));
     let cities = s5.actions.values().filter(|act| matches!(act, StudioAction::SetLocation(_))).count();
     assert_eq!(cities, 0);
+}
+
+#[test]
+fn notes_opacity_drafts_are_independent_and_survive_glass_presets() {
+    let mut s = StudioState::default();
+    let view = s.model.as_mut().unwrap();
+    let mut draft = draft::Draft::default();
+    let mut edit = |act| {
+        assert!(draft.update(view, &act));
+        draft.show(view);
+        (view.notes_opacity, view.desktop_notes_opacity)
+    };
+    edit(StudioAction::SetOpacity(SLIDER_NOTES, 72));
+    assert_eq!(edit(StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, 96)), (72, 96));
+    assert_eq!(edit(StudioAction::StepFlyoutOpacity(Opt::NotesOpacity, -5)), (67, 96));
+    assert_eq!(edit(StudioAction::StepFlyoutOpacity(Opt::DesktopNotesOpacity, 5)), (67, 100));
+    assert_eq!(edit(StudioAction::SetOpacity(SLIDER_DESKTOP_NOTES, 0)), (67, 55));
+    assert_eq!(edit(StudioAction::SetGlassPreset(88, 88, 88)), (67, 55));
+    assert_eq!(view.opt(Opt::NotesOpacity), 67);
+    assert_eq!(view.opt(Opt::DesktopNotesOpacity), 55);
 }
 
 #[test]

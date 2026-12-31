@@ -51,12 +51,14 @@ mod start_prefs; // live Start layout/grouping preferences
 mod dropopen; // what a drop on an app's button does: pure, testable on the host
 mod notif; // notifications above the calendar
 mod lunar; // offline Chinese lunar calendar (1901-2100), solar terms, and festivals
+mod cn_holidays; // published mainland China days off and make-up workdays
 mod todo; // persistent To-Do items with scheduled HH:MM reminders
 mod pomodoro; // simplified 25m/5m Pomodoro timer engine
 mod poetry; // curated offline classical Chinese poetry deck for Start Menu
 mod weather; // Start Menu weather card with city presets, local cache & async Open-Meteo
+mod https; // bounded WinHTTP reads for weather and calendar workers
 mod countdown; // upcoming festival/solar-term & custom countdowns for Calendar flyout
-mod scratchpad; // persistent quick scratchpad for optional Start Menu card
+mod notes; // resident taskbar sticky notes & floating desktop notes
 mod user_avatar; // Start Menu footer circular user portrait & display name
 mod lowbat; // the low battery notice without Explorer: once a level, the rule is pure
 mod quiet; // "Do not disturb"
@@ -124,6 +126,10 @@ use layout_state::*;
 use bar_click::*;
 use bar_proc::*;
 pub(crate) use startup::{apply_main_scale, main_bar_scale};
+pub(crate) unsafe fn notes_bar_repaint() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() { InvalidateRect(bar, null(), 0); }
+}
 use {tray::*, link::*, status::*, run::*, lang::*, settings::*};
 use grouping::{group_key, is_host};
 use windows::{

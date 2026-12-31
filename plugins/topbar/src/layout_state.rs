@@ -31,12 +31,16 @@ pub(crate) const META_TTL: u64 = 4000;
 pub(crate) struct Layout {
     pub(crate) gear_x: i32,  // Style/Bar settings gear: far left normally, or right of Start when start_left is on
     pub(crate) start_x: i32, // Start (Windows) button: far left corner when start_left is on, or in the main group
-    pub(crate) x0: i32,      // first slot of the main group: Task View, then Start (unless start_left) and apps
+    pub(crate) x0: i32,      // first slot of the main group: Start (unless start_left), Task View, and apps
     pub(crate) bw: i32,
     pub(crate) gap: i32,
     pub(crate) apps: (i32, i32),
     pub(crate) sys: (i32, i32),
+    pub(crate) notes: Option<(i32, i32)>,
+    pub(crate) pomo: Option<(i32, i32)>,
     pub(crate) lead: i32, // how many slots the row gives to Task View
+    pub(crate) lead_keys: &'static [i32],
+    pub(crate) start_left: bool,
     pub(crate) clock: (i32, i32),
     pub(crate) showdesk_x: i32, // the corner stays at the edge
     pub(crate) btn_x: Vec<i32>,
@@ -51,7 +55,7 @@ impl Layout {
         } else if let Some(&x) = self.btn_x.get(i as usize) {
             x
         } else {
-            self.x0 + (i + self.lead - i32::from(i18n::style::start_left())) * (self.bw + self.gap)
+            self.x0 + (i + self.lead - i32::from(self.start_left)) * (self.bw + self.gap)
         }
     }
 
@@ -60,8 +64,13 @@ impl Layout {
     }
 
     /// Where a lead button (Task View) starts; None when it is hidden.
+    /// Sits immediately to the right of Start when Start is part of the main group.
     pub(crate) fn lead_pos(&self, key: i32) -> Option<i32> {
-        lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + i as i32 * (self.bw + self.gap))
+        let after_start = i32::from(!self.start_left);
+        self.lead_keys
+            .iter()
+            .position(|&k| k == key)
+            .map(|i| self.x0 + (after_start + i as i32) * (self.bw + self.gap))
     }
 }
 
@@ -192,6 +201,8 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { crate::barmon::top() } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
+        NOTES_I => l.notes.map_or(l.gear_x, |(a, b)| (a + b) / 2),
+        POMO_I => l.pomo.map_or(l.clock.0, |(a, b)| (a + b) / 2),
         TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.showdesk_x + sc(3),

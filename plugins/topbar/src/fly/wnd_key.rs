@@ -83,8 +83,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 start_bento::set_theme_open(false); // Esc closes the 12-theme picker
             } else if k == Kind::Start && cal_todo_input::handle_escape() {
                 resize_state_panel(hw, Kind::Start);
-            } else if k == Kind::Start && start_bento::note_focused() {
-                start_bento::set_note_focused(false);
+            } else if k == Kind::Notes && notes_panel::on_key_esc(hw) {
+                return 0;
             } else if k == Kind::Start && asks_power() {
                 CONFIRM.set(-1); // cancels the power question
                 OVER.set(None);
@@ -118,6 +118,14 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if panel_keys::has(k) && panel_keys::key(k, wp as u16) => _ = InvalidateRect(hw, null(), 0),
+        WM_KEYDOWN if k == Kind::Notes => {
+            if matches!(wp as u16, VK_UP | VK_DOWN) {
+                if notes_panel::step_check_focus(hw, if wp as u16 == VK_UP { -1 } else { 1 }) {
+                    return 0;
+                }
+            }
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
         WM_CHAR => {
             let Some(c) = typed_char(wp as u16) else { return 0 };
             if c == 27 {
@@ -132,8 +140,9 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             } else if k == Kind::Start && cal_todo_input::focused() {
                 cal_todo_input::handle_char(hw, c);
                 resize_state_panel(hw, Kind::Start);
-            } else if k == Kind::Start && start_bento::note_focused() {
-                start_bento::handle_note_char(hw, c);
+            } else if k == Kind::Notes {
+                notes_panel::on_char(hw, c);
+                return 0;
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {
                 PASS.with(|pass| {
                     NETS.with(|nets| {

@@ -43,6 +43,14 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
         }
         return true;
     }
+    // Taskbar Sticky Notes flyout (default Win+Alt+N)
+    if is(Action::BarNotes) {
+        if first_press(&WIN_HELD, k.vkCode, down0) {
+            eat_win();
+            PostMessageW(BAR.load(Relaxed) as HWND, BAR_NOTES, 0, 0);
+        }
+        return true;
+    }
     // Win+1..9: the n-th app button of the bar (Windows 11 taskbar behaviour)
     if let Some(n) = win_digit(cur, k.vkCode, false) {
         if first_press(&WIN_HELD, k.vkCode, down0) {

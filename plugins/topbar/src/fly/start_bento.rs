@@ -72,8 +72,6 @@ struct TickStamp {
     todo_gen: u64,
     media_gen: u64,
     poem_copied: bool,
-    note_copied: bool,
-    note_gen: u64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -92,10 +90,6 @@ thread_local! {
     static VIEW: Cell<Viewport> = const { Cell::new(Viewport { width: 0, offset: 0 }) };
     static PIN_PAGE: Cell<usize> = const { Cell::new(0) };
     static THEME_OPEN: Cell<bool> = const { Cell::new(false) };
-    static NOTE_FOCUS: Cell<bool> = const { Cell::new(false) };
-    static NOTE_PREEDIT: RefCell<String> = const { RefCell::new(String::new()) };
-    static POEM_COPIED_AT: Cell<u64> = const { Cell::new(0) };
-    static NOTE_COPIED_AT: Cell<u64> = const { Cell::new(0) };
     static BENTO_CACHE: RefCell<Option<(BentoKey, Rc<BentoLayout>, Rc<Vec<(RECT, Act)>>)>> = const { RefCell::new(None) };
     static LAST_TICK: Cell<Option<TickStamp>> = const { Cell::new(None) };
 }
@@ -105,8 +99,7 @@ pub(super) fn reset_on_open() {
     VIEW.set(Viewport::default());
     PIN_PAGE.set(0);
     THEME_OPEN.set(false);
-    NOTE_FOCUS.set(false);
-    NOTE_PREEDIT.set(String::new());
+    if crate::start_prefs::current().show_poetry { crate::poetry::on_open(); }
     start_popovers::reset_on_open();
     BENTO_CACHE.set(None);
     LAST_TICK.set(None);
@@ -127,9 +120,7 @@ pub(super) unsafe fn tick_widgets(hw: HWND) {
         weather_gen: crate::weather::generation(),
         todo_gen: crate::todo::generation(),
         media_gen: crate::quick::media_generation(),
-        poem_copied: poem_recently_copied(),
-        note_copied: note_recently_copied(),
-        note_gen: crate::scratchpad::generation(),
+        poem_copied: crate::poetry::recently_copied(),
     };
     let Some(old) = LAST_TICK.replace(Some(cur)) else { InvalidateRect(hw, null(), 0); return };
     if old == cur { return; }
@@ -144,7 +135,6 @@ pub(super) unsafe fn tick_widgets(hw: HWND) {
         (old.weather_gen != cur.weather_gen, b.weather),
         (old.media_gen != cur.media_gen, b.media_card),
         (old.poem_copied != cur.poem_copied, b.poetry),
-        (old.note_copied != cur.note_copied || old.note_gen != cur.note_gen, b.note_card),
     ] {
         if changed && let Some(mut rc) = card {
             rc.top = rc.top.max(0);
@@ -157,25 +147,6 @@ pub(super) unsafe fn tick_widgets(hw: HWND) {
 pub(super) fn theme_open() -> bool { THEME_OPEN.get() }
 pub(super) fn set_theme_open(on: bool) { THEME_OPEN.set(on); }
 pub(super) fn toggle_theme_open() { THEME_OPEN.set(!THEME_OPEN.get()); }
-
-pub(super) fn note_focused() -> bool { NOTE_FOCUS.get() }
-pub(super) fn set_note_focused(on: bool) {
-    if NOTE_FOCUS.replace(on) != on && !on {
-        NOTE_PREEDIT.set(String::new());
-    }
-}
-pub(super) fn note_preedit() -> String { NOTE_PREEDIT.with_borrow(Clone::clone) }
-
-pub(super) fn mark_poem_copied() { POEM_COPIED_AT.set(unsafe { now_ms() }); }
-pub(super) fn poem_recently_copied() -> bool {
-    let t = POEM_COPIED_AT.get();
-    t > 0 && unsafe { now_ms() }.saturating_sub(t) < 1600
-}
-pub(super) fn mark_note_copied() { NOTE_COPIED_AT.set(unsafe { now_ms() }); }
-pub(super) fn note_recently_copied() -> bool {
-    let t = NOTE_COPIED_AT.get();
-    t > 0 && unsafe { now_ms() }.saturating_sub(t) < 1600
-}
 
 pub(super) fn set_pin_page(page: usize, total_pages: usize) -> bool {
     let clamped = page.min(total_pages.saturating_sub(1));
@@ -216,11 +187,7 @@ pub(super) struct BentoLayout {
     pub(super) poem_copy: RECT,
     pub(super) poem_next: RECT,
     pub(super) pomo: Option<RECT>,
-    pub(super) pomo_toggle: RECT,
-    pub(super) pomo_reset: RECT,
-    pub(super) pomo_focus: RECT,
-    pub(super) pomo_break: RECT,
-    pub(super) pomo_unlink: Option<(RECT, u64)>,
+    pub(super) pomo_linked: Option<u64>,
     // Right column: Pinned Apps
     pub(super) pins_card: RECT,
     pub(super) pin_rows: usize,
@@ -241,12 +208,9 @@ pub(super) struct BentoLayout {
     pub(super) todo_add: RECT,
     pub(super) todo_list_y: i32,
     pub(super) todo_vis_rows: usize,
-    // Right column: Optional Media & Scratchpad
+    // Right column: Optional Media
     pub(super) media_card: Option<RECT>,
     pub(super) media_btns: [RECT; 3],
-    pub(super) note_card: Option<RECT>,
-    pub(super) note_input: RECT,
-    pub(super) note_copy: RECT,
     // Footer
     pub(super) footer_y: i32,
     pub(super) avatar_rc: RECT,
@@ -268,6 +232,35 @@ fn lrect(l: i32, t: i32, rr: i32, b: i32) -> RECT {
 
 pub(super) fn to_phys(rc: RECT) -> RECT {
     r(rc.left, rc.top, rc.right, rc.bottom)
+}
+
+pub(super) struct PomoLayout {
+    pub(super) focus: RECT,
+    pub(super) rest: RECT,
+    pub(super) ring: RECT,
+    pub(super) goal: RECT,
+    pub(super) unlink: RECT,
+    pub(super) toggle: RECT,
+    pub(super) reset: RECT,
+}
+
+// Derive all targets from the scrolled card so hit testing and drawing agree.
+pub(super) fn pomo_layout(c: RECT) -> PomoLayout {
+    let right = c.right - 14;
+    let top = c.top + 40;
+    let bottom = c.bottom - 12;
+    let ring = lrect(c.left + 12, top, c.left + 12 + bottom - top, bottom);
+    let left = ring.right + 10;
+    let mid = right - 44;
+    PomoLayout {
+        focus: lrect(mid - 44, c.top + 10, mid, c.top + 32),
+        rest: lrect(mid, c.top + 10, right, c.top + 32),
+        ring,
+        goal: lrect(left, top, right, top + 24),
+        unlink: lrect(right - 24, top, right, top + 24),
+        toggle: lrect(left, bottom - 30, right - 38, bottom),
+        reset: lrect(right - 30, bottom - 30, right, bottom),
+    }
 }
 
 pub(super) fn bento_compute_fresh() -> BentoLayout {
@@ -316,19 +309,8 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
     } else {
         None
     };
-    let linked_todo_id = crate::pomodoro::snapshot()
-        .linked_todo
+    let pomo_linked = pomo.and_then(|_| crate::pomodoro::snapshot().linked_todo)
         .filter(|&id| crate::todo::get_text(id).is_some());
-    let (pomo_toggle, pomo_reset, pomo_focus, pomo_break, pomo_unlink) = pomo.map_or(
-        (lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), lrect(0, 0, 0, 0), None),
-        |c| (
-            lrect(c.left + 84, c.top + 72, c.left + 158, c.top + 98),
-            lrect(c.left + 164, c.top + 72, c.left + 190, c.top + 98),
-            lrect(c.right - 90, c.top + 11, c.right - 52, c.top + 31),
-            lrect(c.right - 52, c.top + 11, c.right - 14, c.top + 31),
-            linked_todo_id.map(|id| (lrect(c.right - 34, c.top + 42, c.right - 14, c.top + 62), id)),
-        ),
-    );
 
     // ---- Right cabin stack (Pinned Apps open on cabin + Glass To-Do card + optional decks) ----
     let mut ry = BENTO_PAD;
@@ -379,12 +361,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
     let todo_add_open = cal_todo_input::add_open();
     let room_px = match BAR_ROOM.get() { 0 => unsafe { pop_room() }, other => other };
     let room = ((room_px as f32) / SCALE.get().max(0.5)).floor() as i32;
-    let extra_right_h = (if prefs.show_media { 66 + BENTO_ROW_GAP } else { 0 })
-        + (if prefs.show_note { 78 + BENTO_ROW_GAP } else { 0 });
+    let extra_right_h = if prefs.show_media { 66 + BENTO_ROW_GAP } else { 0 };
     let header_and_input = 42 + if todo_add_open { 34 } else { 0 } + 10;
     let left_target_bot = if stacked { 0 } else { (ly - BENTO_ROW_GAP - extra_right_h).min(room.max(460) - BENTO_FOOT_H - extra_right_h - BENTO_ROW_GAP) };
     let fit_to_left = ((left_target_bot - ry - header_and_input) / TODO_ROW_H_BENTO).clamp(1, 8) as usize;
-    let mut todo_vis_rows = if prefs.show_media || prefs.show_note {
+    let mut todo_vis_rows = if prefs.show_media {
         fit_to_left.clamp(2, 4)
     } else {
         fit_to_left.max(4)
@@ -436,19 +417,6 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         ]
     });
 
-    // Optional Scratchpad card
-    let note_card = if prefs.show_note {
-        let rc = lrect(rx, ry, rr, ry + 78);
-        ry = rc.bottom + BENTO_ROW_GAP;
-        Some(rc)
-    } else {
-        None
-    };
-    let (note_input, note_copy) = note_card.map_or((lrect(0, 0, 0, 0), lrect(0, 0, 0, 0)), |c| (
-        lrect(c.left + 14, c.top + 30, c.right - 14, c.bottom - 10),
-        lrect(c.right - 56, c.top + 6, c.right - 14, c.top + 26),
-    ));
-
     let below = if stacked && has_left { ry - BENTO_PAD } else { 0 };
     let body_h = ((ly + below).max(ry) + 4).max(BENTO_PAD + 340);
     let total_h = (body_h + BENTO_FOOT_H).max(460).min(room.max(1));
@@ -498,12 +466,11 @@ pub(super) fn bento_compute_fresh() -> BentoLayout {
         w, h: total_h, cabin_x,
         weather, weather_city,
         poetry, poem_note, poem_copy, poem_next,
-        pomo, pomo_toggle, pomo_reset, pomo_focus, pomo_break, pomo_unlink,
+        pomo, pomo_linked,
         pins_card, pin_rows, pin_page: page, pin_pages, pin_total,
         pin_prev, pin_next, pin_dots, pin_tiles,
         todo_card, todo_scope, todo_add_toggle, todo_add_open, todo_input, todo_draft_rem, todo_add, todo_list_y, todo_vis_rows,
         media_card, media_btns,
-        note_card, note_input, note_copy,
         footer_y, avatar_rc, user_rc, divider_x, theme_btn, light_dark_btn, settings_btn,
         theme_pop, theme_items, city_pop: None, rem_pop: None,
     };
@@ -518,15 +485,12 @@ impl BentoLayout {
     fn move_body(&mut self, left: i32, right: i32) {
         let shift = |rc: &mut RECT, dy| { rc.top += dy; rc.bottom += dy; };
         for rc in [&mut self.weather, &mut self.poetry, &mut self.pomo].into_iter().flatten() { shift(rc, left); }
-        for rc in [&mut self.weather_city, &mut self.poem_note, &mut self.poem_copy, &mut self.poem_next,
-            &mut self.pomo_toggle, &mut self.pomo_reset, &mut self.pomo_focus, &mut self.pomo_break] {
+        for rc in [&mut self.weather_city, &mut self.poem_note, &mut self.poem_copy, &mut self.poem_next] {
             shift(rc, left);
         }
-        if let Some((rc, _)) = &mut self.pomo_unlink { shift(rc, left); }
-        for rc in [&mut self.pin_prev, &mut self.pin_next, &mut self.todo_card, &mut self.media_card,
-            &mut self.note_card].into_iter().flatten() { shift(rc, right); }
+        for rc in [&mut self.pin_prev, &mut self.pin_next, &mut self.todo_card, &mut self.media_card].into_iter().flatten() { shift(rc, right); }
         for rc in [&mut self.pins_card, &mut self.todo_scope, &mut self.todo_add_toggle, &mut self.todo_input,
-            &mut self.todo_draft_rem, &mut self.todo_add, &mut self.note_input, &mut self.note_copy] {
+            &mut self.todo_draft_rem, &mut self.todo_add] {
             shift(rc, right);
         }
         for (_, rc) in &mut self.pin_tiles { shift(rc, right); }
@@ -611,13 +575,14 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
         v.push((to_phys(b.poem_copy), Act::StartPoemCopy));
         v.push((to_phys(b.poem_next), Act::StartPoemNext));
     }
-    if b.pomo.is_some() {
-        v.push((to_phys(b.pomo_toggle), Act::PomoToggle));
-        v.push((to_phys(b.pomo_reset), Act::PomoReset));
-        v.push((to_phys(b.pomo_focus), Act::PomoMode(0)));
-        v.push((to_phys(b.pomo_break), Act::PomoMode(1)));
-        if let Some((urc, id)) = b.pomo_unlink {
-            v.push((to_phys(urc), Act::PomoUnlink(id)));
+    if let Some(card) = b.pomo {
+        let p = pomo_layout(card);
+        v.push((to_phys(p.toggle), Act::PomoToggle));
+        v.push((to_phys(p.reset), Act::PomoReset));
+        v.push((to_phys(p.focus), Act::PomoMode(0)));
+        v.push((to_phys(p.rest), Act::PomoMode(1)));
+        if let Some(id) = b.pomo_linked {
+            v.push((to_phys(p.unlink), Act::PomoUnlink(id)));
         }
     }
 
@@ -650,15 +615,11 @@ fn build_bento_hits(b: &BentoLayout) -> Vec<(RECT, Act)> {
         }
     }
 
-    // Optional Media & Scratchpad
+    // Optional Media
     if b.media_card.is_some() {
         for (j, rc) in b.media_btns.iter().enumerate() {
             v.push((to_phys(*rc), Act::Media(j as u8)));
         }
-    }
-    if b.note_card.is_some() {
-        v.push((to_phys(b.note_input), Act::StartNoteInput));
-        v.push((to_phys(b.note_copy), Act::StartNoteCopy));
     }
 
     // Footer gaps must never activate a control hidden by the body clip.
@@ -766,33 +727,33 @@ pub(super) unsafe fn wheel_bento(hw: HWND, delta: i16) {
     }
 }
 
-pub(super) unsafe fn handle_note_char(hw: HWND, c: u32) -> bool {
-    if !NOTE_FOCUS.get() { return false; }
-    let mut cur = crate::scratchpad::text();
-    match c {
-        8 => { let _ = cur.pop(); }
-        13 => { cur.push(' '); }
-        22 => {
-            if let Some(clip) = crate::shared::get_clip_text_capped(hw, 200) {
-                cur.push_str(&clip.replace(['\r', '\n', '\t'], " "));
-            }
-        }
-        c if c >= 32 => {
-            if let Some(ch) = char::from_u32(c) { cur.push(ch); }
-        }
-        _ => return false,
-    }
-    let _ = crate::scratchpad::set(&cur);
-    true
-}
-
-#[path = "note_ime.rs"]
-mod note_ime;
-pub(super) use note_ime::{note_ime_message, read_ime};
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pomo_controls_align_in_both_columns_and_scrolled_stacks() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            SCALE.set(scale);
+            for width in [BENTO_LEFT_W, 332, 572] {
+                for y in [-32, 14, 281] {
+                    let p = pomo_layout(lrect(14, y, 14 + width, y + 114));
+                    let [ring, goal, unlink, toggle, reset, focus, rest] =
+                        [p.ring, p.goal, p.unlink, p.toggle, p.reset, p.focus, p.rest].map(to_phys);
+                    assert_eq!(ring.top, goal.top);
+                    assert_eq!(ring.bottom, toggle.bottom);
+                    assert_eq!(toggle.left, goal.left);
+                    assert_eq!(reset.right, goal.right);
+                    assert_eq!(reset.right, unlink.right);
+                    assert_eq!(reset.right, rest.right);
+                    assert_eq!(focus.right, rest.left);
+                    assert!(ring.right < goal.left && focus.bottom < goal.top && goal.bottom < toggle.top);
+                    assert!(toggle.right < reset.left && reset.top == toggle.top && reset.bottom == toggle.bottom);
+                    assert!(unlink.left - goal.left >= sc(140) && unlink.bottom == goal.bottom);
+                }
+            }
+        }
+    }
 
     #[test]
     fn clipped_controls_never_receive_footer_clicks() {
@@ -811,7 +772,7 @@ mod tests {
                     assert!(bento_hits().iter().all(ok));
                     scroll_body(i32::MAX);
                     let end = bento_compute();
-                    assert!(end.pomo_toggle.bottom <= end.footer_y);
+                    assert!(end.pomo.is_none_or(|card| pomo_layout(card).toggle.bottom <= end.footer_y));
                     assert!(bento_hits().iter().all(ok));
                 }
             }
@@ -826,7 +787,7 @@ mod tests {
         if !cal_todo_input::add_open() { cal_todo_input::toggle_add_open(); }
         for pin_rows in 1..=4 {
             crate::start_prefs::replace(winrust_common::startmenu::StartPrefs {
-                show_media: true, show_note: true, pin_rows, ..original.clone()
+                show_media: true, pin_rows, ..original.clone()
             });
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 SCALE.set(scale);
@@ -835,11 +796,11 @@ mod tests {
                 scroll_body(i32::MIN);
                 let first = bento_compute();
                 assert!(first.todo_add_open && first.scroll_max > 0);
-                assert!(first.media_card.unwrap().bottom < first.note_card.unwrap().top);
-                assert!(first.note_card.unwrap().bottom < first.weather.unwrap().top);
+                assert!(first.media_card.unwrap().bottom < first.weather.unwrap().top);
                 assert!(scroll_body(i32::MAX));
                 let last = bento_compute();
-                assert!(last.pomo_reset.bottom <= last.footer_y && last.pomo_reset.top >= 0);
+                let reset = pomo_layout(last.pomo.unwrap()).reset;
+                assert!(reset.bottom <= last.footer_y && reset.top >= 0);
                 assert_eq!(first.settings_btn.top, last.settings_btn.top);
                 assert!(power_rects(last.w, last.h).iter().all(|(rc, _)| rc.left >= sc(last.settings_btn.right)));
             }

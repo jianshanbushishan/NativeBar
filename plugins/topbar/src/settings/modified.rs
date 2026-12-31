@@ -38,6 +38,8 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     push("opacity", t!("Прозрачность панели", "Taskbar Opacity", zh: "任务栏不透明度"), StudioAnchor::Appearance, "100%".into(), format!("{}%", st::bar_opacity()));
     push("startOpacity", t!("Прозрачность Пуска", "Start Menu Opacity", zh: "开始菜单不透明度"), StudioAnchor::Appearance, format!("{}%", crate::DEFAULT_FLYOUT_OPACITY), format!("{}%", crate::start_opacity()));
     push("calOpacity", t!("Прозрачность календаря", "Calendar Opacity", zh: "日历通知不透明度"), StudioAnchor::Appearance, format!("{}%", crate::DEFAULT_FLYOUT_OPACITY), format!("{}%", crate::cal_opacity()));
+    push("notesOpacity", t!("Прозрачность панели заметок", "Notes Panel Opacity", zh: "便笺弹窗不透明度"), StudioAnchor::Appearance, format!("{}%", crate::DEFAULT_NOTES_OPACITY), format!("{}%", crate::notes_opacity()));
+    push("desktopNotesOpacity", t!("Прозрачность заметок на рабочем столе", "Desktop Notes Opacity", zh: "桌面便利贴不透明度"), StudioAnchor::Appearance, format!("{}%", crate::DEFAULT_NOTES_OPACITY), format!("{}%", crate::desktop_notes_opacity()));
     let ad = autodark::config();
     push("autoDark", t!("Режим AutoDark", "AutoDark Mode", zh: "深浅自动切换"), StudioAnchor::AutoDark, AutoDarkMode::Fixed.name().into(), ad.mode.name().into());
     let c_cur = if st::corners() == st::Corners::Square { "square" } else { "round" };
@@ -61,6 +63,8 @@ pub(super) fn collect_modified() -> Vec<ModifiedEntry> {
     push("showLunar", t!("Лунный календарь", "Lunar Calendar", zh: "农历与 24 节气"), StudioAnchor::ClockFormat, on_off(false), on_off(crate::opt(Opt::ShowLunar) != 0));
     push("showSeconds", t!("Секунды в часах", "Clock Seconds", zh: "时钟显示秒数"), StudioAnchor::ClockFormat, on_off(false), on_off(clock_format::seconds()));
     push("calNoNotifs", t!("Скрыть уведомления", "Hide Notifications", zh: "隐藏日历通知"), StudioAnchor::ClockFormat, on_off(false), on_off(crate::opt(Opt::CalNoNotifs) != 0));
+    push("notesPos", t!("Позиция заметок", "Sticky Notes Position", zh: "任务栏便笺位置"), StudioAnchor::ClockFormat, "0".into(), crate::opt(Opt::NotesPos).to_string());
+    push("barPomo", t!("Помодоро на панели", "Taskbar Pomodoro", zh: "任务栏番茄钟"), StudioAnchor::ClockFormat, on_off(true), on_off(crate::opt(Opt::HideBarPomo) == 0));
 
     // Tab 3: System Tray
     push("trayAll", t!("Показывать все значки", "Show All Tray Icons", zh: "展开全部托盘图标"), StudioAnchor::TrayManager, on_off(false), on_off(st::tray_all()));
@@ -85,6 +89,8 @@ pub(super) fn revert_key(key: &str) -> ConfigPatch {
         "opacity" => actions::opacity_patch(100),
         "startOpacity" => p.opt(Opt::StartOpacity, 0),
         "calOpacity" => p.opt(Opt::CalOpacity, 0),
+        "notesOpacity" => p.opt(Opt::NotesOpacity, 0),
+        "desktopNotesOpacity" => p.opt(Opt::DesktopNotesOpacity, 0),
         "autoDark" => p.autodark(autodark::AutoDarkConfig { mode: AutoDarkMode::Fixed, ..autodark::config() }),
         "corners" => p.corners(st::Corners::Style),
         "indicator" => p.opt(Opt::IndicatorStyle, 0),
@@ -100,6 +106,8 @@ pub(super) fn revert_key(key: &str) -> ConfigPatch {
         "showLunar" => p.opt(Opt::ShowLunar, 0),
         "showSeconds" => clock_format::current().with_seconds(false).patch(),
         "calNoNotifs" => p.opt(Opt::CalNoNotifs, 0),
+        "notesPos" => p.opt(Opt::NotesPos, 0),
+        "barPomo" => p.opt(Opt::HideBarPomo, 0),
         "trayAll" => p.tray_all(false),
         "neverCombine" => p.opt(Opt::NeverCombine, 0),
         "wheelBright" => p.opt(Opt::WheelBright, 0),

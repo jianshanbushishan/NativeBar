@@ -3,6 +3,15 @@
 
 use super::*;
 
+unsafe fn new_desktop_note() {
+    if notes::create(true).is_some() {
+        InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+    } else if !bar_proc::stopping() && !fly::is_open(fly::Kind::Notes) {
+        // Show the loading state or the retry action if the store isn't ready.
+        fly::toggle(fly::Kind::Notes);
+    }
+}
+
 pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
     if h <= 0 || !left || mid {
         clear_toggle();
@@ -36,6 +45,75 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)),
         SHOWDESK if left => winrust_common::desktop::toggle(),
         GEAR => bar_settings(),
+        NOTES_I if left => fly::toggle_click(fly::Kind::Notes),
+        NOTES_I if mid => new_desktop_note(),
+        NOTES_I => {
+            let bar = BAR.load(Relaxed) as HWND;
+            let pinned_vis = notes::pinned_count() > 0 && notes::desktop_visible();
+            let tog_lbl = if pinned_vis {
+                t!("Скрыть заметки на экране", "Hide desktop notes", zh: "全部收起桌面便笺", tw: "全部收起桌面便籤")
+            } else {
+                t!("Показать заметки на экране", "Show desktop notes", zh: "显示桌面便笺", tw: "顯示桌面便籤")
+            };
+            let items = vec![
+                fly::MItem::new(t!("Новая заметка", "New note", zh: "新建便笺", tw: "新增便籤")),
+                fly::MItem::new(t!("Новая на рабочем столе", "New desktop sticky note", zh: "新建桌面便利贴", tw: "新增桌面便利貼")),
+                fly::MItem::new(tog_lbl).sep(),
+                fly::MItem::new(t!("Настроить в Studio…", "Configure in Studio…", zh: "在 Studio 中设置…", tw: "在 Studio 中設定…")).sep(),
+            ];
+            fly::menu(tip_cx(&bar_layout(bar), NOTES_I), None, items, |idx| match idx {
+                0 => {
+                    fly::request_new_note();
+                    fly::toggle(fly::Kind::Notes);
+                }
+                1 => new_desktop_note(),
+                2 => {
+                    notes::toggle_desktop_visible();
+                    InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+                }
+                _ => settings::open_studio_at(winrust_common::ipc::StudioAnchor::ClockFormat),
+            });
+        }
+        POMO_I if left => {
+            pomodoro::toggle_run();
+            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+            if fly::is_open(fly::Kind::Start) { fly::invalidate(); }
+        }
+        POMO_I if mid => {
+            pomodoro::reset();
+            InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+            if fly::is_open(fly::Kind::Start) { fly::invalidate(); }
+        }
+        POMO_I => {
+            let bar = BAR.load(Relaxed) as HWND;
+            let snap = pomodoro::snapshot();
+            let tog = if snap.running {
+                t!("Пауза", "Pause", zh: "暂停", tw: "暫停")
+            } else if snap.mode == pomodoro::PomoMode::Break {
+                t!("Начать перерыв", "Start break", zh: "开始休息", tw: "開始休息")
+            } else {
+                t!("Начать фокус", "Start focus", zh: "开始专注", tw: "開始專注")
+            };
+            let items = vec![
+                fly::MItem::new(tog),
+                fly::MItem::new(t!("Сбросить", "Reset timer", zh: "重置计时", tw: "重設計時")),
+                fly::MItem::new(t!("Фокус (25 мин)", "Focus mode (25 min)", zh: "专注模式 (25 分钟)", tw: "專注模式 (25 分鐘)")).on(snap.mode == pomodoro::PomoMode::Focus).sep(),
+                fly::MItem::new(t!("Перерыв (5 мин)", "Break mode (5 min)", zh: "休息模式 (5 分钟)", tw: "休息模式 (5 分鐘)")).on(snap.mode == pomodoro::PomoMode::Break),
+                fly::MItem::new(t!("Скрыть с панели", "Hide from taskbar", zh: "隐藏任务栏番茄钟", tw: "隱藏工作列番茄鐘")).sep(),
+            ];
+            fly::menu(tip_cx(&bar_layout(bar), POMO_I), None, items, |idx| {
+                match idx {
+                    0 => pomodoro::toggle_run(),
+                    1 => pomodoro::reset(),
+                    2 => pomodoro::set_mode(pomodoro::PomoMode::Focus),
+                    3 => pomodoro::set_mode(pomodoro::PomoMode::Break),
+                    4 => return settings::hide_bar_pomo(),
+                    _ => return,
+                }
+                InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+                if fly::is_open(fly::Kind::Start) { fly::invalidate(); }
+            });
+        }
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {

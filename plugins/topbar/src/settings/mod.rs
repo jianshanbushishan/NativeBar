@@ -1,7 +1,7 @@
 //! WinRust Studio — Compact 6-Tab Settings Window built on `winrust-ui`.
 //!
 //! Flat 6-tab navigation (0 sub-tabs, no embedded live preview), progressive disclosure drawers,
-//! independent translucency sliders for Taskbar / Start Menu / Calendar & Notifications,
+//! independent opacity sliders for the taskbar, Start, Calendar, Notes panel and desktop notes,
 //! unified Location driving both AutoDark Sunrise/Sunset and Start Menu Weather, and undo support.
 //! Preserves `CLASS = "WinRustBarSettings"` so fullscreen detection never misclassifies Studio.
 
@@ -29,6 +29,18 @@ const CLASS: &str = "WinRustBarSettings";
 pub(super) const SLIDER_BAR: u32 = 1011;
 pub(super) const SLIDER_START: u32 = 1021;
 pub(super) const SLIDER_CAL: u32 = 1031;
+pub(super) const SLIDER_NOTES: u32 = 1041;
+pub(super) const SLIDER_DESKTOP_NOTES: u32 = 1051;
+
+fn slider_option(id: u32) -> Option<Opt> {
+    match id {
+        SLIDER_START => Some(Opt::StartOpacity),
+        SLIDER_CAL => Some(Opt::CalOpacity),
+        SLIDER_NOTES => Some(Opt::NotesOpacity),
+        SLIDER_DESKTOP_NOTES => Some(Opt::DesktopNotesOpacity),
+        _ => None,
+    }
+}
 
 pub(crate) mod clock_format;
 mod actions;
@@ -52,7 +64,7 @@ mod tests;
 pub(crate) use dialogs::ask_color;
 pub(crate) use save::{READY as SAVE_READY, TIMER as SAVE_TIMER, apply as apply_settings};
 pub(crate) use wnd::{
-    bar_settings, can_reclaim, defer_trial_stop, finish_save, has_window, invalidate, is_hwnd,
+    bar_settings, can_reclaim, defer_trial_stop, finish_save, has_window, hide_bar_pomo, invalidate, is_hwnd,
     is_open, open_studio_at, refresh_live, saving, tray_changed,
 };
 
@@ -368,7 +380,7 @@ impl StudioState {
 
 pub(super) fn shortcut_group_of(act: ScAction) -> u8 {
     match act {
-        ScAction::BarToggle | ScAction::BarHdr => 2,
+        ScAction::BarToggle | ScAction::BarHdr | ScAction::BarNotes => 2,
         ScAction::Desktop1 | ScAction::Desktop2 | ScAction::Desktop3 | ScAction::DesktopPrev => 3,
         _ => 1,
     }
@@ -377,11 +389,12 @@ pub(super) fn shortcut_group_of(act: ScAction) -> u8 {
 fn search_catalog() -> Vec<(&'static str, &'static str, StudioAnchor)> {
     vec![
         (t!("Прозрачность панели, Пуска и календаря", "Taskbar, Start & Calendar Opacity", zh: "任务栏、开始菜单与日历半透明"), "opacity glass translucent 半透 透明 不透明度 开始菜单 日历", StudioAnchor::Appearance),
+        (t!("Прозрачность заметок", "Notes Panel & Desktop Notes Opacity", zh: "便笺弹窗与桌面便利贴不透明度"), "opacity translucent sticky notes desktop panel 便笺 便签 弹窗 桌面便利贴 透明度", StudioAnchor::Appearance),
         (t!("Тема, AutoDark и цвета", "Theme, AutoDark & Colors", zh: "主题配色与日出日落深浅切换"), "autodark theme color corners indicator 主题 配色 自动 深色 浅色 圆角 指示条", StudioAnchor::AutoDark),
         (t!("Положение, док и автоскрытие", "Edge, Floating Dock & Auto-Hide", zh: "停靠边缘、对齐、悬浮与自动隐藏"), "side dock floating autohide spacing height align 顶部 底部 左侧 右侧 悬浮 高度 间距 对齐", StudioAnchor::Layout),
         (t!("Несколько мониторов", "Multi-Monitor Setup", zh: "多显示器与副屏任务栏"), "monitor multi secondary 多屏 副屏 主显示器", StudioAnchor::MultiMonitor),
         (t!("Меню «Пуск» и карточки Bento", "Start Menu & Bento Cards", zh: "开始菜单网格、Bento 卡片与电源"), "start bento weather poetry pomo todo media note power logo 开始 卡片 天气 诗词 番茄 待办 电源", StudioAnchor::Modules),
-        (t!("Часы, календарь и навигация", "Clock, Calendar & Task View", zh: "时钟格式、农历节气与任务视图"), "clock seconds weekday lunar notifications taskview 时钟 秒数 星期 农历 节气 通知 任务视图", StudioAnchor::ClockFormat),
+        (t!("Часы, календарь и навигация", "Clock, Calendar & Task View", zh: "时钟、便笺、番茄钟与导航"), "clock seconds weekday lunar notifications taskview notes sticky pomodoro 时钟 秒数 星期 农历 节气 通知 任务视图 便笺 便利贴 番茄钟", StudioAnchor::ClockFormat),
         (t!("Значки трея", "System Tray Icons", zh: "系统托盘图标管理"), "tray overflow drawer hide 托盘 常驻 抽屉 隐藏", StudioAnchor::TrayManager),
         (t!("Горячие клавиши", "Keyboard Shortcuts", zh: "快捷键录制与冲突处理"), "hotkey shortcut conflict 快捷键 录制 冲突 互换", StudioAnchor::Shortcuts),
         (t!("Окна и жесты мыши", "Window & Mouse Habits", zh: "窗口分组与鼠标滚轮/中键"), "combine wheel middle click group 合并 滚轮 亮度 音量 中键 分组", StudioAnchor::Interaction),

@@ -5,9 +5,8 @@ use super::icons::battery_level;
 
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
 /// tray, system, clock), icons only, or with the windows' titles (side_titles).
-pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
+pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4], l: &Layout) {
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
-    let l = layout(cr.bottom);
     tray::note_notify_span(l.apps.0, l.clock.1, cr.bottom, true);
     let (lft, rgt) = (sc(6), cr.right - sc(6));
     let cx = (lft + rgt) / 2;
@@ -16,7 +15,10 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
     let titles = side_titles();
 
-    paint_lead(dc, &l, hot, f_glyph, cell);
+    paint_lead(dc, l, hot, f_glyph, cell);
+    if let Some((a, b)) = l.notes {
+        paint_bar_notes(dc, cell(a, b - a), hot == NOTES_I);
+    }
 
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().take(PRIMARY_N.get()).enumerate() {
@@ -87,6 +89,9 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         text(dc, &format!("{pct}%"), cell(y1 + sc(vol_slot() + SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
     }
 
+    if let Some((a, b)) = l.pomo {
+        paint_bar_pomo(dc, cell(a, b - a), hot == POMO_I, true, f_bold, f_small);
+    }
     if l.clock.1 <= l.clock.0 { return; }
     let cb = side_clock_rect(cr.right, l.clock.0, l.clock.1, titles, sc(NARROW_PAD_X), sc(6));
     super::apps_damage::clock(BAR.load(Relaxed) as HWND, dc, cb, hot, false, f_bold, f_small);

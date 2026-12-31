@@ -136,7 +136,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     }
     BUSY.set(false);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
-    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick | Kind::Cal);
+    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick | Kind::Cal | Kind::Notes);
     let mut canvas = CANVAS.take();
     if !canvas.resize(wdc, cr.right, cr.bottom, needs_dib) { EndPaint(hw, &ps); return; }
     let dc = canvas.dc;
@@ -214,6 +214,7 @@ pub(in crate::fly) unsafe fn paint_panel(k: Kind, canvas: &mut crate::surface::S
         Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_glyph_sm, f_semi, f_title, f_label, f_hero, f_big, f_tiny, f_serif, f_seal),
+        Kind::Notes => paint_notes(dc, f_txt, f_small, f_glyph, f_title, f_semi, f_tiny),
     }
     winrust_common::dwrite::finish_text_frame();
     SelectObject(dc, of);

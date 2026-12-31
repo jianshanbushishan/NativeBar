@@ -13,6 +13,7 @@ mod side_clock_rot;
 mod strip;
 mod surface;
 mod vertical;
+mod widgets;
 #[cfg(test)]
 mod paint_tests;
 
@@ -33,6 +34,7 @@ pub(crate) use icons::{
 };
 pub(crate) use logo::{ResolvedStartLogo, resolve_start_logo, start_logo};
 pub(crate) use side_clock::{NARROW_PAD_X, paint_vert_clock, side_clock_rect, vert_clock_h};
+pub(crate) use widgets::{draw_pomo_tomato_icon, paint_bar_notes, paint_bar_pomo};
 pub(crate) use strip::{invalidate_tray_frame, remember_tray, reset_tray, repaint_tray};
 pub(crate) use surface::{
     Backdrop, FrameBuf, back_buffer, bar_alpha, bar_btn_inset, bar_btn_rad,

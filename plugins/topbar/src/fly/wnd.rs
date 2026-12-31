@@ -148,11 +148,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         {
             return result;
         }
-        if start_bento::note_focused()
-            && let Some(result) = start_bento::note_ime_message(hw, msg, wp, lp)
-        {
-            return result;
-        }
+    }
+    if k == Kind::Notes && notes_panel::has_text_input()
+        && let Some(result) = notes_panel::ime_message(hw, msg, wp, lp)
+    {
+        return result;
     }
     if k == Kind::Cal && cal_cd_input::focused()
         && let Some(result) = cal_cd_input::ime_message(hw, msg, wp, lp)
@@ -166,6 +166,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             return 0;
         }
         READS_READY => deliver_reads(hw, k),
+        crate::NOTES_SYNC if k == Kind::Notes && PREVIEW.load(Relaxed) => crate::notes::flush_deferred_sync(),
         CAL_NOTES_READY if k == Kind::Cal => calendar_read_event(hw),
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => {
             crate::read_wifi();
@@ -270,6 +271,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DROPFILES => on_files(hw, wp as HDROP),
         WM_TIMER if wp == 2 => next_frame(hw),
+        WM_TIMER if wp == notes_panel::UNDO_TIMER && k == Kind::Notes => {
+            KillTimer(hw, wp);
+            if OVER.get() == Some(Act::NotesUndo) { OVER.set(None); }
+            InvalidateRect(hw, null(), 0);
+        }
         WM_TIMER if wp == CARET_TIMER_ID => {
             CARET_ON.set(!CARET_ON.get());
             InvalidateRect(hw, null(), 0);

@@ -4,7 +4,6 @@ use super::*;
 
 pub fn init(hi: HINSTANCE) {
     prefetch_pins();
-    crate::scratchpad::preload();
     crate::start_prefs::refresh();
     crate::todo::load_once();
     preload_power();
@@ -33,6 +32,7 @@ fn detach_active() -> HWND {
     START_HW.store(0, Release);
     match FLY.replace(None) {
         Some(Kind::Start) => start_closed(),
+        Some(Kind::Notes) if !h.is_null() => unsafe { KillTimer(h, notes_panel::UNDO_TIMER); },
         Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
         _ => {}
     }
@@ -150,32 +150,30 @@ fn opening_stops_on_the_final_visible_frame() {
 }
 
 pub(super) fn flyout_target_alpha(k: Option<Kind>) -> u8 {
-    if winrust_common::style::high_contrast() {
-        return 255;
-    }
     let pct = match k {
         Some(Kind::Start) => crate::start_opacity(),
         Some(Kind::Cal) => crate::cal_opacity(),
+        Some(Kind::Notes) => crate::notes_opacity(),
         _ => {
             let bar = winrust_common::style::bar_opacity();
             if bar < 100 { bar.clamp(76, 98) } else { 96 }
         }
     };
-    ((pct.clamp(crate::MIN_FLYOUT_OPACITY, 100) as f32 / 100.0) * 255.0).round() as u8
+    crate::opacity_alpha(pct)
 }
 
 fn fade_alpha(k: Option<Kind>, p: f32) -> u8 {
     (p.clamp(0.0, 1.0) * flyout_target_alpha(k) as f32).round() as u8
 }
 
-/// Applies updated Start/Calendar translucency live when the corresponding flyout is open.
+/// Apply the current opacity without restarting an in-progress opening animation.
 pub(crate) unsafe fn refresh_open_opacity() {
     let hw = FH.get();
     if hw.is_null() || IsWindow(hw) == 0 { return; }
     let Some(k) = FLY.get() else { return };
     if k == Kind::Cal {
         InvalidateRect(hw, null(), 0);
-    } else if k == Kind::Start {
+    } else if matches!(k, Kind::Start | Kind::Notes) {
         let p = opening_opacity(now_ms());
         SetLayeredWindowAttributes(hw, 0, fade_alpha(Some(k), p), LWA_ALPHA);
     }
@@ -291,7 +289,6 @@ pub fn toggle_click(k: Kind) {
 
 pub(super) fn start_closed() {
     app_search::close_search();
-    crate::scratchpad::flush_ready();
     close_start_icons();
     crate::residency::after_burst();
     start_changed();

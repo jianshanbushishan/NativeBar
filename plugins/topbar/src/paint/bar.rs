@@ -34,14 +34,15 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
 
+    let vertical = vert();
+    let l = layout(if vertical { h } else { cr.right });
     'horiz: {
 
-    if vert() {
-        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+    if vertical {
+        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold], &l);
         break 'horiz;
     }
     winrust_common::dwrite::begin_text_frame(dc, cr.right, h); // the vertical bar sees to its own
-    let l = layout(cr.right);
     let inset = bar_btn_inset();
     let (top, bot) = (inset, h - inset);
     let mid = (top + bot) / 2;
@@ -51,6 +52,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let hot = if dragging.is_some() { -1 } else { HOT.get() };
 
     paint_lead(dc, &l, hot, f_glyph, cell);
+    if let Some((a, b)) = l.notes {
+        paint_bar_notes(dc, cell(a, b - a), hot == NOTES_I);
+    }
 
     // Start, pinned apps, open windows (center)
     SelectObject(dc, f_txt);
@@ -153,6 +157,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
+    if let Some((a, b)) = l.pomo {
+        paint_bar_pomo(dc, cell(a, b - a), hot == POMO_I, false, f_bold, f_small);
+    }
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     if l.clock.1 > l.clock.0 {
         let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
@@ -167,6 +174,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     } else {
         present(hwnd, wdc, dc, bits, &Default::default(), cr, alpha, per_pixel)
     };
+    if presented { events::primary_frame_presented(l.pomo); }
     paint::apps_damage::finish(hwnd, presented && !BUSY.get() && !BUTTON_DRAG.with_borrow(|d| d.is_some()));
     SelectObject(dc, of);
     if BUSY.get() {

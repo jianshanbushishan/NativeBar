@@ -9,6 +9,21 @@ use super::*;
 mod bottom;
 mod weeks;
 
+fn schedule_line(h: crate::cn_holidays::Holiday, compact: bool) -> String {
+    let crate::cn_holidays::Holiday { name, start: (m, d), end: (em, ed), work, index, total } = h;
+    if work {
+        return tf!("{name} · рабочий день", "{name} · make-up workday", zh: "{name}调休上班");
+    }
+    if total == 1 {
+        return tf!("{name} · 1 день", "{name} · 1 day off", zh: "{name}放假 1 天");
+    }
+    if compact {
+        return tf!("{name} · {index}/{total}", "{name} · {index}/{total}", zh: "{name} {index}/{total}");
+    }
+    tf!("{name} · {index}/{total} · {d}.{m}–{ed}.{em}", "{name} · {index}/{total} · {m}/{d}–{em}/{ed}",
+        zh: "{name}假期 · 第 {index} 天　{m}月{d}日–{em}月{ed}日，共 {total} 天")
+}
+
 /// The scroll mark at the right edge of a list from `top`, `height` tall, that shows `rows` of `total` from `first`.
 pub(super) unsafe fn scroll_mark(dc: HDC, right_x: i32, top: i32, height: i32, rows: usize, first: usize, total: usize) {
     if total <= rows || rows == 0 { return; }
@@ -291,15 +306,16 @@ unsafe fn paint_calendar_card(
 
     // ---- Weekday Row ----
     SelectObject(dc, f_tiny);
+    let schedule = t!(None, None, zh: Some(weeks::Marks::new("休", "班")));
     for (i, d) in weekday_initials().iter().enumerate() {
         let l = CAL_GRID_LEFT + CAL_COL_W * i as i32;
-        let col = if i >= 5 { gt.accent } else { gt.sec };
+        let col = if i < 5 { gt.sec } else if schedule.is_some() { gt.seal_ink } else { gt.accent };
         text(dc, d, r(l, cy + 90, l + CAL_COL_W, cy + 110), col, DT_CENTER);
     }
 
     // ---- 6×7 Lunar Grid ----
     let picked = pick_day();
-    weeks::paint(dc, cm, gt, &g, picked, f_txt, f_tiny);
+    weeks::paint(dc, cm, gt, &g, picked, f_txt, f_tiny, schedule.as_ref());
 
     // ---- Selected Day Detail Strip / Target-Date Picker Banner ----
     if cm.cal_sel_h > 0 {
@@ -343,8 +359,23 @@ unsafe fn paint_calendar_card(
                     parts.push(tag.to_string());
                 }
             }
-            let detail = parts.join(" · ");
+            let holiday = schedule.as_ref().and_then(|s| s.schedule.lookup(picked));
             SelectObject(dc, f_tiny);
+            let mut detail = parts.join(" · ");
+            let mut detail_bottom = cm.cal_sel_y + cm.cal_sel_h;
+            if let Some(h) = holiday {
+                if cm.cal_sel_h >= 40 {
+                    detail_bottom = cm.cal_sel_y + 21;
+                    let ink = if h.work { gt.sec } else { gt.seal_ink };
+                    let right = if delta >= 0 { w - 98 } else { w - 24 };
+                    text(dc, &schedule_line(h, false), r(24, detail_bottom, right, cm.cal_sel_y + cm.cal_sel_h), ink, DT_LEFT);
+                } else {
+                    let date = if picked.0 == today.0 { format!("{}/{}", picked.1, picked.2) } else { parts[0].clone() };
+                    let lunar = parts.get(1).map_or("", |s| s.trim_start_matches("农历"));
+                    detail = format!("{date} {lunar} · {}", schedule_line(h, true));
+                }
+            }
+            let line = |left, right| r(left, cm.cal_sel_y + 2, right, detail_bottom);
             if delta >= 0 {
                 let pick_rc = cal_pick_cd_rect(w, cm);
                 draw_bordered_pill(dc, pick_rc, gt.pill_accent_bg, gt.pill_accent_border, pick_rc.bottom - pick_rc.top);
@@ -352,15 +383,15 @@ unsafe fn paint_calendar_card(
                 text(dc, t!("+ Отсчёт", "+ Count", zh: "+ 倒计时", tw: "+ 倒數", ja: "+ 予定"), pick_rc, gt.accent, DT_CENTER);
                 if delta > 0 {
                     let dist = tf!("+{delta} д.", "+{delta}d", zh: "{delta}天后", tw: "{delta}天後", ja: "あと{delta}日");
-                    text(dc, &dist, r(w - 152, cm.cal_sel_y + 2, w - 96, cm.cal_sel_y + cm.cal_sel_h), gt.accent, DT_RIGHT);
-                    text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 156, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                    text(dc, &dist, line(w - 152, w - 96), gt.accent, DT_RIGHT);
+                    text(dc, &detail, line(24, w - 156), gt.sec, DT_LEFT);
                 } else {
-                    text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 98, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                    text(dc, &detail, line(24, w - 98), gt.sec, DT_LEFT);
                 }
             } else {
-                text(dc, &detail, r(24, cm.cal_sel_y + 2, w - 122, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_LEFT);
+                text(dc, &detail, line(24, w - 122), gt.sec, DT_LEFT);
                 if let Some(badge) = day_distance(today, picked) {
-                    text(dc, &badge, r(w - 120, cm.cal_sel_y + 2, w - 24, cm.cal_sel_y + cm.cal_sel_h), gt.sec, DT_RIGHT);
+                    text(dc, &badge, line(w - 120, w - 24), gt.sec, DT_RIGHT);
                 }
             }
         }

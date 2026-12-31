@@ -5,7 +5,7 @@ macro_rules! options {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Opt { $($opt,)+ }
 
-        pub const OPTS: [(Opt, &str); 22] = [ $((Opt::$opt, $file),)+ ];
+        pub const OPTS: [(Opt, &str); 26] = [ $((Opt::$opt, $file),)+ ];
 
         pub fn opt_name(o: Opt) -> &'static str {
             match o { $(Opt::$opt => stringify!($opt),)+ }
@@ -36,6 +36,10 @@ options! {
     ShowLunar => "topbar-show-lunar.txt",
     StartOpacity => "topbar-start-opacity.txt",
     CalOpacity => "topbar-cal-opacity.txt",
+    NotesPos => "topbar-notes-pos.txt",
+    HideBarPomo => "topbar-hide-bar-pomo.txt",
+    NotesOpacity => "topbar-notes-opacity.txt",
+    DesktopNotesOpacity => "topbar-desktop-notes-opacity.txt",
 }
 
 /// Union of the options explicitly configured by at least one built-in workspace.

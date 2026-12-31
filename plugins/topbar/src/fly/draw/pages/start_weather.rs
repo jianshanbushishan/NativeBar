@@ -271,17 +271,24 @@ pub(super) unsafe fn paint_weather_card(
     let tw_log = ((tw_px as f32) / s).ceil() as i32;
     let desc_l = (c.left + 14 + tw_log + 8).min(c.right - 134);
     text(dc, &temp_str, r(c.left + 14, c.top + 33, desc_l - 2, c.top + 82), gt.ink, DT_LEFT);
+    let station = snap.aqi.station_label();
+    let desc_y = c.top + if station.is_some() { 32 } else { 41 };
     SelectObject(dc, f_semi);
-    text(dc, snap.desc, r(desc_l, c.top + 41, c.right - 72, c.top + 59), gt.accent, DT_LEFT);
+    text(dc, snap.desc, r(desc_l, desc_y, c.right - 72, desc_y + 18), gt.accent, DT_LEFT);
     SelectObject(dc, f_tiny);
-    text(dc, &format!("{}° / {}°", snap.high, snap.low), r(desc_l, c.top + 59, c.right - 72, c.top + 76), gt.sec, DT_LEFT);
+    text(dc, &format!("{}° / {}°", snap.high, snap.low), r(desc_l, desc_y + 18, c.right - 72, desc_y + 35), gt.sec, DT_LEFT);
+    if let Some(station) = station {
+        text(dc, &station, r(desc_l, desc_y + 35, c.right - 72, desc_y + 52), gt.sec, DT_LEFT | DT_END_ELLIPSIS);
+    }
     draw_weather_icon(dc, r(c.right - 74, c.top + 32, c.right - 12, c.top + 84), snap.kind, gt.dark);
 
     // Top + Bottom hairline metrics strip (exact V2 `border-y`) with muted label + bold value
     let my = c.top + 89;
     fill(dc, r(c.left + 14, my, c.right - 14, my + 1), gt.divider, 0);
     fill(dc, r(c.left + 14, my + 24, c.right - 14, my + 25), gt.divider, 0);
+    // Leave room for the AQI scale, estimate sign and three digits.
     let mw = (c.right - c.left - 28) / 3;
+    let edges = [c.left + 14, c.left + 14 + mw + 10, c.left + 14 + 2 * mw + 5, c.right - 14];
     let wind_val = snap.wind
         .trim_start_matches("Wind ")
         .trim_start_matches("Ветер ")
@@ -294,17 +301,17 @@ pub(super) unsafe fn paint_weather_card(
         .trim_start_matches("西风 ")
         .to_string();
     let pairs: [(&str, String); 3] = [
-        (t!("AQI ", "AQI ", zh: "空气 ", tw: "空氣 "), snap.aqi.clone()),
+        snap.aqi.metric(),
         (t!("Вл. ", "Hum ", zh: "湿度 ", tw: "濕度 "), format!("{}%", snap.humidity)),
         (t!("Ветер ", "Wind ", zh: "风力 ", tw: "風力 "), wind_val),
     ];
     for (i, (lbl, val)) in pairs.iter().enumerate() {
-        let ml = c.left + 14 + i as i32 * mw;
+        let (ml, mr) = (edges[i], edges[i + 1]);
         SelectObject(dc, f_tiny);
         let lw_px = width(dc, i * 2 + 1, lbl);
         SelectObject(dc, f_semi);
         let vw_px = width(dc, i * 2 + 2, val);
-        let cell = r(ml, my + 2, ml + mw, my + 23);
+        let cell = r(ml, my + 2, mr, my + 23);
         let total_w = lw_px + vw_px;
         let sx = (cell.left + ((cell.right - cell.left) - total_w) / 2).max(cell.left + sc(2));
         SelectObject(dc, f_tiny);
@@ -312,7 +319,7 @@ pub(super) unsafe fn paint_weather_card(
         SelectObject(dc, f_semi);
         text(dc, val, RECT { left: (sx + lw_px).min(cell.right), right: cell.right, ..cell }, gt.ink, DT_LEFT);
         if i < 2 {
-            fill(dc, r(ml + mw, my + 6, ml + mw + 1, my + 19), gt.divider, 0);
+            fill(dc, r(mr, my + 6, mr + 1, my + 19), gt.divider, 0);
         }
     }
 

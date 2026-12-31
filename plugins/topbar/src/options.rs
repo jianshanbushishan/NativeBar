@@ -47,14 +47,20 @@ pub(crate) fn opt(o: Opt) -> u32 {
 
 /// Default opacity (percent, 55..=100) for Start Menu and Calendar/Notifications flyouts.
 pub(crate) const DEFAULT_FLYOUT_OPACITY: u8 = 88;
+pub(crate) const DEFAULT_NOTES_OPACITY: u8 = 100;
 pub(crate) const MIN_FLYOUT_OPACITY: u8 = 55;
 
-fn decode_flyout_opacity(raw: u32) -> u8 {
-    if raw == 0 {
-        DEFAULT_FLYOUT_OPACITY
-    } else {
-        (raw as u8).clamp(MIN_FLYOUT_OPACITY, 100)
-    }
+fn decode_flyout_opacity(raw: u32, default: u8) -> u8 {
+    if raw == 0 { default } else { raw.clamp(MIN_FLYOUT_OPACITY as u32, 100) as u8 }
+}
+
+fn window_alpha(pct: u8, high_contrast: bool) -> u8 {
+    if high_contrast { return 255; }
+    ((encode_flyout_opacity(pct) * 255 + 50) / 100) as u8
+}
+
+pub(crate) fn opacity_alpha(pct: u8) -> u8 {
+    window_alpha(pct, winrust_common::style::high_contrast())
 }
 
 pub(crate) fn encode_flyout_opacity(pct: u8) -> u32 {
@@ -62,11 +68,19 @@ pub(crate) fn encode_flyout_opacity(pct: u8) -> u32 {
 }
 
 pub(crate) fn start_opacity() -> u8 {
-    decode_flyout_opacity(opt(Opt::StartOpacity))
+    decode_flyout_opacity(opt(Opt::StartOpacity), DEFAULT_FLYOUT_OPACITY)
 }
 
 pub(crate) fn cal_opacity() -> u8 {
-    decode_flyout_opacity(opt(Opt::CalOpacity))
+    decode_flyout_opacity(opt(Opt::CalOpacity), DEFAULT_FLYOUT_OPACITY)
+}
+
+pub(crate) fn notes_opacity() -> u8 {
+    decode_flyout_opacity(opt(Opt::NotesOpacity), DEFAULT_NOTES_OPACITY)
+}
+
+pub(crate) fn desktop_notes_opacity() -> u8 {
+    decode_flyout_opacity(opt(Opt::DesktopNotesOpacity), DEFAULT_NOTES_OPACITY)
 }
 
 /// The air on each side of an app icon, in logical px, by the Spacing option: normal, tight, tighter, wide, very wide.
@@ -112,8 +126,10 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
 
 pub(crate) fn set_opt_memory(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
-    if matches!(o, Opt::StartOpacity | Opt::CalOpacity) {
-        unsafe { crate::fly::refresh_open_opacity(); }
+    match o {
+        Opt::StartOpacity | Opt::CalOpacity | Opt::NotesOpacity => unsafe { crate::fly::refresh_open_opacity(); },
+        Opt::DesktopNotesOpacity => unsafe { crate::notes::refresh_opacity(); },
+        _ => {}
     }
 }
 
@@ -143,6 +159,17 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_opacity_defaults_to_opaque_and_respects_high_contrast() {
+        let read = |n| decode_flyout_opacity(n, DEFAULT_NOTES_OPACITY);
+        assert_eq!([0, 1, 55, 80, 100, 256].map(read), [100, 55, 55, 80, 100, 100]);
+        assert_eq!(decode_flyout_opacity(0, DEFAULT_FLYOUT_OPACITY), 88);
+        assert_eq!(window_alpha(read(55), false), 140);
+        assert_eq!(window_alpha(read(80), false), 204);
+        assert_eq!(window_alpha(read(55), true), 255);
+        assert_eq!(window_alpha(read(0), false), 255);
+    }
 
     #[test]
     fn spacing_normal_keeps_the_old_air_and_the_choices_are_ordered() {
