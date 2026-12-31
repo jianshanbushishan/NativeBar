@@ -6,16 +6,16 @@
 mod input;
 
 pub(in crate::fly) use input::read_ime;
-pub(super) use input::{ime_message, on_capture_changed, on_char, on_key_down, on_key_esc, on_mouse};
+pub(super) use input::{ime_message, on_capture_changed, on_char, on_key_down, on_key_esc, on_kill_focus, on_mouse};
 use input::{adjust_scroll_to_caret, commit_body, copy_smart, set_toast};
 
 use super::*;
 use crate::notes::{
     self, StickyNote,
-    doc::mark,
     editor::{LineEditor, RichEditor},
-    rich_view::{CtxAct, EditorCtxMenu, PopAct, RichLayout, SelectionPopover, compute_selection_popover},
+    rich_view::{CtxAct, EditorCtxMenu, PopAct, RichLayout, RichLayoutCache, SelectionPopover, compute_selection_popover},
 };
+use std::rc::Rc;
 use winrust_common::{shortcuts::Action as ScAction, style::COLOR_PRESETS};
 
 pub(super) const UNDO_TIMER: usize = 0x539;
@@ -36,9 +36,10 @@ pub(super) struct NotesPanelState {
     pub(super) editing_id: Option<u64>,
     pub(super) focus: NotesFocus,
     pub(super) body_ed: RichEditor,
+    pub(super) layout_cache: RichLayoutCache,
     pub(super) title_ed: LineEditor,
     pub(super) search_ed: LineEditor,
-    pub(super) md_hint_open: bool,
+    pub(super) help_open: bool,
     pub(super) search_open: bool,
     pub(super) search_query: String,
     pub(super) filter_color: Option<u8>,
@@ -59,9 +60,10 @@ impl NotesPanelState {
             editing_id: None,
             focus: NotesFocus::None,
             body_ed: RichEditor::new(),
+            layout_cache: RichLayoutCache::default(),
             title_ed: LineEditor::default(),
             search_ed: LineEditor::default(),
-            md_hint_open: false,
+            help_open: false,
             search_open: false,
             search_query: String::new(),
             filter_color: None,
@@ -95,6 +97,8 @@ pub(super) fn reset_on_open() {
         s.search_ed.clear();
         s.body_ed.preedit.clear();
         s.body_ed.end_drag();
+        s.layout_cache.clear();
+        s.help_open = false;
         s.ctx_menu = None;
         s.ctx_hover = None;
         s.pop_hover = None;
@@ -126,7 +130,7 @@ pub(super) fn search_open() -> bool { STATE.with_borrow(|s| s.search_open) }
 pub(super) fn search_query() -> String { STATE.with_borrow(|s| s.search_query.clone()) }
 pub(super) fn filter_color() -> Option<u8> { STATE.with_borrow(|s| s.filter_color) }
 pub(super) fn scroll_y() -> i32 { STATE.with_borrow(|s| s.scroll_y) }
-pub(super) fn md_hint_open() -> bool { STATE.with_borrow(|s| s.md_hint_open) }
+pub(super) fn help_open() -> bool { STATE.with_borrow(|s| s.help_open) }
 pub(super) fn too_long() -> bool { STATE.with_borrow(|s| s.too_long) }
 
 pub(super) fn recently_copied(id: u64) -> bool {
@@ -146,13 +150,43 @@ pub(super) fn sync_body_from_note(note: &StickyNote) {
     STATE.with_borrow_mut(|s| s.body_ed.sync_from_note(note.id, &note.content));
 }
 
-pub(super) fn body_layout(note: &StickyNote, body_rc: RECT) -> RichLayout {
+pub(super) fn on_close() {
+    STATE.with_borrow_mut(|s| {
+        s.layout_cache.clear();
+        s.help_open = false;
+        s.ctx_menu = None;
+        s.ctx_hover = None;
+        s.pop_hover = None;
+        s.body_ed.end_drag();
+        s.title_ed.end_drag();
+        s.search_ed.end_drag();
+    });
+}
+
+pub(super) fn clear_focus() {
+    STATE.with_borrow_mut(|s| {
+        s.focus = NotesFocus::None;
+        s.help_open = false;
+        s.body_ed.preedit.clear();
+        s.title_ed.preedit.clear();
+        s.search_ed.preedit.clear();
+        s.ctx_menu = None;
+        s.ctx_hover = None;
+        s.pop_hover = None;
+    });
+}
+
+pub(super) fn search_bar_rect() -> Option<RECT> {
+    search_open().then(|| lrect(12, 46 + 6, panel_size().0 - 12, 46 + 36))
+}
+
+pub(super) fn body_layout(note: &StickyNote, body_rc: RECT) -> Rc<RichLayout> {
     sync_body_from_note(note);
     let view = to_phys(body_rc);
     STATE.with_borrow(|s| {
         let ime = (s.focus == NotesFocus::Body && !s.body_ed.preedit.is_empty())
             .then_some((s.body_ed.cursor, s.body_ed.preedit.as_str()));
-        RichLayout::build(&s.body_ed.doc, ime, view.right - view.left, sc(13), SCALE.get())
+        s.layout_cache.get_or_build(&s.body_ed, ime, view.right - view.left, sc(13), SCALE.get())
     })
 }
 
@@ -209,6 +243,7 @@ pub(super) struct NotesEditLayout {
     pub(super) w: i32,
     pub(super) h: i32,
     pub(super) back_btn: RECT,
+    pub(super) help_btn: RECT,
     pub(super) undo_btn: RECT,
     pub(super) redo_btn: RECT,
     pub(super) pin_btn: RECT,
@@ -217,10 +252,6 @@ pub(super) struct NotesEditLayout {
     pub(super) paper: RECT,
     pub(super) title_rc: RECT,
     pub(super) meta_rc: RECT,
-    pub(super) fmt_bar: RECT,
-    pub(super) fmt_btns: Vec<(RECT, Act, &'static str)>,
-    pub(super) md_hint_btn: RECT,
-    pub(super) md_sheet_rc: Option<RECT>,
     pub(super) body_rc: RECT,
     pub(super) footer_top: i32,
     pub(super) swatches: Vec<(RECT, u8)>,
@@ -290,32 +321,12 @@ pub(super) fn compute_edit_layout(_note: &StickyNote) -> NotesEditLayout {
     let pin_btn = lrect(w - 146, 9, w - 68, 37);
     let redo_btn = lrect(pin_btn.left - 30, 9, pin_btn.left - 4, 37);
     let undo_btn = lrect(redo_btn.left - 28, 9, redo_btn.left - 2, 37);
+    let help_btn = lrect(undo_btn.left - 28, 9, undo_btn.left - 2, 37);
 
     let paper = lrect(0, head_h, w, footer_top);
     let title_rc = lrect(14, head_h + 9, w - 14, head_h + 35);
     let meta_rc = lrect(14, head_h + 35, w - 14, head_h + 52);
-    let fmt_bar = lrect(12, head_h + 56, w - 12, head_h + 88);
-
-    let mut fmt_btns = Vec::with_capacity(6);
-    let mut bx = fmt_bar.left + 4;
-    for (act, lbl) in [
-        (Act::NotesFormat(mark::BOLD), "B"),
-        (Act::NotesFormat(mark::ITALIC), "I"),
-        (Act::NotesFormat(mark::UNDERLINE), "U"),
-        (Act::NotesFormat(mark::STRIKE), "S"),
-        (Act::NotesFormat(mark::HIGHLIGHT), "H"),
-        (Act::NotesClearFormat, "Tx"),
-    ] {
-        fmt_btns.push((lrect(bx, fmt_bar.top + 3, bx + 26, fmt_bar.bottom - 3), act, lbl));
-        bx += 28;
-    }
-    let md_hint_btn = lrect(fmt_bar.right - 36, fmt_bar.top + 3, fmt_bar.right - 4, fmt_bar.bottom - 3);
-    let (md_sheet_rc, body_top) = if md_hint_open() {
-        let rc = lrect(12, fmt_bar.bottom + 4, w - 12, fmt_bar.bottom + 30);
-        (Some(rc), rc.bottom + 6)
-    } else {
-        (None, fmt_bar.bottom + 6)
-    };
+    let body_top = head_h + 60;
     let body_rc = lrect(14, body_top, w - 14, footer_top - 8);
 
     let mut swatches = Vec::with_capacity(COLOR_PRESETS.len());
@@ -329,9 +340,8 @@ pub(super) fn compute_edit_layout(_note: &StickyNote) -> NotesEditLayout {
     let copy_sel_btn = lrect(w - 114, footer_top + 10, w - 12, footer_top + 36);
     let theme_lbl_rc = lrect(w - 114, footer_top + 38, w - 12, h - 6);
     NotesEditLayout {
-        w, h, back_btn, undo_btn, redo_btn, pin_btn, copy_btn, del_btn,
-        paper, title_rc, meta_rc, fmt_bar, fmt_btns, md_hint_btn, md_sheet_rc,
-        body_rc, footer_top, swatches, copy_sel_btn, theme_lbl_rc,
+        w, h, back_btn, help_btn, undo_btn, redo_btn, pin_btn, copy_btn, del_btn,
+        paper, title_rc, meta_rc, body_rc, footer_top, swatches, copy_sel_btn, theme_lbl_rc,
     }
 }
 
@@ -348,17 +358,16 @@ fn remember_frame(hits: Vec<(RECT, Act)>, undo: Option<std::time::Duration>) {
 pub(super) fn remember_editor(id: u64, el: &NotesEditLayout) {
     let mut v = vec![
         (to_phys(el.back_btn), Act::NotesBack),
+        (to_phys(el.help_btn), Act::NotesHelpToggle),
         (to_phys(el.undo_btn), Act::NotesUndoText),
         (to_phys(el.redo_btn), Act::NotesRedoText),
         (to_phys(el.pin_btn), Act::NotesPin(id)),
         (to_phys(el.copy_btn), Act::NotesCopy(id)),
         (to_phys(el.del_btn), Act::NotesDelete(id)),
         (to_phys(el.title_rc), Act::NotesTitleInput),
-        (to_phys(el.md_hint_btn), Act::NotesMdHintToggle),
         (to_phys(el.body_rc), Act::NotesBodyInput),
         (to_phys(el.copy_sel_btn), Act::NotesCopy(id)),
     ];
-    for &(rc, act, _) in &el.fmt_btns { v.push((to_phys(rc), act)); }
     for &(sr, idx) in &el.swatches { v.push((to_phys(sr), Act::NotesSetColor(idx))); }
     remember_frame(v, None);
 }
@@ -412,6 +421,7 @@ pub(super) unsafe fn run_act(hw: HWND, a: Act) {
                 s.body_ed.sync_from_note(n.id, &n.content);
                 s.title_ed.clear();
                 s.focus = NotesFocus::Title;
+                s.help_open = false;
                 s.ctx_menu = None;
                 s.scroll_y = 0;
             });
@@ -438,6 +448,7 @@ pub(super) unsafe fn run_act(hw: HWND, a: Act) {
                 s.body_ed.sync_from_note(id, &n.content);
                 s.title_ed.clear();
                 s.focus = NotesFocus::Body;
+                s.help_open = false;
                 s.ctx_menu = None;
                 s.scroll_y = 0;
             });
@@ -450,7 +461,7 @@ pub(super) unsafe fn run_act(hw: HWND, a: Act) {
         Act::NotesDelete(id) => if notes::delete(id) {
             STATE.with_borrow_mut(|s| {
                 if s.editing_id == Some(id) {
-                    s.editing_id = None; s.focus = NotesFocus::None; s.ctx_menu = None; s.scroll_y = 0;
+                    s.editing_id = None; s.focus = NotesFocus::None; s.help_open = false; s.ctx_menu = None; s.scroll_y = 0; s.layout_cache.clear();
                 }
             });
             repaint_bar();
@@ -458,7 +469,7 @@ pub(super) unsafe fn run_act(hw: HWND, a: Act) {
         Act::NotesUndo => { let _ = notes::undo_delete(); repaint_bar(); }
         Act::NotesToggleAllDesktop => { notes::toggle_desktop_visible(); repaint_bar(); }
         Act::NotesBack => STATE.with_borrow_mut(|s| {
-            s.editing_id = None; s.focus = NotesFocus::None; s.ctx_menu = None; s.scroll_y = 0;
+            s.editing_id = None; s.focus = NotesFocus::None; s.help_open = false; s.ctx_menu = None; s.scroll_y = 0; s.layout_cache.clear();
         }),
         Act::NotesTitleInput => {
             notes::retry();
@@ -478,15 +489,14 @@ pub(super) unsafe fn run_act(hw: HWND, a: Act) {
             if let Some(n) = notes::get(id) { adjust_scroll_to_caret(&n, &compute_edit_layout(&n)); }
             set_toast(t!("Повторено", "Redone", zh: "已重做").to_string());
         },
+        Act::NotesHelpToggle => STATE.with_borrow_mut(|s| {
+            s.help_open = !s.help_open;
+            s.ctx_menu = None;
+        }),
         Act::NotesFormat(bit) => if let Some(id) = is_editing() {
-            STATE.with_borrow_mut(|s| { s.focus = NotesFocus::Body; s.body_ed.toggle_mark(bit); });
-            commit_body(id, true);
+            let changed = STATE.with_borrow_mut(|s| { s.focus = NotesFocus::Body; s.body_ed.toggle_mark(bit) });
+            if changed { commit_body(id, true); }
         },
-        Act::NotesClearFormat => if let Some(id) = is_editing() {
-            STATE.with_borrow_mut(|s| { s.focus = NotesFocus::Body; s.body_ed.clear_formatting(); });
-            commit_body(id, true);
-        },
-        Act::NotesMdHintToggle => STATE.with_borrow_mut(|s| s.md_hint_open = !s.md_hint_open),
         Act::NotesSetColor(c) => if let Some(id) = is_editing() { notes::set_color(id, c); },
         _ => {}
     }
@@ -539,7 +549,7 @@ mod tests {
         for scale in [1.0, 1.25, 1.5] {
             SCALE.set(scale);
             BAR_ROOM.set(sc(650));
-            STATE.with_borrow_mut(|s| { s.search_open = true; s.editing_id = None; s.md_hint_open = false; });
+            STATE.with_borrow_mut(|s| { s.search_open = true; s.editing_id = None; });
             let ll = compute_list_layout(&[], false);
             assert!(ll.new_btn.right <= ll.w);
             assert!(ll.search_btn.right < ll.new_btn.left);
@@ -549,13 +559,13 @@ mod tests {
 
             let n = notes::sample_note("## Title\n- [ ] Task\n`code`");
             let el = compute_edit_layout(&n);
-            assert!(el.back_btn.right < el.undo_btn.left);
+            assert!(el.back_btn.right < el.help_btn.left);
+            assert!(el.help_btn.right < el.undo_btn.left);
             assert!(el.undo_btn.right < el.redo_btn.left);
             assert!(el.redo_btn.right < el.pin_btn.left);
             assert!(el.pin_btn.right < el.copy_btn.left);
             assert!(el.copy_btn.right < el.del_btn.left);
-            assert_eq!(el.fmt_btns.len(), 6);
-            assert!(el.fmt_btns.last().unwrap().0.right < el.md_hint_btn.left);
+            assert!(el.meta_rc.bottom < el.body_rc.top);
             assert_eq!(el.swatches.len(), COLOR_PRESETS.len());
             assert!(el.copy_sel_btn.right <= el.w);
             assert!(el.body_rc.bottom <= el.footer_top);

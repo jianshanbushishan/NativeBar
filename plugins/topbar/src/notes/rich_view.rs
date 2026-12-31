@@ -1,14 +1,21 @@
-//! Shared DirectWrite rich-text view, single-line input painter, floating selection popover,
-//! and in-window right-click context menu for both the taskbar Notes flyout and desktop Sticky Notes.
+//! Shared DirectWrite rich-text view and single-line input painter for both the taskbar
+//! Notes flyout and floating desktop Sticky Notes. Overlay widgets live in `rich_overlays.rs`.
 #![allow(unsafe_op_in_unsafe_fn)]
+
+#[path = "rich_overlays.rs"]
+mod overlays;
+pub(crate) use overlays::{
+    CtxAct, EditorCtxMenu, MdHelpCard, PopAct, SelectionPopover, compute_selection_popover,
+    draw_help_icon, hit_selection_popover, paint_selection_popover,
+};
 
 use super::{
     NotePalette,
     doc::{BlockKind, RichDoc, block_char_to_utf16, block_utf16_to_char, build_style_runs, mark, mark_utf16_ranges},
-    editor::LineEditor,
+    editor::{LineEditor, RichEditor},
 };
-use crate::{paint::fill, wide};
-use std::ptr::null_mut;
+use crate::paint::fill;
+use std::{cell::RefCell, ptr::null_mut, rc::Rc};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows_sys::Win32::{
     Foundation::RECT,
@@ -26,24 +33,24 @@ use windows_sys::Win32::{
 use winrust_common::{
     dwrite::{
         BgPill, build_rich_layout, draw_rich_layout, layout_caret_pos, layout_hit_point,
-        layout_range_rects, layout_size, single_line_x,
+        layout_range_rects, layout_size, single_line_hit, single_line_x, single_line_xs,
     },
     style::{mix, rgb, ui_face},
 };
 
-fn argb(c: u32, a: u8) -> u32 {
+pub(super) fn argb(c: u32, a: u8) -> u32 {
     ((a as u32) << 24) | ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255)
 }
 
-fn sc(v: i32, scale: f32) -> i32 {
+pub(super) fn sc(v: i32, scale: f32) -> i32 {
     ((v as f32) * scale.max(0.5)).round() as i32
 }
 
-fn pt_in(rc: RECT, x: i32, y: i32) -> bool {
+pub(super) fn pt_in(rc: RECT, x: i32, y: i32) -> bool {
     x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
 }
 
-unsafe fn draw_round_box(dc: HDC, rc: RECT, fill_c: Option<(u32, u8)>, stroke_c: Option<(u32, u8)>, stroke_w: f32, rad: f32) {
+pub(super) unsafe fn draw_round_box(dc: HDC, rc: RECT, fill_c: Option<(u32, u8)>, stroke_c: Option<(u32, u8)>, stroke_w: f32, rad: f32) {
     let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
     if w <= 1.0 || h <= 1.0 {
         return;
@@ -138,6 +145,63 @@ pub(crate) struct RichLayout {
     pub(crate) font_px: i32,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    note_id: u64,
+    rev: u64,
+    ime_cursor: usize,
+    ime_preedit: String,
+    width_px: i32,
+    font_px: i32,
+    scale_bits: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct RichLayoutCache {
+    inner: RefCell<Option<(LayoutKey, Rc<RichLayout>)>>,
+}
+
+impl RichLayoutCache {
+    pub(crate) fn get_or_build(
+        &self,
+        ed: &RichEditor,
+        ime: Option<(usize, &str)>,
+        width_px: i32,
+        font_px: i32,
+        scale: f32,
+    ) -> Rc<RichLayout> {
+        let (ime_cursor, ime_pre) = ime.filter(|(_, p)| !p.is_empty()).unwrap_or((0, ""));
+        let scale_bits = scale.to_bits();
+        if let Some((k, rl)) = self.inner.borrow().as_ref()
+            && k.note_id == ed.note_id
+            && k.rev == ed.rev
+            && k.ime_cursor == ime_cursor
+            && k.ime_preedit == ime_pre
+            && k.width_px == width_px
+            && k.font_px == font_px
+            && k.scale_bits == scale_bits
+        {
+            return Rc::clone(rl);
+        }
+        let rl = Rc::new(RichLayout::build(&ed.doc, ime, width_px, font_px, scale));
+        let key = LayoutKey {
+            note_id: ed.note_id,
+            rev: ed.rev,
+            ime_cursor,
+            ime_preedit: ime_pre.to_string(),
+            width_px,
+            font_px,
+            scale_bits,
+        };
+        *self.inner.borrow_mut() = Some((key, Rc::clone(&rl)));
+        rl
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.inner.borrow_mut() = None;
+    }
+}
+
 impl RichLayout {
     pub(crate) fn build(
         doc: &RichDoc,
@@ -155,11 +219,13 @@ impl RichLayout {
 
         for (bi, b) in doc.blocks.iter().enumerate() {
             let (indent, top_gap, bot_gap, px, base_weight) = match b.kind {
-                BlockKind::Heading => (0, sc(if bi == 0 { 0 } else { 6 }, scale), sc(4, scale), font_px + sc(2, scale).max(2), 700),
+                BlockKind::Heading(1) => (0, sc(if bi == 0 { 0 } else { 8 }, scale), sc(5, scale), font_px + sc(7, scale).max(6), 700),
+                BlockKind::Heading(2) => (0, sc(if bi == 0 { 0 } else { 6 }, scale), sc(4, scale), font_px + sc(3, scale).max(3), 700),
+                BlockKind::Heading(_) => (0, sc(if bi == 0 { 0 } else { 4 }, scale), sc(3, scale), font_px + sc(1, scale).max(1), 600),
                 BlockKind::Check { .. } => (sc(21, scale), sc(2, scale), sc(3, scale), font_px, 400),
                 BlockKind::Bullet => (sc(16, scale), sc(1, scale), sc(3, scale), font_px, 400),
                 BlockKind::Numbered => (sc(20, scale), sc(1, scale), sc(3, scale), font_px, 400),
-                BlockKind::Quote => (sc(11, scale), sc(3, scale), sc(4, scale), font_px, 400),
+                BlockKind::Quote => (sc(12, scale), sc(4, scale), sc(4, scale), font_px, 400),
                 BlockKind::Paragraph => (0, sc(1, scale), sc(3, scale), font_px, 400),
             };
             y += top_gap;
@@ -180,7 +246,7 @@ impl RichLayout {
                 }
                 _ => (b.text.clone(), b.marks.clone(), None),
             };
-            let force_bold = b.kind == BlockKind::Heading;
+            let force_bold = matches!(b.kind, BlockKind::Heading(1 | 2));
             let force_strike = matches!(b.kind, BlockKind::Check { done: true });
             let extra_u = preedit_at.map(|(at, plen)| (at, at + plen));
             let runs = build_style_runs(&disp_text, &disp_marks, force_bold, force_strike, extra_u);
@@ -328,6 +394,11 @@ impl RichLayout {
     }
 }
 
+fn quote_bar_rect(origin_x: i32, top: i32, bottom: i32, scale: f32) -> RECT {
+    let w = sc(3, scale).max(3);
+    RECT { left: origin_x, top, right: origin_x + w, bottom: bottom.max(top + sc(4, scale)) }
+}
+
 /// Paints the entire scrollable rich-text body inside `view`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn paint_rich_body(
@@ -354,9 +425,7 @@ pub(crate) unsafe fn paint_rich_body(
             RECT { left: origin.0, top: origin.1 + sc(1, rl.scale), right: view.right, bottom: view.bottom },
             view, np.sec, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
-        if focused && let Some(caret) = rl.caret_rect(0, origin, view, sc(1, rl.scale).max(1)) {
-            fill(dc, caret, np.accent, 0);
-        }
+        let _ = focused;
         RestoreDC(dc, clip);
         return;
     }
@@ -406,15 +475,17 @@ pub(crate) unsafe fn paint_rich_body(
                 winrust_common::dwrite::draw_text(dc, &lbl, nrc, np.sec, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             BlockKind::Quote => {
-                let bar = RECT {
-                    left: origin.0 + sc(1, rl.scale),
-                    top: bt + sc(2, rl.scale),
-                    right: origin.0 + sc(4, rl.scale).max(origin.0 + 3),
-                    bottom: (bb - sc(2, rl.scale)).max(bt + sc(4, rl.scale)),
+                let bg_rc = RECT {
+                    left: origin.0,
+                    top: bt - sc(1, rl.scale),
+                    right: view.right,
+                    bottom: bb + sc(1, rl.scale),
                 };
+                draw_round_box(dc, bg_rc, Some((np.accent, if np.dark { 26 } else { 18 })), None, 1.0, sc(4, rl.scale) as f32);
+                let bar = quote_bar_rect(origin.0, bt, bb, rl.scale);
                 fill(dc, bar, np.accent, sc(2, rl.scale));
             }
-            BlockKind::Heading | BlockKind::Paragraph => {}
+            BlockKind::Heading(_) | BlockKind::Paragraph => {}
         }
 
         let Some(ref layout) = b.layout else { continue };
@@ -495,6 +566,21 @@ pub(crate) unsafe fn paint_rich_caret(dc: HDC, rl: &RichLayout, caret_flat: usiz
     }
 }
 
+pub(crate) fn line_editor_scroll_x(ed: &LineEditor, text: &str, px: i32, weight: i32, view_w: i32, focused: bool, scale: f32) -> i32 {
+    if !focused {
+        return 0;
+    }
+    let (disp, caret_ch) = ed.display_with_preedit(text);
+    let caret_x = single_line_x(&disp, ui_face(), px, weight, caret_ch);
+    let max_w = (view_w - sc(2, scale)).max(8);
+    if caret_x > max_w { caret_x - max_w } else { 0 }
+}
+
+pub(crate) fn line_editor_hit(ed: &LineEditor, text: &str, px: i32, weight: i32, rc: RECT, focused: bool, scale: f32, x: i32) -> usize {
+    let scroll_x = line_editor_scroll_x(ed, text, px, weight, rc.right - rc.left, focused, scale);
+    single_line_hit(text, ui_face(), px, weight, x - rc.left + scroll_x)
+}
+
 /// Paints a single-line input (`Title` or `Search`) with selection highlight, IME preedit, and caret.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn paint_line_editor(
@@ -509,6 +595,8 @@ pub(crate) unsafe fn paint_line_editor(
     ink: u32,
     sec: u32,
     accent: u32,
+    bg: u32,
+    dark: bool,
     focused: bool,
     scale: f32,
 ) {
@@ -517,15 +605,23 @@ pub(crate) unsafe fn paint_line_editor(
     let clip = SaveDC(dc);
     IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
 
-    let caret_x_raw = single_line_x(&disp, face, px, weight, caret_ch);
+    let has_sel = focused && ed.has_sel(text) && ed.preedit.is_empty();
+    let (caret_x_raw, sel_xs) = if has_sel {
+        let (lo, hi) = ed.sel_range(text);
+        let xs = single_line_xs(&disp, face, px, weight, &[caret_ch, lo, hi]);
+        (xs[0], Some((xs[1], xs[2])))
+    } else if focused {
+        (single_line_x(&disp, face, px, weight, caret_ch), None)
+    } else {
+        (0, None)
+    };
     let view_w = (rc.right - rc.left - sc(2, scale)).max(8);
     let scroll_x = if focused && caret_x_raw > view_w { caret_x_raw - view_w } else { 0 };
 
-    if focused && ed.has_sel(text) && ed.preedit.is_empty() {
-        let (lo, hi) = ed.sel_range(text);
-        let x0 = rc.left + single_line_x(&disp, face, px, weight, lo) - scroll_x;
-        let x1 = rc.left + single_line_x(&disp, face, px, weight, hi) - scroll_x;
-        let sel_bg = mix(accent, rgb(255, 255, 255), 0.72);
+    if let Some((lx0, lx1)) = sel_xs {
+        let x0 = rc.left + lx0 - scroll_x;
+        let x1 = rc.left + lx1 - scroll_x;
+        let sel_bg = mix(bg, accent, if dark { 0.42 } else { 0.28 });
         let sel_rc = RECT {
             left: x0.max(rc.left),
             top: rc.top + sc(4, scale),
@@ -550,209 +646,22 @@ pub(crate) unsafe fn paint_line_editor(
     RestoreDC(dc, clip);
 }
 
-/// Floating selection format popover buttons (minimal: B/I/U/S/Highlight | Copy).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PopAct {
-    Mark(u8),
-    Copy,
-}
-
-pub(crate) struct SelectionPopover {
-    pub(crate) frame: RECT,
-    pub(crate) items: Vec<(RECT, PopAct, &'static str)>,
-}
-
-pub(crate) fn compute_selection_popover(anchor: (i32, i32), bounds: RECT, scale: f32) -> SelectionPopover {
-    let btn_w = sc(24, scale);
-    let copy_w = sc(40, scale);
-    let h = sc(28, scale);
-    let pad = sc(4, scale);
-    let gap = sc(2, scale);
-    let div_w = sc(7, scale);
-    let total_w = pad * 2 + btn_w * 5 + gap * 4 + div_w + copy_w;
-    let margin = sc(6, scale);
-    let left = (anchor.0 - total_w / 2).clamp(bounds.left + 4, (bounds.right - total_w - 4).max(bounds.left + 4));
-    let above_top = anchor.1 - h - margin;
-    let top = if above_top >= bounds.top + 4 {
-        above_top
-    } else {
-        (anchor.1 + sc(22, scale)).min((bounds.bottom - h - 4).max(bounds.top + 4))
-    };
-    let frame = RECT { left, top, right: left + total_w, bottom: top + h };
-    let mut x = left + pad;
-    let mut items = Vec::with_capacity(6);
-    for (act, lbl) in [
-        (PopAct::Mark(mark::BOLD), "B"),
-        (PopAct::Mark(mark::ITALIC), "I"),
-        (PopAct::Mark(mark::UNDERLINE), "U"),
-        (PopAct::Mark(mark::STRIKE), "S"),
-        (PopAct::Mark(mark::HIGHLIGHT), "H"),
-    ] {
-        items.push((RECT { left: x, top: top + sc(2, scale), right: x + btn_w, bottom: top + h - sc(2, scale) }, act, lbl));
-        x += btn_w + gap;
-    }
-    x += div_w;
-    items.push((RECT { left: x, top: top + sc(2, scale), right: x + copy_w, bottom: top + h - sc(2, scale) }, PopAct::Copy, t!("Коп.", "Copy", zh: "复制")));
-    SelectionPopover { frame, items }
-}
-
-pub(crate) fn hit_selection_popover(pop: &SelectionPopover, x: i32, y: i32) -> Option<PopAct> {
-    if !pt_in(pop.frame, x, y) {
-        return None;
-    }
-    pop.items.iter().find(|(rc, _, _)| pt_in(*rc, x, y)).map(|(_, act, _)| *act)
-}
-
-pub(crate) unsafe fn paint_selection_popover(
-    dc: HDC,
-    pop: &SelectionPopover,
-    np: &NotePalette,
-    active_marks: u8,
-    hover: Option<PopAct>,
-    scale: f32,
-) {
-    let bg = if np.dark { mix(np.head_bg, rgb(255, 255, 255), 0.06) } else { rgb(255, 255, 255) };
-    let shadow = RECT { left: pop.frame.left + 1, top: pop.frame.top + sc(2, scale), right: pop.frame.right + 1, bottom: pop.frame.bottom + sc(2, scale) };
-    draw_round_box(dc, shadow, Some((rgb(0, 0, 0), if np.dark { 75 } else { 28 })), None, 1.0, sc(9, scale) as f32);
-    draw_round_box(dc, pop.frame, Some((bg, 252)), Some((np.border, 255)), 1.0, sc(8, scale) as f32);
-
-    let face = ui_face();
-    let f_norm = CreateFontW(-sc(11, scale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
-    let f_ital = CreateFontW(-sc(11, scale), 0, 0, 0, 600, 1, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
-    for &(rc, act, lbl) in &pop.items {
-        let is_on = matches!(act, PopAct::Mark(b) if active_marks & b != 0);
-        let is_hov = hover == Some(act);
-        if act == PopAct::Copy {
-            fill(dc, rc, if is_hov { mix(np.accent, rgb(255, 255, 255), 0.12) } else { np.accent }, sc(6, scale));
-            SelectObject(dc, f_norm);
-            winrust_common::dwrite::draw_text(dc, lbl, rc, np.on_accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            continue;
-        }
-        if is_on {
-            fill(dc, rc, mix(bg, np.accent, 0.2), sc(5, scale));
-        } else if is_hov {
-            fill(dc, rc, mix(bg, np.ink, 0.08), sc(5, scale));
-        }
-        let is_hl = act == PopAct::Mark(mark::HIGHLIGHT);
-        let fg = if is_on { np.accent } else if is_hl { rgb(180, 130, 12) } else { np.ink };
-        SelectObject(dc, if act == PopAct::Mark(mark::ITALIC) { f_ital } else { f_norm });
-        winrust_common::dwrite::draw_text(dc, lbl, rc, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        if act == PopAct::Mark(mark::UNDERLINE) {
-            let y = rc.bottom - sc(5, scale);
-            fill(dc, RECT { left: rc.left + sc(7, scale), top: y, right: rc.right - sc(7, scale), bottom: y + 1 }, fg, 0);
-        } else if act == PopAct::Mark(mark::STRIKE) {
-            let y = (rc.top + rc.bottom) / 2;
-            fill(dc, RECT { left: rc.left + sc(6, scale), top: y, right: rc.right - sc(6, scale), bottom: y + 1 }, fg, 0);
-        } else if is_hl {
-            let bar = RECT { left: rc.left + sc(5, scale), top: rc.bottom - sc(5, scale), right: rc.right - sc(5, scale), bottom: rc.bottom - sc(2, scale) };
-            fill(dc, bar, if np.dark { rgb(245, 200, 75) } else { rgb(255, 224, 92) }, 2);
-        }
-    }
-    winrust_common::dwrite::flush_text_frame();
-    DeleteObject(f_norm);
-    DeleteObject(f_ital);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CtxAct {
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-    ClearFmt,
-}
-
-pub(crate) struct EditorCtxMenu {
-    pub(crate) frame: RECT,
-    pub(crate) items: Vec<(RECT, CtxAct, String, &'static str, bool)>, // (rc, act, label, hint, enabled)
-}
-
-impl EditorCtxMenu {
-    pub(crate) fn open(pt: (i32, i32), bounds: RECT, has_sel: bool, sel_chars: usize, for_body: bool, scale: f32) -> Self {
-        let copy_lbl = if has_sel {
-            tf!("Коп. ({sel_chars})", "Copy ({sel_chars})", zh: "复制选中 ({sel_chars})")
-        } else {
-            t!("Копировать всё", "Copy All", zh: "复制全文").to_string()
-        };
-        let mut defs: Vec<(CtxAct, String, &'static str, bool)> = vec![
-            (CtxAct::Cut, t!("Вырезать", "Cut", zh: "剪切").to_string(), "Ctrl+X", has_sel),
-            (CtxAct::Copy, copy_lbl, "Ctrl+C", true),
-            (CtxAct::Paste, t!("Вставить", "Paste", zh: "粘贴").to_string(), "Ctrl+V", true),
-            (CtxAct::SelectAll, t!("Выбрать всё", "Select All", zh: "全选").to_string(), "Ctrl+A", true),
-        ];
-        if for_body {
-            defs.push((CtxAct::ClearFmt, t!("Сброс формата", "Clear Format", zh: "清除格式").to_string(), "Tx", true));
-        }
-        let w = sc(168, scale);
-        let row_h = sc(26, scale);
-        let pad = sc(4, scale);
-        let h = pad * 2 + row_h * defs.len() as i32;
-        let left = pt.0.clamp(bounds.left + 4, (bounds.right - w - 4).max(bounds.left + 4));
-        let top = pt.1.clamp(bounds.top + 4, (bounds.bottom - h - 4).max(bounds.top + 4));
-        let frame = RECT { left, top, right: left + w, bottom: top + h };
-        let items = defs
-            .into_iter()
-            .enumerate()
-            .map(|(i, (act, lbl, hint, en))| {
-                let y = top + pad + i as i32 * row_h;
-                (RECT { left: left + pad, top: y, right: left + w - pad, bottom: y + row_h }, act, lbl, hint, en)
-            })
-            .collect();
-        Self { frame, items }
-    }
-
-    pub(crate) fn hit(&self, x: i32, y: i32) -> Option<CtxAct> {
-        if !pt_in(self.frame, x, y) {
-            return None;
-        }
-        self.items.iter().find(|(rc, _, _, _, en)| *en && pt_in(*rc, x, y)).map(|(_, act, _, _, _)| *act)
-    }
-
-    pub(crate) unsafe fn paint(&self, dc: HDC, np: &NotePalette, hover: Option<CtxAct>, scale: f32) {
-        let bg = if np.dark { mix(np.head_bg, rgb(255, 255, 255), 0.06) } else { rgb(255, 255, 255) };
-        let shadow = RECT { left: self.frame.left + 2, top: self.frame.top + sc(3, scale), right: self.frame.right + 2, bottom: self.frame.bottom + sc(3, scale) };
-        draw_round_box(dc, shadow, Some((rgb(0, 0, 0), if np.dark { 85 } else { 32 })), None, 1.0, sc(9, scale) as f32);
-        draw_round_box(dc, self.frame, Some((bg, 254)), Some((np.border, 255)), 1.0, sc(8, scale) as f32);
-
-        let f_lbl = CreateFontW(-sc(11, scale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
-        SelectObject(dc, f_lbl);
-        for (rc, act, lbl, hint, enabled) in &self.items {
-            if *enabled && hover == Some(*act) {
-                fill(dc, *rc, mix(bg, np.accent, 0.14), sc(5, scale));
-            }
-            let fg = if !*enabled { mix(np.sec, bg, 0.4) } else { np.ink };
-            let hfg = mix(np.sec, bg, if *enabled { 0.1 } else { 0.45 });
-            let lrc = RECT { left: rc.left + sc(8, scale), right: rc.right - sc(50, scale), ..*rc };
-            let hrc = RECT { left: rc.right - sc(52, scale), right: rc.right - sc(8, scale), ..*rc };
-            winrust_common::dwrite::draw_text(dc, lbl, lrc, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            winrust_common::dwrite::draw_text(dc, hint, hrc, hfg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        winrust_common::dwrite::flush_text_frame();
-        DeleteObject(f_lbl);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn selection_popover_and_context_menu_stay_inside_bounds() {
-        let bounds = RECT { left: 0, top: 0, right: 320, bottom: 260 };
-        let pop = compute_selection_popover((310, 8), bounds, 1.0);
-        assert!(pop.frame.left >= bounds.left && pop.frame.right <= bounds.right);
-        assert!(pop.frame.top >= bounds.top && pop.frame.bottom <= bounds.bottom);
-        assert_eq!(pop.items.len(), 6);
-        let first = pop.items[0].0;
-        assert_eq!(hit_selection_popover(&pop, (first.left + first.right) / 2, (first.top + first.bottom) / 2), Some(PopAct::Mark(mark::BOLD)));
-
-        let ctx = EditorCtxMenu::open((300, 240), bounds, false, 0, true, 1.0);
-        assert!(ctx.frame.left >= bounds.left && ctx.frame.right <= bounds.right);
-        assert!(ctx.frame.top >= bounds.top && ctx.frame.bottom <= bounds.bottom);
-        assert_eq!(ctx.items.len(), 5);
-        // Cut is disabled when there is no selection.
-        let cut_rc = ctx.items[0].0;
-        assert_eq!(ctx.hit((cut_rc.left + cut_rc.right) / 2, (cut_rc.top + cut_rc.bottom) / 2), None);
+    fn heading_heights_and_quote_bar_width_scale_properly() {
+        let doc = RichDoc::parse("# One\n## Two\n### Three\nBody\n> Quote");
+        let rl = RichLayout::build(&doc, None, 280, 13, 1.0);
+        assert!(rl.blocks[0].height > rl.blocks[1].height);
+        assert!(rl.blocks[1].height > rl.blocks[3].height);
+        for scale in [1.0, 1.25, 1.5] {
+            let bar = quote_bar_rect(40, 100, 120, scale);
+            assert_eq!(bar.left, 40);
+            assert!(bar.right - bar.left <= sc(4, scale).max(3));
+            assert_eq!(bar.bottom, 120);
+        }
     }
 
     #[test]
@@ -765,5 +674,20 @@ mod tests {
         assert!(matches!(rl.hit_test(chk_b.text_x + 4, chk_b.top + 4), BodyHit::Char(_)));
         let (y0, y1) = rl.caret_y_span(0);
         assert!(y1 > y0);
+    }
+
+    #[test]
+    fn layout_cache_reuses_rebuilds_on_rev_and_clears() {
+        let mut ed = RichEditor::new();
+        ed.sync_from_note(1, "Hello");
+        let cache = RichLayoutCache::default();
+        let a = cache.get_or_build(&ed, None, 240, 13, 1.0);
+        let b = cache.get_or_build(&ed, None, 240, 13, 1.0);
+        assert!(Rc::ptr_eq(&a, &b));
+        ed.insert_text(" world");
+        let c = cache.get_or_build(&ed, None, 240, 13, 1.0);
+        assert!(!Rc::ptr_eq(&a, &c));
+        cache.clear();
+        assert!(cache.inner.borrow().is_none());
     }
 }

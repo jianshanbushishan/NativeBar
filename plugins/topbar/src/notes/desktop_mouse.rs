@@ -5,12 +5,12 @@ use super::{
     DragKind, Focus, Hit, PALETTE_H, TIMER_COPIED, WINS,
     clamp_to_workarea, desktop_input::{
         adjust_scroll_to_caret, body_layout, body_rect, copy_smart, cut_active, drag_crossed,
-        hit_test, paste_active, popover_for, save_body, title_rect,
+        foot_help_rect, help_card_for, hit_test, paste_active, popover_for, save_body, title_rect,
     },
     set_palette_open, toggle_fold,
 };
 use crate::notes::{
-    rich_view::{BodyHit, CtxAct, EditorCtxMenu, PopAct, hit_selection_popover},
+    rich_view::{BodyHit, CtxAct, EditorCtxMenu, PopAct, hit_selection_popover, line_editor_hit},
     store,
 };
 use std::{mem::zeroed, ptr::{null, null_mut}};
@@ -19,7 +19,6 @@ use windows_sys::Win32::{
     Graphics::Gdi::InvalidateRect,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-use winrust_common::{dwrite::single_line_hit, style::ui_face};
 
 pub(super) unsafe fn on_mouse_move(hw: HWND, id: u64, x: i32, y: i32, cr: RECT) {
     let mut tme = TRACKMOUSEEVENT {
@@ -30,11 +29,36 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, id: u64, x: i32, y: i32, cr: RECT) 
     };
     TrackMouseEvent(&mut tme);
 
+    if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.help_open)) {
+        let hit_kind = WINS.with_borrow(|m| {
+            let w = m.get(&id)?;
+            let hrc = foot_help_rect(w, cr.right, cr.bottom);
+            if x >= hrc.left && x < hrc.right && y >= hrc.top && y < hrc.bottom {
+                return Some(true); // close via toggle
+            }
+            let card = help_card_for(w, cr.right, cr.bottom).frame;
+            if x >= card.left && x < card.right && y >= card.top && y < card.bottom {
+                return Some(false); // absorb inside card
+            }
+            None
+        });
+        if hit_kind != Some(false) {
+            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.help_open = false; });
+            InvalidateRect(hw, null(), 0);
+        }
+        return;
+    }
+
     if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.ctx_menu.is_some())) {
-        let hov = WINS.with_borrow(|m| m.get(&id).and_then(|w| w.ctx_menu.as_ref().and_then(|cm| cm.hit(x, y))));
-        WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.ctx_hover = hov; });
+        let (hov, changed) = WINS.with_borrow_mut(|m| {
+            let Some(w) = m.get_mut(&id) else { return (None, false) };
+            let h = w.ctx_menu.as_ref().and_then(|cm| cm.hit(x, y));
+            let ch = w.ctx_hover != h;
+            w.ctx_hover = h;
+            (h, ch)
+        });
         SetCursor(LoadCursorW(null_mut(), if hov.is_some() { IDC_HAND } else { IDC_ARROW }));
-        InvalidateRect(hw, null(), 0);
+        if changed { InvalidateRect(hw, null(), 0); }
         return;
     }
 
@@ -73,69 +97,76 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, id: u64, x: i32, y: i32, cr: RECT) 
             InvalidateRect(hw, null(), 0);
         }
         DragKind::SelectTitle => if let Some(note) = store::get(id) {
-            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
+            let changed = WINS.with_borrow_mut(|m| {
+                let Some(w) = m.get_mut(&id) else { return false };
                 let tr = title_rect(w, cr.right);
-                let ch = single_line_hit(&note.title, ui_face(), w.sc(12), 600, x - tr.left);
+                let prev = w.title_ed.cursor;
+                let ch = line_editor_hit(&w.title_ed, &note.title, w.sc(12), 600, tr, w.focus == Focus::Title, w.scale, x);
                 w.title_ed.drag_to(&note.title, ch);
+                w.title_ed.cursor != prev
             });
             SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
-            InvalidateRect(hw, null(), 0);
+            if changed { InvalidateRect(hw, null(), 0); }
         },
         DragKind::SelectBody => if let Some(note) = store::get(id) && !note.folded {
-            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
+            let changed = WINS.with_borrow_mut(|m| {
+                let Some(w) = m.get_mut(&id) else { return false };
                 w.body_ed.sync_from_note(note.id, &note.content);
                 let brc = body_rect(w, cr.right, cr.bottom);
                 let rl = body_layout(w, brc.right - brc.left);
+                let prev_sy = w.scroll_y;
                 if y < brc.top + w.sc(6) || y > brc.bottom - w.sc(6) {
                     let d = if y < brc.top + w.sc(6) { -10 } else { 10 };
                     let max_s = rl.max_scroll((brc.bottom - brc.top).max(1));
                     w.scroll_y = (w.scroll_y + d).clamp(0, max_s);
                 }
+                let prev_cur = w.body_ed.cursor;
                 let flat = match rl.hit_test((x - brc.left).max(0), (y - brc.top + w.sc(w.scroll_y)).max(0)) {
                     BodyHit::Char(f) => f,
                     BodyHit::Checkbox(bi) => rl.blocks.get(bi).map_or(0, |b| b.flat_start),
                 };
                 w.body_ed.drag_to(flat);
+                w.body_ed.cursor != prev_cur || w.scroll_y != prev_sy
             });
             SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
-            InvalidateRect(hw, null(), 0);
+            if changed { InvalidateRect(hw, null(), 0); }
         },
         DragKind::None => if let Some(note) = store::get(id) {
-            let (pop_hov, changed_pop) = WINS.with_borrow_mut(|m| {
-                let Some(w) = m.get_mut(&id) else { return (None, false) };
-                let hov = popover_for(w, cr.right, cr.bottom).and_then(|p| hit_selection_popover(&p, x, y));
-                let ch = w.pop_hover != hov;
-                w.pop_hover = hov;
-                (hov, ch)
-            });
-            if changed_pop { InvalidateRect(hw, null(), 0); }
-            if pop_hov.is_some() {
-                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-                return;
-            }
-            let (hit, changed, cur_chk) = WINS.with_borrow_mut(|m| {
-                let Some(w) = m.get_mut(&id) else { return (Hit::None, false, false) };
+            let (pop_hov, changed_pop, hit, changed, cur_chk) = WINS.with_borrow_mut(|m| {
+                let Some(w) = m.get_mut(&id) else { return (None, false, Hit::None, false, false) };
                 let h = hit_test(w, &note, cr.right, cr.bottom, x, y);
-                let is_chk = if h == Hit::Body && !note.folded {
+                let need_pop = !note.folded && w.focus == Focus::Body && !w.body_ed.dragging && w.body_ed.has_sel() && w.ctx_menu.is_none();
+                let need_chk = !note.folded && h == Hit::Body;
+                let rl = (need_pop || need_chk).then(|| {
                     let brc = body_rect(w, cr.right, cr.bottom);
-                    let rl = body_layout(w, brc.right - brc.left);
-                    matches!(rl.hit_test(x - brc.left, y - brc.top + w.sc(w.scroll_y)), BodyHit::Checkbox(_))
-                } else {
-                    false
-                };
+                    (brc, body_layout(w, brc.right - brc.left))
+                });
+                let hov = rl.as_ref().filter(|_| need_pop).and_then(|(_, l)| popover_for(w, l, cr.right, cr.bottom)).and_then(|p| hit_selection_popover(&p, x, y));
+                let ch_pop = w.pop_hover != hov;
+                w.pop_hover = hov;
+                if hov.is_some() {
+                    return (hov, ch_pop, h, false, false);
+                }
+                let is_chk = rl.as_ref().filter(|_| need_chk).is_some_and(|(brc, l)| {
+                    matches!(l.hit_test(x - brc.left, y - brc.top + w.sc(w.scroll_y)), BodyHit::Checkbox(_))
+                });
                 let ch = w.hover != h;
                 w.hover = h;
-                (h, ch, is_chk)
+                (None, ch_pop, h, ch, is_chk)
             });
-            let cur = match hit {
-                Hit::Resize => IDC_SIZENWSE,
-                Hit::Body if cur_chk => IDC_HAND,
-                Hit::Body => IDC_IBEAM,
-                Hit::Title | Hit::HeaderDrag => IDC_SIZEALL,
-                _ => IDC_HAND,
+            if changed_pop || changed { InvalidateRect(hw, null(), 0); }
+            let cur = if pop_hov.is_some() {
+                IDC_HAND
+            } else {
+                match hit {
+                    Hit::Resize => IDC_SIZENWSE,
+                    Hit::Body if cur_chk => IDC_HAND,
+                    Hit::Body => IDC_IBEAM,
+                    Hit::Title | Hit::HeaderDrag => IDC_SIZEALL,
+                    _ => IDC_HAND,
+                }
             };
             SetCursor(LoadCursorW(null_mut(), cur));
-            if changed { InvalidateRect(hw, null(), 0); }
         },
     }
 }
@@ -169,13 +200,26 @@ pub(super) unsafe fn on_rbutton_up(hw: HWND, id: u64, x: i32, y: i32, cr: RECT) 
         w.ctx_for_focus = target;
         true
     });
-    if opened { InvalidateRect(hw, null(), 0); }
+    if opened {
+        SetForegroundWindow(hw);
+        SetFocus(hw);
+        InvalidateRect(hw, null(), 0);
+    }
 }
 
 pub(super) unsafe fn on_lbutton_dblclk(hw: HWND, id: u64, x: i32, y: i32, cr: RECT) {
     let Some(note) = store::get(id) else { return };
     let hit = WINS.with_borrow(|m| m.get(&id).map_or(Hit::None, |w| hit_test(w, &note, cr.right, cr.bottom, x, y)));
-    if matches!(hit, Hit::HeaderDrag | Hit::Title) {
+    if hit == Hit::Title && WINS.with_borrow_mut(|m| {
+        let Some(w) = m.get_mut(&id) else { return false };
+        if w.focus != Focus::Title { return false; }
+        let tr = title_rect(w, cr.right);
+        let ch = line_editor_hit(&w.title_ed, &note.title, w.sc(12), 600, tr, true, w.scale, x);
+        w.title_ed.on_click(&note.title, ch, crate::now_ms(), (x, y), GetDoubleClickTime());
+        true
+    }) {
+        InvalidateRect(hw, null(), 0);
+    } else if matches!(hit, Hit::HeaderDrag | Hit::Title) {
         toggle_fold(&note);
     } else if hit == Hit::Body && !note.folded {
         WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
@@ -195,6 +239,26 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, id: u64, x: i32, y: i32, cr: RECT
     SetForegroundWindow(hw);
     SetFocus(hw);
     let Some(note) = store::get(id) else { return };
+
+    if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.help_open)) {
+        let hit_kind = WINS.with_borrow(|m| {
+            let w = m.get(&id)?;
+            let hrc = foot_help_rect(w, cr.right, cr.bottom);
+            if x >= hrc.left && x < hrc.right && y >= hrc.top && y < hrc.bottom {
+                return Some(true); // close via toggle
+            }
+            let card = help_card_for(w, cr.right, cr.bottom).frame;
+            if x >= card.left && x < card.right && y >= card.top && y < card.bottom {
+                return Some(false); // absorb inside card
+            }
+            None
+        });
+        if hit_kind != Some(false) {
+            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.help_open = false; });
+            InvalidateRect(hw, null(), 0);
+        }
+        return;
+    }
 
     if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.ctx_menu.is_some())) {
         let act = WINS.with_borrow_mut(|m| {
@@ -232,17 +296,25 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, id: u64, x: i32, y: i32, cr: RECT
         return;
     }
 
-    let pop_act = WINS.with_borrow(|m| popover_for(m.get(&id)?, cr.right, cr.bottom).and_then(|p| hit_selection_popover(&p, x, y)));
+    let pop_act = WINS.with_borrow(|m| {
+        let w = m.get(&id)?;
+        if note.folded || w.focus != Focus::Body || w.body_ed.dragging || !w.body_ed.has_sel() || w.ctx_menu.is_some() {
+            return None;
+        }
+        let brc = body_rect(w, cr.right, cr.bottom);
+        let rl = body_layout(w, brc.right - brc.left);
+        popover_for(w, &rl, cr.right, cr.bottom).and_then(|p| hit_selection_popover(&p, x, y))
+    });
     if let Some(act) = pop_act {
         match act {
             PopAct::Mark(bit) => {
-                WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.toggle_mark(bit); });
-                save_body(id, true);
+                let changed = WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.body_ed.toggle_mark(bit)));
+                if changed { save_body(id, true); }
             }
-            PopAct::Copy => if copy_smart(hw, id, Focus::Body) {
-                WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.copied = true; });
-                SetTimer(hw, TIMER_COPIED, 1500, None);
-            },
+            PopAct::ClearFmt => {
+                let changed = WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.body_ed.clear_formatting()));
+                if changed { save_body(id, true); }
+            }
         }
         InvalidateRect(hw, null(), 0);
         return;
@@ -256,13 +328,15 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, id: u64, x: i32, y: i32, cr: RECT
                 let Some(w) = m.get_mut(&id) else { return false };
                 if w.focus != Focus::Title { return false; }
                 let tr = title_rect(w, cr.right);
-                let ch = single_line_hit(&note.title, ui_face(), w.sc(12), 600, x - tr.left);
+                let ch = line_editor_hit(&w.title_ed, &note.title, w.sc(12), 600, tr, true, w.scale, x);
                 w.title_ed.on_click(&note.title, ch, crate::now_ms(), (x, y), GetDoubleClickTime());
-                w.drag = DragKind::SelectTitle;
+                w.drag = if w.title_ed.dragging { DragKind::SelectTitle } else { DragKind::None };
                 true
             });
             if title_sel {
-                SetCapture(hw);
+                if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| matches!(w.drag, DragKind::SelectTitle))) {
+                    SetCapture(hw);
+                }
                 InvalidateRect(hw, null(), 0);
             } else {
                 let (mut pt, mut wr): (POINT, RECT) = (zeroed(), zeroed());
@@ -292,40 +366,33 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, id: u64, x: i32, y: i32, cr: RECT
             crate::notes_bar_repaint();
         }
         Hit::Body => {
-            let toggled = WINS.with_borrow_mut(|m| {
-                let w = m.get_mut(&id)?;
+            let (toggled, started_drag) = WINS.with_borrow_mut(|m| {
+                let Some(w) = m.get_mut(&id) else { return (false, false) };
                 w.body_ed.sync_from_note(note.id, &note.content);
                 let brc = body_rect(w, cr.right, cr.bottom);
                 let rl = body_layout(w, brc.right - brc.left);
                 match rl.hit_test(x - brc.left, y - brc.top + w.sc(w.scroll_y)) {
-                    BodyHit::Checkbox(bi) => Some(bi),
+                    BodyHit::Checkbox(bi) => (w.body_ed.toggle_check(bi), false),
                     BodyHit::Char(flat) => {
                         w.set_focus(Focus::Body);
                         w.body_ed.on_click(flat, crate::now_ms(), (x, y), GetDoubleClickTime());
-                        w.drag = DragKind::SelectBody;
-                        None
+                        w.drag = if w.body_ed.dragging { DragKind::SelectBody } else { DragKind::None };
+                        (false, w.body_ed.dragging)
                     }
                 }
             });
-            if let Some(bi) = toggled {
-                let ok = store::toggle_check_item(id, bi);
-                WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
-                    w.too_long = !ok;
-                    if let Some(n) = store::get(id) { w.body_ed.sync_from_note(id, &n.content); }
-                });
-                crate::fly::notes_changed();
-            } else {
+            if toggled {
+                save_body(id, true);
+            } else if started_drag {
                 SetCapture(hw);
             }
             InvalidateRect(hw, null(), 0);
         }
-        Hit::FormatBtn(bit) => {
+        Hit::Help => {
             WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
-                w.focus = Focus::Body;
-                w.body_ed.sync_from_note(note.id, &note.content);
-                w.body_ed.toggle_mark(bit);
+                w.help_open = !w.help_open;
+                w.ctx_menu = None;
             });
-            save_body(id, true);
             InvalidateRect(hw, null(), 0);
         }
         Hit::Copy => {
@@ -353,7 +420,12 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, id: u64, x: i32, y: i32, cr: RECT
             WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.drag = DragKind::Resize { start_cur: (pt.x, pt.y), start_size: (lw, lh) }; });
             SetCapture(hw);
         }
-        Hit::None => {}
+        Hit::None => {
+            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
+                w.set_focus(Focus::None);
+            });
+            InvalidateRect(hw, null(), 0);
+        }
     }
 }
 
@@ -373,7 +445,7 @@ pub(super) unsafe fn on_lbutton_up(hw: HWND, id: u64, msg: u32, lp: LPARAM) {
                 WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
                     w.set_focus(Focus::Title);
                     let tr = title_rect(w, cr.right);
-                    let ch = single_line_hit(&note.title, ui_face(), w.sc(12), 600, x - tr.left);
+                    let ch = line_editor_hit(&w.title_ed, &note.title, w.sc(12), 600, tr, true, w.scale, x);
                     w.title_ed.on_click(&note.title, ch, crate::now_ms(), (x, y), GetDoubleClickTime());
                     w.title_ed.end_drag();
                 });

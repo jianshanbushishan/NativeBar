@@ -3,19 +3,19 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::{
-    NotesEditLayout, NotesFocus, STATE, body_layout, compute_edit_layout, compute_list_layout,
-    current_popover, filtered_notes, focus, is_editing, pt_in, run_act, scroll_y, search_query,
-    to_phys,
+    NotesEditLayout, NotesFocus, STATE, body_layout, compute_edit_layout,
+    current_popover, focus, is_editing, pt_in, run_act, scroll_y, search_bar_rect,
+    search_query, to_phys,
 };
-use crate::fly::*;
+use crate::fly::{*, draw::inset};
 use crate::notes::{
     self, StickyNote,
     doc::mark,
     full_copy_text,
-    rich_view::{BodyHit, CtxAct, EditorCtxMenu, PopAct, hit_selection_popover},
+    rich_view::{BodyHit, CtxAct, EditorCtxMenu, MdHelpCard, PopAct, hit_selection_popover, line_editor_hit},
 };
 use windows_sys::Win32::UI::Input::Ime::*;
-use winrust_common::{dwrite::{single_line_hit, single_line_x}, style::ui_face};
+use winrust_common::{dwrite::single_line_x, style::ui_face};
 
 pub(super) fn set_toast(msg: String) {
     STATE.with_borrow_mut(|s| s.toast = Some((msg, unsafe { now_ms() })));
@@ -59,10 +59,9 @@ pub(super) unsafe fn copy_smart(hw: HWND, id: u64) {
     }
 }
 
-unsafe fn cut_active(hw: HWND, id: u64) {
-    let Some(note) = notes::get(id) else { return };
+unsafe fn cut_active(hw: HWND, id: Option<u64>) {
     match focus() {
-        NotesFocus::Title => {
+        NotesFocus::Title => if let Some(id) = id && let Some(note) = notes::get(id) {
             let mut t = note.title;
             let cut = STATE.with_borrow_mut(|s| s.title_ed.cut_selected(&mut t));
             if let Some(txt) = cut && crate::shared::set_clip_text(hw, &txt) {
@@ -70,7 +69,7 @@ unsafe fn cut_active(hw: HWND, id: u64) {
                 let n = txt.chars().count();
                 set_toast(tf!("Вырезано: {n}", "Cut {n}", zh: "已剪切 {n} 字"));
             }
-        }
+        },
         NotesFocus::Search => {
             let cut = STATE.with_borrow_mut(|s| {
                 let mut q = s.search_query.clone();
@@ -82,14 +81,14 @@ unsafe fn cut_active(hw: HWND, id: u64) {
                 let _ = crate::shared::set_clip_text(hw, &txt);
             }
         }
-        NotesFocus::Body => {
+        NotesFocus::Body => if let Some(id) = id {
             let cut = STATE.with_borrow_mut(|s| s.body_ed.cut_selection());
             if let Some(txt) = cut && crate::shared::set_clip_text(hw, &txt) {
                 commit_body(id, true);
                 let n = txt.chars().count();
                 set_toast(tf!("Вырезано: {n}", "Cut {n}", zh: "已剪切 {n} 字"));
             }
-        }
+        },
         NotesFocus::None => {}
     }
 }
@@ -150,32 +149,54 @@ pub(in crate::fly) fn on_capture_changed() {
     });
 }
 
+pub(in crate::fly) unsafe fn on_kill_focus(hw: HWND) {
+    STATE.with_borrow_mut(|s| {
+        s.focus = NotesFocus::None;
+        s.body_ed.preedit.clear();
+        s.title_ed.preedit.clear();
+        s.search_ed.preedit.clear();
+        s.body_ed.end_drag();
+        s.title_ed.end_drag();
+        s.search_ed.end_drag();
+        s.help_open = false;
+        s.ctx_menu = None;
+        s.ctx_hover = None;
+        s.pop_hover = None;
+    });
+    InvalidateRect(hw, null(), 0);
+}
+
 pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y: i32) -> bool {
     let Some(id) = is_editing() else {
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
-            let ll = compute_list_layout(&filtered_notes(), notes::undo_remaining().is_some());
-            if let Some(sb) = ll.search_bar {
+            if let Some(sb) = search_bar_rect() {
                 let sbr = to_phys(sb);
                 if pt_in(sbr, x, y) {
                     let text = search_query();
-                    let ch = single_line_hit(&text, ui_face(), sc(12), 400, x - (sbr.left + sc(8)));
-                    STATE.with_borrow_mut(|s| {
+                    let disp = inset(sbr, sc(8));
+                    let dragging = STATE.with_borrow_mut(|s| {
+                        let was_f = s.focus == NotesFocus::Search;
+                        let ch = line_editor_hit(&s.search_ed, &text, sc(12), 400, disp, was_f, SCALE.get(), x);
                         s.focus = NotesFocus::Search;
                         s.search_ed.on_click(&text, ch, now_ms(), (x, y), GetDoubleClickTime());
+                        s.search_ed.dragging
                     });
-                    SetCapture(hw);
+                    if dragging { SetCapture(hw); }
                     InvalidateRect(hw, null(), 0);
                     return true;
                 }
             }
         } else if msg == WM_MOUSEMOVE && STATE.with_borrow(|s| s.search_ed.dragging) {
-            let ll = compute_list_layout(&filtered_notes(), notes::undo_remaining().is_some());
-            if let Some(sb) = ll.search_bar {
-                let sbr = to_phys(sb);
+            if let Some(sb) = search_bar_rect() {
+                let disp = inset(to_phys(sb), sc(8));
                 let text = search_query();
-                let ch = single_line_hit(&text, ui_face(), sc(12), 400, x - (sbr.left + sc(8)));
-                STATE.with_borrow_mut(|s| s.search_ed.drag_to(&text, ch));
-                InvalidateRect(hw, null(), 0);
+                let changed = STATE.with_borrow_mut(|s| {
+                    let prev = s.search_ed.cursor;
+                    let ch = line_editor_hit(&s.search_ed, &text, sc(12), 400, disp, true, SCALE.get(), x);
+                    s.search_ed.drag_to(&text, ch);
+                    s.search_ed.cursor != prev
+                });
+                if changed { InvalidateRect(hw, null(), 0); }
                 return true;
             }
         } else if msg == WM_LBUTTONUP && STATE.with_borrow(|s| s.search_ed.dragging) {
@@ -187,31 +208,54 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
     };
     let Some(note) = notes::get(id) else { return false };
     let el = compute_edit_layout(&note);
-    let rl = body_layout(&note, el.body_rc);
     let trc = to_phys(el.title_rc);
     let brc = to_phys(el.body_rc);
+
+    if msg == WM_LBUTTONDOWN && STATE.with_borrow(|s| s.help_open) {
+        let hbtn = to_phys(el.help_btn);
+        if pt_in(hbtn, x, y) {
+            return false;
+        }
+        let card = MdHelpCard::compute(
+            (hbtn.left + (hbtn.right - hbtn.left) / 2, hbtn.bottom + sc(4)),
+            r(0, 46, el.w, el.footer_top),
+            false,
+            SCALE.get(),
+        );
+        if pt_in(card.frame, x, y) {
+            return true;
+        }
+        STATE.with_borrow_mut(|s| s.help_open = false);
+        InvalidateRect(hw, null(), 0);
+        return true;
+    }
 
     if STATE.with_borrow(|s| s.ctx_menu.is_some()) {
         match msg {
             WM_MOUSEMOVE => {
-                let hov = STATE.with_borrow(|s| s.ctx_menu.as_ref().and_then(|m| m.hit(x, y)));
-                STATE.with_borrow_mut(|s| s.ctx_hover = hov);
+                let (hov, changed) = STATE.with_borrow_mut(|s| {
+                    let h = s.ctx_menu.as_ref().and_then(|m| m.hit(x, y));
+                    let ch = s.ctx_hover != h;
+                    s.ctx_hover = h;
+                    (h, ch)
+                });
                 SetCursor(LoadCursorW(null_mut(), if hov.is_some() { IDC_HAND } else { IDC_ARROW }));
-                InvalidateRect(hw, null(), 0);
+                if changed { InvalidateRect(hw, null(), 0); }
                 return true;
             }
             WM_LBUTTONDOWN => {
                 let act = STATE.with_borrow_mut(|s| {
                     let act = s.ctx_menu.as_ref().and_then(|m| m.hit(x, y));
                     let f = s.ctx_for_focus;
-                    s.ctx_menu = None;
+                    s.help_open = false;
+        s.ctx_menu = None;
                     s.ctx_hover = None;
                     act.map(|a| (a, f))
                 });
                 if let Some((a, f)) = act {
                     STATE.with_borrow_mut(|s| s.focus = f);
                     match a {
-                        CtxAct::Cut => cut_active(hw, id),
+                        CtxAct::Cut => cut_active(hw, Some(id)),
                         CtxAct::Copy => copy_smart(hw, id),
                         CtxAct::Paste => paste_active(hw, Some(id)),
                         CtxAct::SelectAll => {
@@ -223,8 +267,8 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
                             });
                         }
                         CtxAct::ClearFmt => {
-                            STATE.with_borrow_mut(|s| s.body_ed.clear_formatting());
-                            commit_body(id, true);
+                            let changed = STATE.with_borrow_mut(|s| s.body_ed.clear_formatting());
+                            if changed { commit_body(id, true); }
                         }
                     }
                     adjust_scroll_to_caret(&note, &el);
@@ -236,14 +280,23 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
         }
     }
 
-    let pop = current_popover(&note, &el, &rl);
+    let need_pop = STATE.with_borrow(|s| s.focus == NotesFocus::Body && !s.body_ed.dragging && s.body_ed.has_sel());
+    let rl_opt = if need_pop || pt_in(brc, x, y) || STATE.with_borrow(|s| s.body_ed.dragging) {
+        Some(body_layout(&note, el.body_rc))
+    } else {
+        None
+    };
+    let pop = rl_opt.as_ref().filter(|_| need_pop).and_then(|rl| current_popover(&note, &el, rl));
     if msg == WM_LBUTTONDOWN && let Some(ref p) = pop && let Some(act) = hit_selection_popover(p, x, y) {
         match act {
             PopAct::Mark(bit) => {
-                STATE.with_borrow_mut(|s| s.body_ed.toggle_mark(bit));
-                commit_body(id, true);
+                let changed = STATE.with_borrow_mut(|s| s.body_ed.toggle_mark(bit));
+                if changed { commit_body(id, true); }
             }
-            PopAct::Copy => copy_smart(hw, id),
+            PopAct::ClearFmt => {
+                let changed = STATE.with_borrow_mut(|s| s.body_ed.clear_formatting());
+                if changed { commit_body(id, true); }
+            }
         }
         InvalidateRect(hw, null(), 0);
         return true;
@@ -273,38 +326,40 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             if pt_in(trc, x, y) {
                 notes::retry();
-                let ch = single_line_hit(&note.title, ui_face(), sc(14), 600, x - trc.left);
-                STATE.with_borrow_mut(|s| {
+                let dragging = STATE.with_borrow_mut(|s| {
+                    let was_f = s.focus == NotesFocus::Title;
+                    let ch = line_editor_hit(&s.title_ed, &note.title, sc(14), 600, trc, was_f, SCALE.get(), x);
                     s.focus = NotesFocus::Title;
                     s.body_ed.preedit.clear();
                     s.title_ed.on_click(&note.title, ch, now_ms(), (x, y), GetDoubleClickTime());
+                    s.title_ed.dragging
                 });
-                SetCapture(hw);
+                if dragging { SetCapture(hw); }
                 InvalidateRect(hw, null(), 0);
                 return true;
             }
-            if pt_in(brc, x, y) {
+            if pt_in(brc, x, y) && let Some(ref rl) = rl_opt {
                 notes::retry();
                 let sy = sc(scroll_y());
                 match rl.hit_test(x - brc.left, y - brc.top + sy) {
                     BodyHit::Checkbox(bi) => {
-                        let ok = notes::toggle_check_item(id, bi);
-                        STATE.with_borrow_mut(|s| {
-                            s.too_long = !ok;
-                            if let Some(n) = notes::get(id) { s.body_ed.sync_from_note(id, &n.content); }
-                        });
-                        repaint_bar();
+                        let toggled = STATE.with_borrow_mut(|s| s.body_ed.toggle_check(bi));
+                        if toggled {
+                            commit_body(id, true);
+                            repaint_bar();
+                        }
                         InvalidateRect(hw, null(), 0);
                         return true;
                     }
                     BodyHit::Char(flat) => {
-                        STATE.with_borrow_mut(|s| {
+                        let dragging = STATE.with_borrow_mut(|s| {
                             s.focus = NotesFocus::Body;
                             s.title_ed.preedit.clear();
                             s.body_ed.preedit.clear();
                             s.body_ed.on_click(flat, now_ms(), (x, y), GetDoubleClickTime());
+                            s.body_ed.dragging
                         });
-                        SetCapture(hw);
+                        if dragging { SetCapture(hw); }
                         InvalidateRect(hw, null(), 0);
                         return true;
                     }
@@ -314,12 +369,17 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
         }
         WM_MOUSEMOVE => {
             if STATE.with_borrow(|s| s.title_ed.dragging) {
-                let ch = single_line_hit(&note.title, ui_face(), sc(14), 600, x - trc.left);
-                STATE.with_borrow_mut(|s| s.title_ed.drag_to(&note.title, ch));
-                InvalidateRect(hw, null(), 0);
+                let changed = STATE.with_borrow_mut(|s| {
+                    let prev = s.title_ed.cursor;
+                    let ch = line_editor_hit(&s.title_ed, &note.title, sc(14), 600, trc, true, SCALE.get(), x);
+                    s.title_ed.drag_to(&note.title, ch);
+                    s.title_ed.cursor != prev
+                });
+                if changed { InvalidateRect(hw, null(), 0); }
                 return true;
             }
-            if STATE.with_borrow(|s| s.body_ed.dragging) {
+            if STATE.with_borrow(|s| s.body_ed.dragging) && let Some(ref rl) = rl_opt {
+                let prev_sy = scroll_y();
                 if y < brc.top + sc(8) || y > brc.bottom - sc(8) {
                     let delta = if y < brc.top + sc(8) { -10 } else { 10 };
                     let max_s = rl.max_scroll((brc.bottom - brc.top).max(1));
@@ -330,9 +390,13 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
                     BodyHit::Char(f) => f,
                     BodyHit::Checkbox(bi) => rl.blocks.get(bi).map_or(0, |b| b.flat_start),
                 };
-                STATE.with_borrow_mut(|s| s.body_ed.drag_to(flat));
+                let changed = STATE.with_borrow_mut(|s| {
+                    let prev = s.body_ed.cursor;
+                    s.body_ed.drag_to(flat);
+                    s.body_ed.cursor != prev || s.scroll_y != prev_sy
+                });
                 SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
-                InvalidateRect(hw, null(), 0);
+                if changed { InvalidateRect(hw, null(), 0); }
                 return true;
             }
             let pop_hov = pop.as_ref().and_then(|p| hit_selection_popover(p, x, y));
@@ -344,7 +408,7 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
             }
             if pt_in(trc, x, y) {
                 SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
-            } else if pt_in(brc, x, y) {
+            } else if pt_in(brc, x, y) && let Some(ref rl) = rl_opt {
                 let sy = sc(scroll_y());
                 let cur = match rl.hit_test(x - brc.left, y - brc.top + sy) {
                     BodyHit::Checkbox(_) => IDC_HAND,
@@ -361,10 +425,12 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
                 s.body_ed.end_drag();
                 d
             });
-            if was_drag {
+            if was_drag || GetCapture() == hw {
                 ReleaseCapture();
-                InvalidateRect(hw, null(), 0);
-                return true;
+                if was_drag {
+                    InvalidateRect(hw, null(), 0);
+                    return true;
+                }
             }
             false
         }
@@ -374,7 +440,8 @@ pub(in crate::fly) unsafe fn on_mouse(hw: HWND, msg: u32, _wp: WPARAM, x: i32, y
 
 pub(in crate::fly) unsafe fn on_key_esc(hw: HWND) -> bool {
     let handled = STATE.with_borrow_mut(|s| {
-        if s.ctx_menu.is_some() { s.ctx_menu = None; s.ctx_hover = None; true }
+        if s.help_open { s.help_open = false; true }
+        else if s.ctx_menu.is_some() { s.ctx_menu = None; s.ctx_hover = None; true }
         else if s.body_ed.has_sel() { s.body_ed.set_caret(s.body_ed.cursor, false); true }
         else if s.focus != NotesFocus::None { s.focus = NotesFocus::None; s.body_ed.preedit.clear(); s.title_ed.preedit.clear(); s.search_ed.preedit.clear(); true }
         else if s.editing_id.is_some() { s.editing_id = None; s.scroll_y = 0; true }
@@ -497,7 +564,8 @@ pub(in crate::fly) unsafe fn on_key_down(hw: HWND, wp: usize) -> bool {
 pub(in crate::fly) unsafe fn on_char(hw: HWND, c: u32) {
     let id_opt = is_editing();
     let f = focus();
-    if matches!(c, 1 | 2 | 5 | 9 | 21) { return; }
+    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+    if matches!(c, 1 | 2 | 5 | 9 | 21 | 25) { return; }
     if c == 3 {
         if let Some(id) = id_opt { copy_smart(hw, id); }
         else if f == NotesFocus::Search {
@@ -508,17 +576,17 @@ pub(in crate::fly) unsafe fn on_char(hw: HWND, c: u32) {
         return;
     }
     if c == 24 {
-        if let Some(id) = id_opt { cut_active(hw, id); }
+        cut_active(hw, id_opt);
         InvalidateRect(hw, null(), 0);
         return;
     }
     if c == 14 { run_act(hw, Act::NotesNew); return; }
     if c == 26 {
-        if f == NotesFocus::Body && id_opt.is_some() { run_act(hw, Act::NotesUndoText); }
-        else { run_act(hw, Act::NotesUndo); }
+        if f != NotesFocus::Body || id_opt.is_none() {
+            run_act(hw, Act::NotesUndo);
+        }
         return;
     }
-    if c == 25 && f == NotesFocus::Body && id_opt.is_some() { run_act(hw, Act::NotesRedoText); return; }
     if c == 22 {
         if f == NotesFocus::None { return; }
         paste_active(hw, id_opt);
@@ -533,7 +601,7 @@ pub(in crate::fly) unsafe fn on_char(hw: HWND, c: u32) {
         NotesFocus::Search => STATE.with_borrow_mut(|s| {
             let mut q = s.search_query.clone();
             match c {
-                8 => { s.search_ed.backspace(&mut q, false); }
+                8 if !ctrl => { s.search_ed.backspace(&mut q, false); }
                 127 => { s.search_ed.backspace(&mut q, true); }
                 v if v >= 32 => if let Some(ch) = char::from_u32(v) { s.search_ed.insert(&mut q, &ch.to_string(), 60); },
                 _ => return,
@@ -544,9 +612,9 @@ pub(in crate::fly) unsafe fn on_char(hw: HWND, c: u32) {
         NotesFocus::Title => if let Some(id) = id_opt && let Some(n) = notes::get(id) {
             let mut t = n.title;
             let changed = match c {
-                8 => STATE.with_borrow_mut(|s| s.title_ed.backspace(&mut t, false)),
+                8 if !ctrl => STATE.with_borrow_mut(|s| s.title_ed.backspace(&mut t, false)),
                 127 => STATE.with_borrow_mut(|s| s.title_ed.backspace(&mut t, true)),
-                13 => {
+                13 if !ctrl => {
                     STATE.with_borrow_mut(|s| s.focus = NotesFocus::Body);
                     if let Some(nn) = notes::get(id) { adjust_scroll_to_caret(&nn, &compute_edit_layout(&nn)); }
                     InvalidateRect(hw, null(), 0);
@@ -559,9 +627,9 @@ pub(in crate::fly) unsafe fn on_char(hw: HWND, c: u32) {
         },
         NotesFocus::Body => if let Some(id) = id_opt {
             match c {
-                8 => STATE.with_borrow_mut(|s| s.body_ed.backspace(false)),
+                8 if !ctrl => STATE.with_borrow_mut(|s| s.body_ed.backspace(false)),
                 127 => STATE.with_borrow_mut(|s| s.body_ed.backspace(true)),
-                13 => STATE.with_borrow_mut(|s| s.body_ed.enter()),
+                13 if !ctrl => STATE.with_borrow_mut(|s| s.body_ed.enter()),
                 v if v >= 32 => if let Some(ch) = char::from_u32(v) {
                     STATE.with_borrow_mut(|s| s.body_ed.insert_text(&ch.to_string()));
                 },

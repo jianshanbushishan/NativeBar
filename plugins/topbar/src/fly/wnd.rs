@@ -100,6 +100,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             match FLY.replace(None) {
                 Some(Kind::Start) => start_closed(),
                 Some(Kind::Menu) => { MPICK.take(); }
+                Some(Kind::Notes) => notes_panel::on_close(),
                 _ => {}
             }
             unfocused_unwatch();
@@ -224,8 +225,17 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             } else { InvalidateRect(hw, null(), 0); }
         }
         FLY_DISMISS => close(),
+        WM_KILLFOCUS if k == Kind::Notes => {
+            notes_panel::on_kill_focus(hw);
+            return 0;
+        }
         WM_ACTIVATE if wp & 0xffff != 0 => unfocused_unwatch(),
+        WM_ACTIVATE if wp & 0xffff == 0 && PREVIEW.load(Relaxed) && k == Kind::Notes => {
+            notes_panel::on_kill_focus(hw);
+            return 0;
+        }
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
+            if k == Kind::Notes { notes_panel::on_kill_focus(hw); }
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
             if defer_close_for_drag(hw, k) || own_click::holds(hw) {

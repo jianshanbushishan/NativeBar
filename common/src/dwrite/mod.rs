@@ -14,6 +14,7 @@ pub use render::{release_idle_resources, begin_text_frame, finish_text_frame, fl
 pub use rich::{
     BgPill, RichStyleRun, build_rich_layout, draw_rich_layout, layout_caret_pos,
     layout_hit_point, layout_range_rects, layout_size, single_line_hit, single_line_x,
+    single_line_xs,
 };
 
 /// Create a layout for a software canvas that owns its own Direct2D draw pass.

@@ -16,7 +16,7 @@ pub(crate) mod mark {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BlockKind {
     Paragraph,
-    Heading,
+    Heading(u8),
     Check { done: bool },
     Bullet,
     Numbered,
@@ -117,7 +117,9 @@ impl RichDoc {
         for b in &self.blocks {
             let prefix = match b.kind {
                 BlockKind::Paragraph => { num_idx = 0; String::new() }
-                BlockKind::Heading => { num_idx = 0; "## ".to_string() }
+                BlockKind::Heading(1) => { num_idx = 0; "# ".to_string() }
+                BlockKind::Heading(2) => { num_idx = 0; "## ".to_string() }
+                BlockKind::Heading(_) => { num_idx = 0; "### ".to_string() }
                 BlockKind::Check { done: false } => { num_idx = 0; "- [ ] ".to_string() }
                 BlockKind::Check { done: true } => { num_idx = 0; "- [x] ".to_string() }
                 BlockKind::Bullet => { num_idx = 0; "- ".to_string() }
@@ -341,11 +343,14 @@ pub(crate) fn parse_block_prefix(line: &str) -> (BlockKind, &str) {
     if let Some(rest) = s.strip_prefix("[x] ").or_else(|| s.strip_prefix("[X] ")) {
         return (BlockKind::Check { done: true }, rest);
     }
+    if let Some(rest) = s.strip_prefix("### ") {
+        return (BlockKind::Heading(3), rest);
+    }
     if let Some(rest) = s.strip_prefix("## ") {
-        return (BlockKind::Heading, rest);
+        return (BlockKind::Heading(2), rest);
     }
     if let Some(rest) = s.strip_prefix("# ") {
-        return (BlockKind::Heading, rest);
+        return (BlockKind::Heading(1), rest);
     }
     if let Some(rest) = s.strip_prefix("> ") {
         return (BlockKind::Quote, rest);
@@ -577,7 +582,7 @@ mod tests {
         let raw = "## 标题\n正文 **粗体** *斜体* __下划线__ ~~删除~~ ==高亮== `code`\n- [x] 已办\n- [ ] 待办\n- 列表\n1. 第一\n2. 第二\n> 引用";
         let doc = RichDoc::parse(raw);
         assert_eq!(doc.blocks.len(), 8);
-        assert_eq!(doc.blocks[0].kind, BlockKind::Heading);
+        assert_eq!(doc.blocks[0].kind, BlockKind::Heading(2));
         assert_eq!(doc.blocks[1].kind, BlockKind::Paragraph);
         assert_eq!(doc.blocks[2].kind, BlockKind::Check { done: true });
         assert_eq!(doc.blocks[3].kind, BlockKind::Check { done: false });
@@ -623,6 +628,16 @@ mod tests {
         assert_eq!(doc.selected_plain(wl, wh), "hello");
         let (cl, ch) = doc.word_bounds(13);
         assert_eq!(doc.selected_plain(cl, ch), "你好世界");
+    }
+
+    #[test]
+    fn heading_levels_parse_and_serialize_distinctly() {
+        let raw = "# H1\n## H2\n### H3";
+        let doc = RichDoc::parse(raw);
+        assert_eq!(doc.blocks[0].kind, BlockKind::Heading(1));
+        assert_eq!(doc.blocks[1].kind, BlockKind::Heading(2));
+        assert_eq!(doc.blocks[2].kind, BlockKind::Heading(3));
+        assert_eq!(doc.serialize(), raw);
     }
 
     #[test]

@@ -20,6 +20,7 @@ struct UndoSnap {
 #[derive(Clone, Debug)]
 pub(crate) struct RichEditor {
     pub(crate) note_id: u64,
+    pub(crate) rev: u64,
     pub(crate) doc: RichDoc,
     pub(crate) source: String,
     pub(crate) cursor: usize,
@@ -46,6 +47,7 @@ impl RichEditor {
         let doc = RichDoc::empty();
         Self {
             note_id: 0,
+            rev: 0,
             source: String::new(),
             cursor: 0,
             anchor: 0,
@@ -62,6 +64,10 @@ impl RichEditor {
         }
     }
 
+    fn bump_rev(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+    }
+
     /// Synchronizes editor state from the persistent store when switching notes or after external edits.
     pub(crate) fn sync_from_note(&mut self, id: u64, content: &str) {
         if self.note_id == id && self.source == content {
@@ -72,6 +78,7 @@ impl RichEditor {
         self.note_id = id;
         self.source = content.to_string();
         self.doc = doc.clone();
+        self.bump_rev();
         if switching {
             let end = self.doc.total_chars();
             self.cursor = end;
@@ -270,6 +277,7 @@ impl RichEditor {
         }
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
     }
 
     fn try_markdown_block_trigger(&mut self, bi: usize) {
@@ -328,7 +336,6 @@ impl RichEditor {
         let next = self.doc.pos_to_flat(bi, ci - 2);
         self.cursor = next;
         self.anchor = next;
-        self.pending_marks = Some(0);
     }
 
     pub(crate) fn paste_text(&mut self, raw: &str) {
@@ -377,6 +384,7 @@ impl RichEditor {
         }
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
     }
 
     fn enter_inner(&mut self) {
@@ -388,6 +396,7 @@ impl RichEditor {
             self.doc.blocks[bi].kind = BlockKind::Paragraph;
             self.pending_marks = None;
             self.preferred_x = None;
+            self.bump_rev();
             return;
         }
         let next_kind = match cur_kind {
@@ -395,7 +404,7 @@ impl RichEditor {
             BlockKind::Bullet => BlockKind::Bullet,
             BlockKind::Numbered => BlockKind::Numbered,
             BlockKind::Quote => BlockKind::Quote,
-            BlockKind::Heading | BlockKind::Paragraph => BlockKind::Paragraph,
+            BlockKind::Heading(_) | BlockKind::Paragraph => BlockKind::Paragraph,
         };
         let tail_text = self.doc.blocks[bi].slice_text(ci, self.doc.blocks[bi].char_len()).to_string();
         let tail_marks = self.doc.blocks[bi].marks[ci..].to_vec();
@@ -407,6 +416,7 @@ impl RichEditor {
         self.anchor = next;
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
     }
 
     pub(crate) fn enter(&mut self) {
@@ -417,12 +427,14 @@ impl RichEditor {
         if self.delete_selection_inner() {
             self.pending_marks = None;
             self.preferred_x = None;
+            self.bump_rev();
             return;
         }
         let (bi, ci) = self.doc.flat_to_pos(self.cursor);
         if ci == 0 {
             if self.doc.blocks[bi].kind != BlockKind::Paragraph {
                 self.doc.blocks[bi].kind = BlockKind::Paragraph;
+                self.bump_rev();
                 return;
             }
             if bi > 0 {
@@ -434,6 +446,7 @@ impl RichEditor {
                 self.cursor = next;
                 self.anchor = next;
                 self.preferred_x = None;
+                self.bump_rev();
             }
             return;
         }
@@ -451,12 +464,14 @@ impl RichEditor {
         }
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
     }
 
     pub(crate) fn delete_forward(&mut self, word: bool) {
         if self.delete_selection_inner() {
             self.pending_marks = None;
             self.preferred_x = None;
+            self.bump_rev();
             return;
         }
         let (bi, ci) = self.doc.flat_to_pos(self.cursor);
@@ -467,12 +482,23 @@ impl RichEditor {
                 self.doc.blocks[bi].text.push_str(&removed.text);
                 self.doc.blocks[bi].marks.extend(removed.marks);
                 self.preferred_x = None;
+                self.bump_rev();
             }
             return;
         }
         let end = if word { step_word(&self.doc.blocks[bi].text, ci, 1) } else { ci + 1 };
         self.doc.blocks[bi].drain_chars(ci, end);
         self.preferred_x = None;
+        self.bump_rev();
+    }
+
+    pub(crate) fn toggle_check(&mut self, block_idx: usize) -> bool {
+        if self.doc.toggle_check(block_idx) {
+            self.bump_rev();
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn toggle_mark(&mut self, bit: u8) -> bool {
@@ -505,6 +531,7 @@ impl RichEditor {
             }
         }
         self.pending_marks = None;
+        self.bump_rev();
         true
     }
 
@@ -517,6 +544,9 @@ impl RichEditor {
             self.doc.blocks[bi].kind = BlockKind::Paragraph;
             self.doc.blocks[bi].marks.fill(0);
             self.pending_marks = Some(0);
+            if changed {
+                self.bump_rev();
+            }
             return changed;
         }
         let (sb, sc) = self.doc.flat_to_pos(lo);
@@ -529,6 +559,7 @@ impl RichEditor {
             b.marks[from.min(len)..to.min(len)].fill(0);
         }
         self.pending_marks = None;
+        self.bump_rev();
         true
     }
 
@@ -542,6 +573,7 @@ impl RichEditor {
         self.delete_selection_inner();
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
         Some(out)
     }
 
@@ -564,6 +596,7 @@ impl RichEditor {
         self.anchor = snap.anchor.min(self.doc.total_chars());
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
         true
     }
 
@@ -578,6 +611,7 @@ impl RichEditor {
         self.anchor = snap.anchor.min(self.doc.total_chars());
         self.pending_marks = None;
         self.preferred_x = None;
+        self.bump_rev();
         true
     }
 
@@ -607,6 +641,7 @@ impl RichEditor {
         let end = self.doc.total_chars();
         self.cursor = self.cursor.min(end);
         self.anchor = self.anchor.min(end);
+        self.bump_rev();
     }
 }
 
@@ -637,7 +672,7 @@ mod tests {
     fn rich_editor_live_markdown_block_and_inline_code_triggers() {
         let mut ed = RichEditor::new();
         ed.insert_text("# ");
-        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Heading);
+        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Heading(1));
         ed.insert_text("Title");
         ed.enter();
         assert_eq!(ed.doc.blocks[1].kind, BlockKind::Paragraph);
@@ -685,8 +720,29 @@ mod tests {
         let mut ed = RichEditor::new();
         ed.paste_text("# Header\n- [x] Done\nUse `clip`");
         assert_eq!(ed.doc.blocks.len(), 3);
-        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Heading);
+        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Heading(1));
         assert_eq!(ed.doc.blocks[1].kind, BlockKind::Check { done: true });
         assert!(ed.doc.blocks[2].marks[4..8].iter().all(|&m| m & mark::CODE != 0));
+    }
+
+    #[test]
+    fn rev_tracks_mutations_and_checkbox_participates_in_undo_redo() {
+        let mut ed = RichEditor::new();
+        let r0 = ed.rev;
+        ed.sync_from_note(7, "- [ ] Task");
+        let r1 = ed.rev;
+        assert!(r1 > r0);
+        // Re-syncing identical content is a no-op.
+        ed.sync_from_note(7, "- [ ] Task");
+        assert_eq!(ed.rev, r1);
+        assert!(ed.toggle_check(0));
+        let r2 = ed.rev;
+        assert!(r2 > r1);
+        assert_eq!(ed.commit_and_serialize(true), "- [x] Task");
+        assert!(ed.undo());
+        assert!(ed.rev > r2);
+        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Check { done: false });
+        assert!(ed.redo());
+        assert_eq!(ed.doc.blocks[0].kind, BlockKind::Check { done: true });
     }
 }

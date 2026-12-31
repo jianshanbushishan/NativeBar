@@ -7,12 +7,13 @@ use crate::notes::{
     self, StickyNote,
     doc::mark,
     full_copy_text,
-    rich_view::{RichLayout, SelectionPopover, compute_selection_popover},
+    rich_view::{MdHelpCard, RichLayout, SelectionPopover, compute_selection_popover},
     store,
 };
 use std::{
     mem::zeroed,
     ptr::{null, null_mut},
+    rc::Rc,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -20,14 +21,6 @@ use windows_sys::Win32::{
     UI::{Input::{Ime::*, KeyboardAndMouse::*}, WindowsAndMessaging::*},
 };
 use winrust_common::{dwrite::single_line_x, style::{COLOR_PRESETS, ui_face}};
-
-pub(super) const FOOT_MARKS: [u8; 5] = [
-    mark::BOLD,
-    mark::ITALIC,
-    mark::UNDERLINE,
-    mark::STRIKE,
-    mark::HIGHLIGHT,
-];
 
 pub(super) fn drag_crossed(start: (i32, i32), cur: (i32, i32), threshold: i32) -> bool {
     (cur.0 - start.0).abs().max((cur.1 - start.1).abs()) > threshold
@@ -44,8 +37,10 @@ impl WinState {
 
     pub(super) fn change_fold(&mut self) {
         self.color_open = false;
+        self.help_open = false;
         self.ctx_menu = None;
         self.ctx_hover = None;
+        self.layout_cache.clear();
         self.set_focus(Focus::None);
         self.too_long = false;
     }
@@ -83,12 +78,20 @@ pub(super) fn body_rect(s: &WinState, w: i32, h: i32) -> RECT {
     }
 }
 
-pub(super) fn foot_fmt_rect(s: &WinState, h: i32, idx: usize) -> RECT {
+pub(super) fn foot_help_rect(s: &WinState, w: i32, h: i32) -> RECT {
     let foot_top = h - s.sc(FOOT_H);
-    let bw = s.sc(22);
-    let gap = s.sc(2);
-    let x = s.sc(6) + idx as i32 * (bw + gap);
-    RECT { left: x, top: foot_top + s.sc(4), right: x + bw, bottom: h - s.sc(4) }
+    RECT { left: w - s.sc(110), top: foot_top + s.sc(4), right: w - s.sc(86), bottom: h - s.sc(4) }
+}
+
+pub(super) fn help_card_for(s: &WinState, w: i32, h: i32) -> MdHelpCard {
+    let hrc = foot_help_rect(s, w, h);
+    let foot_top = h - s.sc(FOOT_H);
+    MdHelpCard::compute(
+        ((hrc.left + hrc.right) / 2, foot_top),
+        RECT { left: 0, top: body_top(s), right: w, bottom: foot_top },
+        true,
+        s.scale,
+    )
 }
 
 pub(super) fn foot_copy_rect(s: &WinState, w: i32, h: i32) -> RECT {
@@ -113,18 +116,17 @@ pub(super) fn swatch_rect(s: &WinState, w: i32, idx: usize) -> RECT {
     RECT { left: x, top: y, right: x + cell_w, bottom: y + cell_h }
 }
 
-pub(super) fn body_layout(s: &WinState, width_px: i32) -> RichLayout {
+pub(super) fn body_layout(s: &WinState, width_px: i32) -> Rc<RichLayout> {
     let ime = (s.focus == Focus::Body && !s.body_ed.preedit.is_empty())
         .then_some((s.body_ed.cursor, s.body_ed.preedit.as_str()));
-    RichLayout::build(&s.body_ed.doc, ime, width_px, s.sc(12), s.scale)
+    s.layout_cache.get_or_build(&s.body_ed, ime, width_px, s.sc(12), s.scale)
 }
 
-pub(super) fn popover_for(s: &WinState, w: i32, h: i32) -> Option<SelectionPopover> {
+pub(super) fn popover_for(s: &WinState, rl: &RichLayout, w: i32, h: i32) -> Option<SelectionPopover> {
     if s.focus != Focus::Body || s.body_ed.dragging || !s.body_ed.has_sel() || s.ctx_menu.is_some() {
         return None;
     }
     let brc = body_rect(s, w, h);
-    let rl = body_layout(s, brc.right - brc.left);
     let (lo, hi) = s.body_ed.sel_range();
     let origin = (brc.left, brc.top - s.sc(s.scroll_y));
     let anchor = rl.selection_anchor_top(lo, hi, origin, brc)?;
@@ -161,11 +163,7 @@ pub(super) fn hit_test(s: &WinState, note: &StickyNote, w: i32, h: i32, x: i32, 
         if x >= w - s.sc(18) && y >= h - s.sc(18) { return Hit::Resize; }
         if pt_in(foot_del_rect(s, w, h), x, y) { return Hit::Delete; }
         if pt_in(foot_copy_rect(s, w, h), x, y) { return Hit::Copy; }
-        for (i, &bit) in FOOT_MARKS.iter().enumerate() {
-            if pt_in(foot_fmt_rect(s, h, i), x, y) {
-                return Hit::FormatBtn(bit);
-            }
-        }
+        if pt_in(foot_help_rect(s, w, h), x, y) { return Hit::Help; }
         return Hit::None;
     }
     Hit::Body
@@ -438,8 +436,8 @@ pub(super) unsafe fn handle_key_down(hw: HWND, id: u64, wp: usize) -> bool {
             _ => {}
         }
         if let Some(bit) = fmt_bit {
-            WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.toggle_mark(bit); });
-            save_body(id, true);
+            let changed = WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.body_ed.toggle_mark(bit)));
+            if changed { save_body(id, true); }
             InvalidateRect(hw, null(), 0);
             return true;
         }
@@ -508,6 +506,7 @@ pub(super) unsafe fn handle_key_down(hw: HWND, id: u64, wp: usize) -> bool {
 
 pub(super) unsafe fn handle_char(hw: HWND, id: u64, focus: Focus, c: u32) {
     if matches!(c, 1 | 2 | 5 | 9 | 21 | 25 | 27) { return; }
+    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
     if c == 3 {
         let _ = copy_smart(hw, id, focus);
         return;
@@ -517,12 +516,7 @@ pub(super) unsafe fn handle_char(hw: HWND, id: u64, focus: Focus, c: u32) {
         return;
     }
     if c == 26 {
-        if focus == Focus::Body {
-            if WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.body_ed.undo())) {
-                save_body(id, false);
-                adjust_scroll_to_caret(hw, id);
-            }
-        } else if store::undo_delete().is_some() {
+        if focus != Focus::Body && store::undo_delete().is_some() {
             unsafe { crate::fly::notes_changed(); }
         }
         return;
@@ -538,9 +532,9 @@ pub(super) unsafe fn handle_char(hw: HWND, id: u64, focus: Focus, c: u32) {
         Focus::Title => {
             let mut t = note.title;
             let changed = match c {
-                8 => WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.title_ed.backspace(&mut t, false))),
+                8 if !ctrl => WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.title_ed.backspace(&mut t, false))),
                 127 => WINS.with_borrow_mut(|m| m.get_mut(&id).is_some_and(|w| w.title_ed.backspace(&mut t, true))),
-                13 => {
+                13 if !ctrl => {
                     if !note.folded {
                         WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.set_focus(Focus::Body); });
                         adjust_scroll_to_caret(hw, id);
@@ -557,9 +551,9 @@ pub(super) unsafe fn handle_char(hw: HWND, id: u64, focus: Focus, c: u32) {
         }
         Focus::Body => {
             match c {
-                8 => WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.backspace(false); }),
+                8 if !ctrl => WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.backspace(false); }),
                 127 => WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.backspace(true); }),
-                13 => WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.enter(); }),
+                13 if !ctrl => WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.enter(); }),
                 v if v >= 32 => if let Some(ch) = char::from_u32(v) {
                     WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.body_ed.insert_text(&ch.to_string()); });
                 },

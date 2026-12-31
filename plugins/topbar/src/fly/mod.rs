@@ -184,9 +184,8 @@ enum Act {
     NotesBodyInput,
     NotesUndoText,
     NotesRedoText,
+    NotesHelpToggle,
     NotesFormat(u8),
-    NotesClearFormat,
-    NotesMdHintToggle,
     NotesSetColor(u8),
     StartThemeToggle, // opens/closes the 12-theme swatch popover in Start footer
     StartThemePick(usize),

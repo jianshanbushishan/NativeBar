@@ -242,13 +242,15 @@ pub unsafe fn draw_rich_layout(
                 *mut core::ffi::c_void,
                 windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS,
             ) = std::mem::transmute(windows::core::Interface::vtable(&**rt).DrawTextLayout);
-            draw_tl(
-                windows::core::Interface::as_raw(&**rt),
-                Point2F { x: ox, y: oy },
-                windows::core::Interface::as_raw(layout),
-                windows::core::Interface::as_raw(&windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>(brush).unwrap()),
-                opts,
-            );
+            if let Ok(base_brush) = windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>(brush) {
+                draw_tl(
+                    windows::core::Interface::as_raw(&**rt),
+                    Point2F { x: ox, y: oy },
+                    windows::core::Interface::as_raw(layout),
+                    windows::core::Interface::as_raw(&base_brush),
+                    opts,
+                );
+            }
             rt.PopAxisAlignedClip();
         }
         let ok = unsafe { rt.EndDraw(None, None) }.is_ok();
@@ -327,6 +329,32 @@ pub fn single_line_x(text: &str, face: &str, px: i32, weight: i32, char_idx: usi
     (clamped as i32) * (px.max(8) / 2).max(1)
 }
 
+/// Returns pixel X offsets for multiple char indices using at most one DirectWrite layout.
+pub fn single_line_xs(text: &str, face: &str, px: i32, weight: i32, indices: &[usize]) -> Vec<i32> {
+    if text.is_empty() || indices.is_empty() {
+        return vec![0; indices.len()];
+    }
+    let char_len = text.chars().count();
+    let fallback_step = (px.max(8) / 2).max(1);
+    let layout = indices.iter().any(|&i| i > 0).then(|| single_line_layout(text, face, px, weight)).flatten();
+    indices
+        .iter()
+        .map(|&idx| {
+            let clamped = idx.min(char_len);
+            if clamped == 0 {
+                return 0;
+            }
+            if let Some(ref l) = layout {
+                let u16_pos = char_to_utf16(text, clamped);
+                if let Some((x, _, _)) = layout_caret_pos(l, u16_pos) {
+                    return x.round().max(0.0) as i32;
+                }
+            }
+            (clamped as i32) * fallback_step
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +393,17 @@ mod tests {
         assert_eq!(single_line_hit(text, "Segoe UI", 13, 600, x_end + 100), text.chars().count());
         let mid = (x0 + x2) / 2;
         assert!(single_line_hit(text, "Segoe UI", 13, 600, mid) <= 2);
+    }
+
+    #[test]
+    fn single_line_xs_matches_single_line_x_across_ascii_and_cjk() {
+        let text = "Hello 便笺 123";
+        let indices = [0, 1, 5, 7, 8, text.chars().count(), 99];
+        let batch = single_line_xs(text, "Segoe UI", 13, 600, &indices);
+        assert_eq!(batch.len(), indices.len());
+        for (&idx, &got) in indices.iter().zip(batch.iter()) {
+            assert_eq!(got, single_line_x(text, "Segoe UI", 13, 600, idx));
+        }
+        assert_eq!(single_line_xs("", "Segoe UI", 13, 600, &[0, 3]), vec![0, 0]);
     }
 }

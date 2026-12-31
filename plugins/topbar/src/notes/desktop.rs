@@ -15,7 +15,7 @@ mod placement;
 use desktop_input::{adjust_scroll_to_caret, body_layout, body_rect, handle_char, handle_key_down};
 use desktop_paint::paint_note;
 
-use super::{StickyNote, editor::{LineEditor, RichEditor}, note_palette, rich_view::{CtxAct, EditorCtxMenu, PopAct}, store};
+use super::{StickyNote, editor::{LineEditor, RichEditor}, note_palette, rich_view::{CtxAct, EditorCtxMenu, PopAct, RichLayoutCache}, store};
 use crate::wide;
 use std::{
     cell::{Cell, RefCell},
@@ -70,7 +70,7 @@ enum Hit {
     Tuck,
     ColorSwatch(u8),
     Body,
-    FormatBtn(u8),
+    Help,
     Copy,
     Delete,
     Resize,
@@ -84,12 +84,14 @@ struct WinState {
     first_surr: Option<u16>,
     too_long: bool,
     color_open: bool,
+    help_open: bool,
     scroll_y: i32,
     hover: Hit,
     drag: DragKind,
     copied: bool,
     title_ed: LineEditor,
     body_ed: RichEditor,
+    layout_cache: RichLayoutCache,
     ctx_menu: Option<EditorCtxMenu>,
     ctx_hover: Option<CtxAct>,
     ctx_for_focus: Focus,
@@ -106,12 +108,14 @@ impl WinState {
             first_surr: None,
             too_long: false,
             color_open: false,
+            help_open: false,
             scroll_y: 0,
             hover: Hit::None,
             drag: DragKind::None,
             copied: false,
             title_ed: LineEditor::default(),
             body_ed: RichEditor::new(),
+            layout_cache: RichLayoutCache::default(),
             ctx_menu: None,
             ctx_hover: None,
             ctx_for_focus: Focus::None,
@@ -392,6 +396,19 @@ unsafe fn toggle_fold(note: &StickyNote) {
     crate::fly::notes_changed();
 }
 
+fn clear_focus_state(id: u64) {
+    WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) {
+        w.set_focus(Focus::None);
+        w.help_open = false;
+        w.ctx_menu = None;
+        w.ctx_hover = None;
+        w.pop_hover = None;
+        w.body_ed.end_drag();
+        w.title_ed.end_drag();
+        w.drag = DragKind::None;
+    });
+}
+
 unsafe extern "system" fn wndproc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let _proc = ProcGuard::enter();
 
@@ -483,6 +500,16 @@ unsafe extern "system" fn wndproc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             InvalidateRect(hw, null(), 0);
             0
         }
+        WM_KILLFOCUS => {
+            clear_focus_state(id);
+            InvalidateRect(hw, null(), 0);
+            0
+        }
+        WM_ACTIVATE if wp & 0xffff == 0 => {
+            clear_focus_state(id);
+            InvalidateRect(hw, null(), 0);
+            0
+        }
         WM_TIMER if wp == TIMER_COPIED => {
             KillTimer(hw, TIMER_COPIED);
             WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.copied = false; });
@@ -549,7 +576,10 @@ unsafe extern "system" fn wndproc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_KEYDOWN => {
             if wp as u16 == VK_ESCAPE {
                 let open_pal = WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.color_open));
-                if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.ctx_menu.is_some())) {
+                if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.help_open)) {
+                    WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.help_open = false; });
+                    InvalidateRect(hw, null(), 0);
+                } else if WINS.with_borrow(|m| m.get(&id).is_some_and(|w| w.ctx_menu.is_some())) {
                     WINS.with_borrow_mut(|m| if let Some(w) = m.get_mut(&id) { w.ctx_menu = None; w.ctx_hover = None; });
                     InvalidateRect(hw, null(), 0);
                 } else if open_pal {
@@ -611,6 +641,28 @@ mod tests {
             SendMessageW(hw, WM_PAINT, 0, 0);
             let mut rc: RECT = zeroed();
             assert_eq!(GetUpdateRect(hw, &mut rc, 0), 0, "WM_PAINT must validate orphan windows");
+            DestroyWindow(hw);
+        }
+    }
+
+    #[test]
+    fn wm_killfocus_clears_editor_focus() {
+        unsafe {
+            let hi = GetModuleHandleW(null());
+            init(hi);
+            let cls = wide(CLASS);
+            let hw = CreateWindowExW(
+                WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP,
+                0, 0, 220, 160, null_mut(), null_mut(), hi, null(),
+            );
+            assert!(!hw.is_null());
+            let id = 9_900_001;
+            let mut ws = WinState::new(hw, 1.0);
+            ws.focus = Focus::Body;
+            WINS.with_borrow_mut(|m| { m.insert(id, ws); });
+            BY_HWND.with_borrow_mut(|b| { b.insert(hw as isize, id); });
+            SendMessageW(hw, WM_KILLFOCUS, 0, 0);
+            assert_eq!(WINS.with_borrow(|m| m.get(&id).map(|w| w.focus)), Some(Focus::None));
             DestroyWindow(hw);
         }
     }

@@ -1,7 +1,7 @@
 //! Thread-safe persistent store for Sticky Notes (`%APPDATA%\WinRust\sticky-notes.txt`).
 //! Automatically migrates legacy `topbar-note.txt` text once on first load.
 
-use super::{StickyNote, default_color_index, doc::RichDoc, format_updated_now, preset};
+use super::{StickyNote, default_color_index, format_updated_now, preset};
 use std::{
     io,
     sync::{Condvar, LazyLock, Mutex},
@@ -347,17 +347,6 @@ pub(crate) fn toggle_desktop_visible() -> bool {
             s.desktop_visible = !s.desktop_visible;
         }
         (true, s.desktop_visible)
-    })
-}
-
-pub(crate) fn toggle_check_item(id: u64, block_idx: usize) -> bool {
-    mutate(|s| {
-        let Some(n) = s.notes.iter_mut().find(|n| n.id == id) else { return (false, false); };
-        let mut d = RichDoc::parse(&n.content);
-        if !d.toggle_check(block_idx) {
-            return (false, false);
-        }
-        replace_text(n, None, &d.serialize())
     })
 }
 

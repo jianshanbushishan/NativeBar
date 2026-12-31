@@ -21,7 +21,7 @@ pub(crate) use desktop::{
 pub(crate) use store::{
     can_edit, create, delete, desktop_visible, failed, flush_ready, get, undo_remaining, init_preview, list,
     pinned_count, preload, retry, set_color, set_pinned, status,
-    toggle_check_item, toggle_desktop_visible, undo_delete, update_text,
+    toggle_desktop_visible, undo_delete, update_text,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

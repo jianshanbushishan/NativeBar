@@ -5,13 +5,13 @@
 
 use super::{
     ACCENT_H, FOOT_H, Focus, HEAD_H, Hit, WinState,
-    desktop_input::{FOOT_MARKS, body_layout, body_rect, body_top, foot_copy_rect, foot_del_rect, foot_fmt_rect, popover_for, swatch_rect, title_rect},
+    desktop_input::{body_layout, body_rect, body_top, foot_copy_rect, foot_del_rect, foot_help_rect, help_card_for, popover_for, swatch_rect, title_rect},
 };
 use crate::{
     bar_state::GOOD,
     notes::{
-        StickyNote, doc::mark, length_error, note_palette,
-        rich_view::{paint_line_editor, paint_rich_body, paint_rich_caret, paint_selection_popover},
+        StickyNote, length_error, note_palette,
+        rich_view::{draw_help_icon, paint_line_editor, paint_rich_body, paint_rich_caret, paint_selection_popover},
     },
     paint::fill,
     wide,
@@ -19,6 +19,7 @@ use crate::{
 use std::{mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::*,
+    UI::Input::KeyboardAndMouse::GetFocus,
     Graphics::{
         Gdi::*,
         GdiPlus::{
@@ -123,8 +124,6 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
     let face = ui_face();
     let gface = winrust_common::style::icon_face();
     let f_semi = CreateFontW(-s.sc(12), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
-    let f_bold = CreateFontW(-s.sc(11), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
-    let f_ital = CreateFontW(-s.sc(11), 0, 0, 0, 600, 1, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
     let f_body = CreateFontW(-s.sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
     let f_tiny = CreateFontW(-s.sc(10), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
     let f_ico = CreateFontW(-s.sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(gface).as_ptr());
@@ -166,11 +165,14 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
     }
 
     // Title with full mouse selection & caret
+    let win_focused = GetFocus() == _hw;
+    let title_focused = win_focused && s.focus == Focus::Title;
+    let body_focused = win_focused && s.focus == Focus::Body;
     let tr = title_rect(s, w);
     paint_line_editor(
         dc, &s.title_ed, &note.title,
         t!("Без заголовка", "Untitled note", zh: "无标题便笺"),
-        tr, f_semi, s.sc(12), 600, np.ink, np.sec, np.accent, s.focus == Focus::Title, s.scale,
+        tr, f_semi, s.sc(12), 600, np.ink, np.sec, np.accent, np.head_bg, np.dark, title_focused, s.scale,
     );
 
     if !note.folded {
@@ -188,48 +190,33 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
         // Rich-text body
         let brc = body_rect(s, w, h);
         let rl = body_layout(s, brc.right - brc.left);
-        let sel = (s.focus == Focus::Body && s.body_ed.has_sel()).then(|| s.body_ed.sel_range());
+        let sel = (body_focused && s.body_ed.has_sel()).then(|| s.body_ed.sel_range());
         paint_rich_body(
-            dc, &rl, brc, s.scroll_y, sel, s.focus == Focus::Body, &np,
+            dc, &rl, brc, s.scroll_y, sel, body_focused, &np,
             t!("Записать мысль…", "Jot down a note…", zh: "随手记点什么… 支持 # / [] / - / > / `代码`"),
             f_body, f_tiny,
         );
-        if s.focus == Focus::Body && sel.is_none() {
+        if body_focused && sel.is_none() {
             paint_rich_caret(dc, &rl, s.body_ed.cursor, brc, s.scroll_y, &np);
         }
 
-        // Compact footer: B/I/U/S/HL + selection-aware Copy + Delete + Resize grip
+        // Compact footer: timestamp + selection-aware Copy + Delete + Resize grip
         let foot_top = h - s.sc(FOOT_H);
         fill(dc, RECT { left: 0, top: foot_top, right: w, bottom: foot_top + 1 }, np.border, 0);
-        let active_marks = if s.focus == Focus::Body { s.body_ed.active_marks() } else { 0 };
-        let labels = ["B", "I", "U", "S", "H"];
-        for (i, &bit) in FOOT_MARKS.iter().enumerate() {
-            let rc = foot_fmt_rect(s, h, i);
-            let on = active_marks & bit != 0;
-            if on { fill(dc, rc, mix(np.bg_bot, np.accent, 0.22), s.sc(5)); }
-            else if s.hover == Hit::FormatBtn(bit) { fill(dc, rc, hover_bg, s.sc(5)); }
-            let is_hl = bit == mark::HIGHLIGHT;
-            let fg = if on { np.accent } else if is_hl { rgb(180, 130, 12) } else { np.sec };
-            SelectObject(dc, if bit == mark::ITALIC { f_ital } else { f_bold });
-            winrust_common::dwrite::draw_text(dc, labels[i], rc, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            if bit == mark::UNDERLINE {
-                let y = rc.bottom - s.sc(5);
-                fill(dc, RECT { left: rc.left + s.sc(6), top: y, right: rc.right - s.sc(6), bottom: y + 1 }, fg, 0);
-            } else if bit == mark::STRIKE {
-                let y = (rc.top + rc.bottom) / 2;
-                fill(dc, RECT { left: rc.left + s.sc(5), top: y, right: rc.right - s.sc(5), bottom: y + 1 }, fg, 0);
-            } else if is_hl {
-                let bar = RECT { left: rc.left + s.sc(4), top: rc.bottom - s.sc(5), right: rc.right - s.sc(4), bottom: rc.bottom - s.sc(2) };
-                fill(dc, bar, if np.dark { rgb(245, 200, 75) } else { rgb(255, 224, 92) }, 2);
-            }
-        }
 
+        let help_rc = foot_help_rect(s, w, h);
         let copy_rc = foot_copy_rect(s, w, h);
         let del_rc = foot_del_rect(s, w, h);
+        SelectObject(dc, f_tiny);
+        let ts_rc = RECT { left: s.sc(10), top: foot_top + s.sc(4), right: (help_rc.left - s.sc(4)).max(s.sc(12)), bottom: h - s.sc(4) };
+        winrust_common::dwrite::draw_text(dc, &note.updated_at, ts_rc, np.sec, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if s.help_open { fill(dc, help_rc, mix(np.bg_bot, np.accent, 0.22), s.sc(6)); }
+        else if s.hover == Hit::Help { fill(dc, help_rc, hover_bg, s.sc(6)); }
         if s.hover == Hit::Copy { fill(dc, copy_rc, hover_bg, s.sc(6)); }
         if s.hover == Hit::Delete { fill(dc, del_rc, mix(np.bg_bot, rgb(220, 68, 68), 0.2), s.sc(6)); }
+        draw_help_icon(dc, help_rc, if s.help_open { np.accent } else { np.sec }, s.help_open, s.scale);
         SelectObject(dc, f_tiny);
-        let sel_len = if s.focus == Focus::Body { s.body_ed.selected_len() } else { 0 };
+        let sel_len = if body_focused { s.body_ed.selected_len() } else { 0 };
         let cp_lbl = if s.copied {
             t!("ОК", "Copied", zh: "已复制").to_string()
         } else if s.too_long {
@@ -259,12 +246,16 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
         }
 
         // Floating selection popover (above selected text)
-        if let Some(pop) = popover_for(s, w, h) {
+        if body_focused && let Some(pop) = popover_for(s, &rl, w, h) {
             paint_selection_popover(dc, &pop, &np, s.body_ed.active_marks(), s.pop_hover, s.scale);
         }
         // In-window right-click context menu
         if let Some(ref menu) = s.ctx_menu {
             menu.paint(dc, &np, s.ctx_hover, s.scale);
+        }
+        // Floating Markdown rules card
+        if s.help_open {
+            help_card_for(s, w, h).paint(dc, &np, s.scale);
         }
     }
 
@@ -273,7 +264,7 @@ pub(super) unsafe fn paint_note(_hw: HWND, wdc: HDC, cr: RECT, s: &WinState, not
 
     BitBlt(wdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, ob);
-    DeleteObject(f_semi); DeleteObject(f_bold); DeleteObject(f_ital);
+    DeleteObject(f_semi);
     DeleteObject(f_body); DeleteObject(f_tiny); DeleteObject(f_ico);
     DeleteObject(bmp); DeleteDC(dc);
 }

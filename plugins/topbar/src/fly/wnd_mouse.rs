@@ -103,6 +103,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             if k == Kind::Cal && !matches!(hit, Some((_, Act::CdInput | Act::CalDay(_) | Act::CdPickSelected | Act::CdToggleAdd | Act::CdTargetJump))) {
                 cal_cd_input::set_focused(false);
             }
+            if k == Kind::Notes && hit.is_none() {
+                notes_panel::clear_focus();
+            }
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
             } else if let Some((rc, a)) = hit {
