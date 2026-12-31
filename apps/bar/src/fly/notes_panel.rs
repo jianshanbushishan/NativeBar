@@ -23,6 +23,7 @@ pub(super) const NOTES_W: i32 = 368;
 pub(super) const NOTES_H: i32 = 492;
 pub(super) const CARD_H: i32 = 72;
 pub(super) const CARD_GAP: i32 = 8;
+const EXPORT_W: i32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NotesFocus {
@@ -177,7 +178,7 @@ pub(super) fn clear_focus() {
 }
 
 pub(super) fn search_bar_rect() -> Option<RECT> {
-    search_open().then(|| lrect(12, 46 + 6, panel_size().0 - 12, 46 + 36))
+    search_open().then(|| lrect(12, 52, panel_size().0 - 12 - EXPORT_W - 6, 82))
 }
 
 pub(super) fn body_layout(note: &StickyNote, body_rc: RECT) -> Rc<RichLayout> {
@@ -225,6 +226,7 @@ pub(super) struct NotesListLayout {
     pub(super) h: i32,
     pub(super) retry_btn: Option<RECT>,
     pub(super) search_btn: RECT,
+    pub(super) export_btn: RECT,
     pub(super) new_btn: RECT,
     pub(super) search_bar: Option<RECT>,
     pub(super) filter_all: Option<RECT>,
@@ -255,7 +257,6 @@ pub(super) struct NotesEditLayout {
     pub(super) body_rc: RECT,
     pub(super) footer_top: i32,
     pub(super) swatches: Vec<(RECT, u8)>,
-    pub(super) copy_sel_btn: RECT,
     pub(super) theme_lbl_rc: RECT,
 }
 
@@ -264,11 +265,17 @@ pub(super) fn compute_list_layout(items: &[StickyNote], undo: bool) -> NotesList
     let header_h = 46;
     let footer_h = 40;
     let footer_top = h - footer_h;
-    let search_btn = lrect(w - 108, 9, w - 78, 37);
-    let retry_btn = notes::failed().then(|| lrect(10, 9, search_btn.left - 6, 37));
     let new_btn = lrect(w - 72, 9, w - 12, 37);
-    let (search_bar, filter_all, filter_dots, list_top) = if search_open() {
-        let sb = lrect(12, header_h + 6, w - 12, header_h + 36);
+    let search_bar = search_bar_rect();
+    let (export_btn, search_right) = if let Some(sb) = search_bar {
+        (lrect(sb.right + 6, sb.top, w - 12, sb.bottom), new_btn.left - 6)
+    } else {
+        let right = new_btn.left - 6;
+        (lrect(right - EXPORT_W, 9, right, 37), right - EXPORT_W - 6)
+    };
+    let search_btn = lrect(search_right - 30, 9, search_right, 37);
+    let retry_btn = notes::failed().then(|| lrect(10, 9, search_btn.left - 6, 37));
+    let (filter_all, filter_dots, list_top) = if let Some(sb) = search_bar {
         let fa = lrect(12, sb.bottom + 8, 52, sb.bottom + 28);
         let mut dots = Vec::with_capacity(COLOR_PRESETS.len());
         let gap = 4;
@@ -278,9 +285,9 @@ pub(super) fn compute_list_layout(items: &[StickyNote], undo: bool) -> NotesList
             let x = area_l + i as i32 * (cell_w + gap);
             dots.push((lrect(x, sb.bottom + 8, x + cell_w, sb.bottom + 28), i as u8));
         }
-        (Some(sb), Some(fa), dots, sb.bottom + 36)
+        (Some(fa), dots, sb.bottom + 36)
     } else {
-        (None, None, Vec::new(), header_h + 8)
+        (None, Vec::new(), header_h + 8)
     };
     let (undo_bar, undo_btn, list_bot) = if undo {
         let bar = lrect(12, footer_top - 36, w - 12, footer_top - 6);
@@ -305,7 +312,7 @@ pub(super) fn compute_list_layout(items: &[StickyNote], undo: bool) -> NotesList
     }
     let toggle_all_btn = lrect(w - 134, footer_top + 6, w - 12, h - 6);
     NotesListLayout {
-        w, h, retry_btn, search_btn, new_btn, search_bar, filter_all, filter_dots,
+        w, h, retry_btn, search_btn, export_btn, new_btn, search_bar, filter_all, filter_dots,
         list_top, list_bot, undo_bar, undo_btn, footer_top, toggle_all_btn, cards, scroll_max,
     }
 }
@@ -337,11 +344,10 @@ pub(super) fn compute_edit_layout(_note: &StickyNote) -> NotesEditLayout {
         let y = footer_top + 10 + (i / 6) as i32 * (sw + 6);
         swatches.push((lrect(x, y, x + sw, y + sw), i as u8));
     }
-    let copy_sel_btn = lrect(w - 114, footer_top + 10, w - 12, footer_top + 36);
-    let theme_lbl_rc = lrect(w - 114, footer_top + 38, w - 12, h - 6);
+    let theme_lbl_rc = lrect(164, footer_top + 10, w - 14, h - 10);
     NotesEditLayout {
         w, h, back_btn, help_btn, undo_btn, redo_btn, pin_btn, copy_btn, del_btn,
-        paper, title_rc, meta_rc, body_rc, footer_top, swatches, copy_sel_btn, theme_lbl_rc,
+        paper, title_rc, meta_rc, body_rc, footer_top, swatches, theme_lbl_rc,
     }
 }
 
@@ -366,7 +372,6 @@ pub(super) fn remember_editor(id: u64, el: &NotesEditLayout) {
         (to_phys(el.del_btn), Act::NotesDelete(id)),
         (to_phys(el.title_rc), Act::NotesTitleInput),
         (to_phys(el.body_rc), Act::NotesBodyInput),
-        (to_phys(el.copy_sel_btn), Act::NotesCopy(id)),
     ];
     for &(sr, idx) in &el.swatches { v.push((to_phys(sr), Act::NotesSetColor(idx))); }
     remember_frame(v, None);
@@ -376,9 +381,10 @@ pub(super) fn card_hot(over: Option<Act>, id: u64) -> bool {
     matches!(over, Some(Act::NotesOpen(i) | Act::NotesPin(i) | Act::NotesCopy(i) | Act::NotesDelete(i)) if i == id)
 }
 
-pub(super) fn remember_list(ll: &NotesListLayout, over: Option<Act>, can_edit: bool, undo: Option<std::time::Duration>) {
+pub(super) fn remember_list(ll: &NotesListLayout, over: Option<Act>, can_edit: bool, can_export: bool, undo: Option<std::time::Duration>) {
     let mut v = Vec::new();
     v.push((to_phys(ll.search_btn), Act::NotesSearchToggle));
+    if can_export { v.push((to_phys(ll.export_btn), Act::NotesExport)); }
     if let Some(rc) = ll.retry_btn { v.push((to_phys(rc), Act::NotesRetry)); }
     if can_edit { v.push((to_phys(ll.new_btn), Act::NotesNew)); }
     if let Some(sb) = ll.search_bar { v.push((to_phys(sb), Act::NotesSearchInput)); }
@@ -413,6 +419,11 @@ pub(super) fn shortcut_hint() -> String {
 pub(super) unsafe fn run_act(hw: HWND, a: Act) {
     match a {
         Act::NotesRetry => notes::retry(),
+        Act::NotesExport => {
+            if let Err(message) = notes::export_all() {
+                set_toast(message.to_string());
+            }
+        }
         Act::NotesNew => {
             let Some(n) = notes::create(false) else { return };
             STATE.with_borrow_mut(|s| {
@@ -534,13 +545,38 @@ mod tests {
         let items: Vec<_> = (1..=5).map(|id| StickyNote { id, ..notes::sample_note("abc") }).collect();
         let hit = || hit_at(336, 428).map(|(_, act)| act);
         let before = compute_list_layout(&items, true);
-        remember_list(&before, Some(Act::NotesUndo), true, Some(std::time::Duration::from_millis(1)));
+        remember_list(&before, Some(Act::NotesUndo), true, true, Some(std::time::Duration::from_millis(1)));
         let after = compute_list_layout(&items, false);
         assert_eq!(hit(), Some(Act::NotesUndo));
-        remember_list(&after, None, true, None);
+        remember_list(&after, None, true, true, None);
         assert_eq!(hit(), Some(Act::NotesOpen(5)));
-        remember_list(&after, Some(Act::NotesOpen(5)), true, None);
+        remember_list(&after, Some(Act::NotesOpen(5)), true, true, None);
         assert_eq!(hit(), Some(Act::NotesDelete(5)));
+        STATE.with_borrow_mut(|s| *s = NotesPanelState::new());
+    }
+
+    #[test]
+    fn export_stays_next_to_search_even_when_filters_hide_every_note() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            SCALE.set(scale);
+            BAR_ROOM.set(sc(650));
+            for expanded in [false, true] {
+                STATE.with_borrow_mut(|s| s.search_open = expanded);
+                let ll = compute_list_layout(&[], false);
+                let search = ll.search_bar.unwrap_or(ll.search_btn);
+                assert!(search.right < ll.export_btn.left);
+                assert_eq!(search.top, ll.export_btn.top);
+                assert_eq!(search.bottom, ll.export_btn.bottom);
+                assert!(ll.export_btn.right <= ll.w - 12);
+                if !expanded { assert!(ll.export_btn.right < ll.new_btn.left); }
+                let hit = |rc: RECT| hit_at(sc(rc.left + 4), sc(rc.top + 4)).map(|(_, a)| a);
+                remember_list(&ll, None, true, true, None);
+                assert_eq!(hit(ll.export_btn), Some(Act::NotesExport));
+                assert_eq!(hit(search), Some(if expanded { Act::NotesSearchInput } else { Act::NotesSearchToggle }));
+                remember_list(&ll, None, true, false, None);
+                assert_eq!(hit(ll.export_btn), None);
+            }
+        }
         STATE.with_borrow_mut(|s| *s = NotesPanelState::new());
     }
 
@@ -567,7 +603,10 @@ mod tests {
             assert!(el.copy_btn.right < el.del_btn.left);
             assert!(el.meta_rc.bottom < el.body_rc.top);
             assert_eq!(el.swatches.len(), COLOR_PRESETS.len());
-            assert!(el.copy_sel_btn.right <= el.w);
+            assert!(el.swatches.iter().all(|(rc, _)| rc.right < el.theme_lbl_rc.left));
+            remember_editor(n.id, &el);
+            assert_eq!(hits().iter().filter(|(_, a)| *a == Act::NotesCopy(n.id)).count(), 1);
+            assert!(hit_at(sc(el.w - 60), sc(el.footer_top + 23)).is_none());
             assert!(el.body_rc.bottom <= el.footer_top);
         }
         STATE.with_borrow_mut(|s| { *s = NotesPanelState::new(); });

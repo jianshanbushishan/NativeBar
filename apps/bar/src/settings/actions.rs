@@ -46,6 +46,7 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::RetrySave
             | StudioAction::DiscardSave
             | StudioAction::StartWatchdog
+            | StudioAction::ShellCenter(_)
             | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
             | StudioAction::SetWindowsMode(_, false)
@@ -84,7 +85,7 @@ pub(super) fn opt_needs_relayout(o: Opt) -> bool {
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {
-    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll | StudioAction::SetWindowsMode(..)) {
+    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll | StudioAction::SetWindowsMode(..) | StudioAction::ShellCenter(_)) {
         studio.borrow_mut().armed_confirm = None;
     }
     if matches!(act, StudioAction::RetrySave) { return save::retry(studio); }
@@ -343,18 +344,9 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
                 studio.borrow_mut().modes = crate::modes::snapshot();
             }
         }
-        StudioAction::StartWatchdog => {
-            let candidate = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("NativeBarHost.exe")))
-                .filter(|p| p.is_file())
-                .unwrap_or_else(|| PathBuf::from(nativebar_common::launch::program_files_dir()).join(r"NativeBar\NativeBarHost.exe"));
-            if candidate.is_file() && nativebar_common::launch::executable_args(&candidate, &[]) {
-                studio.borrow_mut().set_status(t!("Crash recovery started", "崩溃自动保护已启动"), true);
-            } else {
-                studio.borrow_mut().set_status(t!("NativeBarHost.exe not found", "未找到保护程序 NativeBarHost.exe"), false);
-            }
-        }
+        StudioAction::ShellCenter(command) => shell_center::dispatch(studio, h, id, command),
+        StudioAction::BrowserChoice(choice) => shell_center::run(&mut studio.borrow_mut(), crate::modes::Job::Browser(choice, h as usize)),
+        StudioAction::StartWatchdog => shell_center::run(&mut studio.borrow_mut(), crate::modes::Job::Protect),
         StudioAction::LaunchInstaller => {
             let candidate = nativebar_common::install::self_exe();
             let fallback = std::env::current_exe()
@@ -372,6 +364,10 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
         }
         StudioAction::PauseAndRestore => {
+            if crate::startup::standalone() && !crate::modes::protected() {
+                studio.borrow_mut().set_status(t!("Enable recovery before switching.", "请先开启保护，再切回 Explorer。"), false);
+                return;
+            }
             let armed = {
                 let mut s = studio.borrow_mut();
                 if s.armed_confirm == Some(id) {

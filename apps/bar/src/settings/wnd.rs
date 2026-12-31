@@ -218,7 +218,14 @@ unsafe fn sync_live_timer(h: HWND) {
 unsafe fn repaint(h: HWND) {
     let poll = STUDIO.with_borrow_mut(|s| {
         if s.hwnd != h { return false; }
+        crate::run::set_recorder(if s.recording_action.is_some() { h } else { null_mut() });
         s.mark_dirty();
+        if let Some(result) = s.modes.feedback.take() && !s.failed_save() {
+            match result {
+                Ok(text) => s.set_status(text, true),
+                Err(text) => s.set_status(text, false),
+            }
+        }
         if s.modes.busy && s.mode_tip.take().is_some() {
             KillTimer(h, MODE_TIP_TIMER);
         }
@@ -272,6 +279,11 @@ impl StudioState {
         }
         let id = self.focus.focused_node().filter(|n| n.enabled)?.id;
         Some((id, self.actions.get(&id)?.clone()))
+    }
+
+    fn lost_focus(&mut self) -> bool {
+        let recording = self.recording_action.take();
+        self.armed_confirm.take().is_some() || recording.is_some()
     }
 
     fn slider_key(&self, vk: u32) -> Option<(u32, StudioAction)> {
@@ -438,12 +450,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     let login_pending = s.login_task.busy();
                     s.login_task.update(false);
                     let mode_pending = s.modes.busy;
-                    if mode_pending { s.modes = crate::modes::snapshot(); }
+                    if mode_pending && let Some(result) = crate::modes::completed() { s.modes = result; }
                     let finished = (login_pending && !s.login_task.busy()) || (mode_pending && !s.modes.busy);
                     (s.login_task.busy() || s.modes.busy, finished)
                 });
                 if !busy { KillTimer(h, SYSTEM_TIMER); }
-                if changed { repaint(h); }
+                if changed { update_live(h); repaint(h); }
             } else if wp == MODE_TIP_TIMER {
                 KillTimer(h, wp);
                 let remaining = STUDIO.with_borrow_mut(|s| s.expire_mode_tip(crate::now_ms()));
@@ -571,8 +583,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
         }
         WM_KILLFOCUS => {
-            if STUDIO.with_borrow_mut(|s| s.armed_confirm.take().is_some()) {
+            if STUDIO.with_borrow_mut(StudioState::lost_focus) {
                 repaint(h);
+            }
+        }
+        crate::run::RECORDED_SHORTCUT => {
+            if GetFocus() == h && let Some(act) = STUDIO.with_borrow(|s| s.recording_action) {
+                handle_shortcut_key(h, act, Shortcut::unpack(wp as u32));
             }
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -588,7 +605,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 return 0;
             }
             if let Some(act) = STUDIO.with_borrow(|s| s.recording_action) {
-                handle_shortcut_key(h, act, vk);
+                if nativebar_ui::focus::first_key_press(lp) {
+                    handle_shortcut_key(h, act, Shortcut::new(shortcuts::current_mods(), vk));
+                }
                 return 0;
             }
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
@@ -710,6 +729,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
         }
         WM_DESTROY => {
+            crate::run::set_recorder(null_mut());
             KillTimer(h, WATCHDOG_TIMER);
             KillTimer(h, TRAY_TIMER);
             KillTimer(h, ANIM_TIMER);
@@ -746,20 +766,16 @@ unsafe fn step_and_reveal(forward: bool) {
     });
 }
 
-unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, vk: u32) {
-    if shortcuts::is_modifier_vk(vk) {
+unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, key: Shortcut) {
+    if shortcuts::is_modifier_vk(key.vk) {
         return;
     }
-    if vk == VK_ESCAPE as u32 {
+    if key.vk == VK_ESCAPE as u32 {
         STUDIO.with_borrow_mut(|s| s.recording_action = None);
         repaint(h);
         return;
     }
-    let next = if vk == VK_BACK as u32 {
-        shortcuts::NONE
-    } else {
-        Shortcut::new(shortcuts::current_mods(), vk)
-    };
+    let next = if key.vk == VK_BACK as u32 { shortcuts::NONE } else { key };
     if act.global() && !next.valid_global() {
         STUDIO.with_borrow_mut(|s| {
             s.set_status(t!("Global shortcut requires a modifier key", "全局快捷键需搭配修饰键（Ctrl/Alt/Shift/Win）"), false);
@@ -786,6 +802,15 @@ mod input_tests {
             s.mark_dirty();
             s.present(ctx.cv.dc(), ctx.cv.bounds());
         });
+    }
+
+    #[test]
+    fn losing_studio_focus_cancels_shortcut_capture_without_saving() {
+        let mut s = StudioState { recording_action: Some(shortcuts::Action::ShellQuick), ..StudioState::closed() };
+        assert!(s.lost_focus());
+        assert!(s.recording_action.is_none());
+        assert!(s.pending_save.is_none());
+        assert!(!s.lost_focus());
     }
 
     #[test]

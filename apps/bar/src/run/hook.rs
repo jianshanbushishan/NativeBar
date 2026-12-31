@@ -96,6 +96,11 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return r;
             }
+            // The first press may have finished recording or changed focus.
+            // Ignore its repeats before any newly active shortcut can fire.
+            if down0 && SWALLOWED_KEYS.with_borrow(|keys| keys.contains(&k.vkCode)) {
+                return 1;
+            }
             if handle_shortcuts(k, down0) {
                 return 1;
             }
@@ -163,10 +168,6 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
             } else if down {
                 WIN_ALONE.store(false, Relaxed); // Win+something else: a shortcut, not a Start press
-                // Win can come up first. Keep swallowing repeats until the matching key-up.
-                if SWALLOWED_KEYS.with_borrow(|keys| keys.contains(&k.vkCode)) {
-                    return 1;
-                }
                 if SWALLOWED_WIN.load(Relaxed) != 0 && !sc::is_modifier_vk(k.vkCode) {
                     SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
                     return 1; // prevent unhandled Win+key (e.g. Win+Tab, Win+G) from leaking a bare key into the game

@@ -1,13 +1,18 @@
-//! topbar: window move/size drag watch, visible frame helper, Win+1..9 switcher, and search pill text.
+//! Window frame geometry, drag events, standalone window commands and Win+1..9.
 
 use super::*;
+
+mod drag;
+mod manage;
+pub(crate) use manage::{WINDOW_COMMAND, dispatch, forget, place, shortcut, work_area};
 
 /// Watches window drag start/end for drag-cancel and monitor-move hooks (`appmenu/drag_hook.rs`).
 pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, _: i32, _: u32, _: u32) {
     if id != 0 || w.is_null() {
         return;
     }
-    drag_watch(ev == 0x000A);
+    if startup::standalone() { drag::watch(w, ev == 0x000A); }
+    else { drag_watch(ev == 0x000A); }
     if ev == 0x000B { events::window_move_ended(w); }
 }
 

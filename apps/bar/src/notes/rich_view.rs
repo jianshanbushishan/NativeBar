@@ -216,6 +216,7 @@ impl RichLayout {
         let mut flat = 0usize;
         let mut blocks = Vec::with_capacity(doc.blocks.len());
         let ime_pos = ime.filter(|(_, p)| !p.is_empty()).map(|(f, p)| (doc.flat_to_pos(f), p));
+        let (body_top, body_bottom) = (sc(1, scale), sc(3, scale));
 
         for (bi, b) in doc.blocks.iter().enumerate() {
             let (indent, top_gap, bot_gap, px, base_weight) = match b.kind {
@@ -225,8 +226,15 @@ impl RichLayout {
                 BlockKind::Check { .. } => (sc(21, scale), sc(2, scale), sc(3, scale), font_px, 400),
                 BlockKind::Bullet => (sc(16, scale), sc(1, scale), sc(3, scale), font_px, 400),
                 BlockKind::Numbered => (sc(20, scale), sc(1, scale), sc(3, scale), font_px, 400),
-                BlockKind::Quote => (sc(12, scale), sc(4, scale), sc(4, scale), font_px, 400),
-                BlockKind::Paragraph => (0, sc(1, scale), sc(3, scale), font_px, 400),
+                BlockKind::Quote => {
+                    let prev_quote = bi > 0 && doc.blocks[bi - 1].kind == BlockKind::Quote;
+                    let next_quote = doc.blocks.get(bi + 1).is_some_and(|next| next.kind == BlockKind::Quote);
+                    let outer = sc(4, scale);
+                    let top = if prev_quote { body_top } else { outer };
+                    let bottom = if next_quote { body_bottom } else { outer };
+                    (sc(12, scale), top, bottom, font_px, 400)
+                }
+                BlockKind::Paragraph => (0, body_top, body_bottom, font_px, 400),
             };
             y += top_gap;
             let text_w = (width_px - indent).max(16);
@@ -667,6 +675,20 @@ mod tests {
             assert_eq!(bar.left, 40);
             assert!(bar.right - bar.left <= sc(4, scale).max(3));
             assert_eq!(bar.bottom, 120);
+        }
+    }
+
+    #[test]
+    fn adjacent_quotes_use_body_spacing_and_keep_outer_margins() {
+        let doc = RichDoc::parse("One\nTwo\n> First\n> Second\n> Third\nEnd");
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let rl = RichLayout::build(&doc, None, 280, sc(13, scale), scale);
+            let blocks = &rl.blocks;
+            let gap = |i: usize| blocks[i + 1].top - (blocks[i].top + blocks[i].height);
+            assert_eq!(gap(2), gap(0));
+            assert_eq!(gap(3), gap(0));
+            assert_eq!(gap(1), sc(3, scale) + sc(4, scale));
+            assert_eq!(gap(4), sc(4, scale) + sc(1, scale));
         }
     }
 

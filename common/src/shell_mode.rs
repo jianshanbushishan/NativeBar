@@ -11,8 +11,11 @@ use windows_sys::Win32::{
 const KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const BACKUP: &str = "NativeBar.PreviousShell";
 const ABSENT: &str = "v1:absent";
+const ONCE: &str = "v1:absent:once";
 pub const ACTIVE: &str = r"Local\NativeBar.Shell.Session.v1";
+const SURFACES: &str = r"Local\NativeBar.Shell.Surfaces.v1";
 pub const LOGOFF: &str = r"Local\NativeBar.Shell.Logoff.v1";
+pub const RESCUE: &str = r#""%LOCALAPPDATA%\Programs\NativeBar\NativeBarHost.exe" --restore-shell"#;
 
 /// Called only on confirmed WM_ENDSESSION, never during a cancelable query.
 pub fn notify_logoff() {
@@ -27,7 +30,7 @@ pub fn notify_logoff() {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum State { Off, On, Recovery }
+pub enum State { Off, On, Once, Recovery }
 
 pub fn user_dir() -> Option<PathBuf> {
     let dir = PathBuf::from(launch::known_folder_opt(&FOLDERID_LocalAppData)?).join(r"Programs\NativeBar");
@@ -43,7 +46,7 @@ fn command(dir: &Path) -> Option<String> {
 }
 
 fn user_context() -> bool {
-    !crate::proc::elevated() && std::env::var_os(reg::SID_ENV).is_none()
+    launch::standard_user() && std::env::var_os(reg::SID_ENV).is_none()
         && crate::ipc::sandbox_config_root().is_none()
         && !launch::args().any(|a| matches!(a.as_str(), "--preview" | "--sandbox"))
 }
@@ -76,7 +79,8 @@ fn classify(backup: Option<&str>, shell: Option<&str>, ours: &str) -> Result<Sta
     match (backup, shell) {
         (None, None) => Ok(State::Off),
         (Some(ABSENT), Some(s)) if s == ours => Ok(State::On),
-        (Some(ABSENT), _) => Ok(State::Recovery),
+        (Some(ONCE), Some(s)) if s == ours => Ok(State::Once),
+        (Some(ABSENT | ONCE), _) => Ok(State::Recovery),
         _ => Err(ERROR_INVALID_DATA),
     }
 }
@@ -99,11 +103,62 @@ pub fn status() -> Result<State, u32> {
 }
 
 pub fn active() -> bool {
+    mutex_exists(ACTIVE)
+}
+
+// Process-local role, distinct from the next-login preference and from any
+// other process holding a session mutex. Also used by profile IO workers.
+static SURFACE: std::sync::OnceLock<std::os::windows::io::OwnedHandle> = std::sync::OnceLock::new();
+
+pub fn is_surface() -> bool { SURFACE.get().is_some() }
+
+/// The two surfaces outlive a failed supervisor. Keep maintenance and the
+/// ordinary logon watchdog out until both release their installation.
+pub fn enter_surface() -> bool {
+    use std::os::windows::io::FromRawHandle;
+    if !user_context() || !active() { return false; }
+    let h = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide(SURFACES).as_ptr()) };
+    if h.is_null() { return false; }
+    let _ = SURFACE.set(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(h) });
+    true
+}
+
+pub fn surfaces_running() -> bool { mutex_exists(SURFACES) }
+
+fn mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
-    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(ACTIVE).as_ptr()) };
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(name).as_ptr()) };
     if handle.is_null() { return false; }
     unsafe { CloseHandle(handle); }
     true
+}
+
+/// A regular watchdog, or a shell still starting up, cannot acknowledge supervision.
+pub fn ready_name(pid: u32) -> String { format!(r"Local\NativeBar.Shell.Watching.{pid}") }
+
+pub fn supervised() -> bool {
+    active() && mutex_exists(&ready_name(std::process::id()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restart { Bar, Desktop }
+
+impl Restart {
+    pub fn event(self, pid: u32) -> String {
+        format!(r"Local\NativeBar.Shell.Restart{self:?}.{pid}")
+    }
+
+    pub fn request(self) -> bool {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenEventW, EVENT_MODIFY_STATE, SetEvent}};
+        if !user_context() || !supervised() { return false; }
+        unsafe {
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, wide(&self.event(std::process::id())).as_ptr());
+            if event.is_null() { return false; }
+            let ok = SetEvent(event) != 0;
+            CloseHandle(event);
+            ok
+        }
+    }
 }
 
 fn configured() -> bool {
@@ -119,7 +174,11 @@ fn shell_owns_startup(running: bool, selected: bool, explorer_ready: impl FnOnce
 /// for --shell and its children. Enabling the mode in an existing Explorer session
 /// must still allow a regular bar restart before the user signs out.
 pub fn defer_logon_start(args: &[String]) -> bool {
-    args.is_empty() && shell_owns_startup(active(), configured(), crate::settings::explorer_ready)
+    if !args.is_empty() && !matches!(args, [arg] if arg == "hotkeys") { return false; }
+    // Host acquires ACTIVE before consuming a one-time selection. Read the
+    // selection first so an ordinary logon task cannot miss both markers.
+    let selected = configured();
+    shell_owns_startup(active() || surfaces_running(), selected, crate::settings::explorer_ready)
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -155,38 +214,67 @@ impl Key {
     }
 }
 
-fn update(enable: bool, ours: &str) -> Result<(), u32> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change { Enable, Once, Consume, CancelOnce, Restore }
+
+enum Edit { Set(&'static str), Remove, Forget, Unchanged }
+
+fn transition(change: Change, state: State) -> Result<Edit, u32> {
+    match (change, state) {
+        (Change::Enable, State::Off) => Ok(Edit::Set(ABSENT)),
+        (Change::Once, State::Off) => Ok(Edit::Set(ONCE)),
+        (Change::Restore, State::On | State::Once) | (Change::Consume | Change::CancelOnce, State::Once) => Ok(Edit::Remove),
+        (Change::CancelOnce, _) => Ok(Edit::Unchanged),
+        (Change::Restore, State::Recovery) => Ok(Edit::Forget),
+        (Change::Restore, State::Off) | (Change::Enable, State::On) => Ok(Edit::Unchanged),
+        _ => Err(ERROR_ACCESS_DENIED),
+    }
+}
+
+fn update(change: Change, ours: &str) -> Result<(), u32> {
     registry_transaction::run(|tx| {
         let mut key = null_mut();
         check(unsafe { RegCreateKeyTransactedW(HKEY_CURRENT_USER, wide(KEY).as_ptr(), 0, null(), 0,
             KEY_QUERY_VALUE | KEY_SET_VALUE, null(), &mut key, null_mut(), tx, null()) })?;
         let key = Key(key);
         let state = classify(key.read(BACKUP)?.as_deref(), key.read("Shell")?.as_deref(), ours)?;
-        match (enable, state) {
-            (true, State::Off) => {
-                key.set(BACKUP, ABSENT)?;
+        match transition(change, state)? {
+            Edit::Set(marker) => {
+                key.set(BACKUP, marker)?;
                 key.set("Shell", ours)
             }
-            (false, State::On) => { key.delete("Shell")?; key.delete(BACKUP) }
-            (false, State::Recovery) => key.delete(BACKUP), // preserve the external replacement
-            (true, State::Recovery) => Err(ERROR_ACCESS_DENIED),
-            _ => Ok(()),
+            Edit::Remove => { key.delete("Shell")?; key.delete(BACKUP) }
+            Edit::Forget => key.delete(BACKUP), // preserve the external replacement
+            Edit::Unchanged => Ok(()),
         }
     })
 }
 
 pub fn change(enable: bool) -> Result<(), String> {
+    apply(if enable { Change::Enable } else { Change::Restore })
+}
+
+pub fn enable_once() -> Result<(), String> { apply(Change::Once) }
+
+/// Consume before either surface starts. Even a subsequent crash leaves the
+/// next logon on the implicit system shell. Recheck ownership inside the tx.
+pub fn consume_once() -> Result<(), String> { apply(Change::Consume) }
+
+/// Recovery after a failed consume must never clear a newer permanent choice.
+pub fn cancel_once() -> Result<(), String> { apply(Change::CancelOnce) }
+
+fn apply(change: Change) -> Result<(), String> {
     let _guard = install::Operation::acquire()?;
     let invalid = || crate::t!("Check user installation and shell policy.", "请检查用户版安装和桌面策略。").to_owned();
     let dir = user_dir().ok_or_else(invalid)?;
-    if !user_context() || (enable && (!installed(&dir) || !default_shell().unwrap_or(false)
+    if !user_context() || (!matches!(change, Change::Restore | Change::CancelOnce) && (!installed(&dir) || !default_shell().unwrap_or(false)
         || crate::policy::read_shell_policy().no_set_taskbar)) { return Err(invalid()); }
-    update(enable, &command(&dir).ok_or_else(invalid)?).map_err(|rc| std::io::Error::from_raw_os_error(rc as i32).to_string())
+    update(change, &command(&dir).ok_or_else(invalid)?).map_err(|rc| std::io::Error::from_raw_os_error(rc as i32).to_string())
 }
 
 /// Block maintenance while the running desktop or the next sign-in needs this pair.
 pub fn maintenance_guard() -> Result<(), String> {
-    if active() || !matches!(read(BACKUP), Ok(None)) || configured() {
+    if active() || surfaces_running() || !matches!(read(BACKUP), Ok(None)) || configured() {
         return Err(crate::t!("Restore the shell in Studio and sign out and back in first.", "请先在 Studio 还原独立 Shell 并重新登录。").into());
     }
     Ok(())
@@ -195,6 +283,21 @@ pub fn maintenance_guard() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_sign_in_cannot_replace_or_consume_another_choice() {
+        assert!(matches!(transition(Change::Once, State::Off), Ok(Edit::Set(ONCE))));
+        assert_eq!(classify(Some(ONCE), Some("ours"), "ours"), Ok(State::Once));
+        assert_eq!(classify(Some(ONCE), Some("other"), "ours"), Ok(State::Recovery));
+        assert!(matches!(transition(Change::Consume, State::Once), Ok(Edit::Remove)));
+        assert!(matches!(transition(Change::CancelOnce, State::Once), Ok(Edit::Remove)));
+        assert!(matches!(transition(Change::Restore, State::Recovery), Ok(Edit::Forget)));
+        for state in [State::Recovery, State::On, State::Off] {
+            assert!(transition(Change::Consume, state).is_err());
+            assert!(matches!(transition(Change::CancelOnce, state), Ok(Edit::Unchanged)));
+        }
+        assert!(transition(Change::Once, State::On).is_err());
+    }
+
     #[test]
     fn ordinary_logon_yields_before_and_during_shell_supervision() {
         assert!(shell_owns_startup(false, true, || false));

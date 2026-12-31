@@ -40,6 +40,7 @@ pub mod reg;
 pub(crate) mod registry_transaction;
 pub mod settings;
 pub mod shell_mode;
+pub mod shell_report;
 pub mod shortcuts;
 pub mod startmenu;
 pub mod style;
@@ -144,12 +145,15 @@ macro_rules! t {
 /// `tf!("english {}", "简体中文 {}", args...)`: format! in the current language.
 #[macro_export]
 macro_rules! tf {
-    ($en:literal, $zh:literal $(, $a:expr)* $(,)?) => {
-        if $crate::lang!() == $crate::Lang::Zh {
+    (@lang $language:expr, $en:literal, $zh:literal $(, $a:expr)* $(,)?) => {
+        if $language == $crate::Lang::Zh {
             format!($zh $(, $a)*)
         } else {
             format!($en $(, $a)*)
         }
+    };
+    ($en:literal, $zh:literal $(, $a:expr)* $(,)?) => {
+        $crate::tf!(@lang $crate::lang!(), $en, $zh $(, $a)*)
     };
 }
 

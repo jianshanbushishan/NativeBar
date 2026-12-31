@@ -29,11 +29,20 @@ pub(crate) fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monit
     is_fg || (!covered && (fg_is_desktop || !fg_on_its_monitor))
 }
 
-/// The desktop's window: Explorer's own or that of `rust-explorer --desktop`.
+const CLASS_CAPACITY: usize = 64;
+
+pub(super) fn is_desktop_class(name: &str) -> bool {
+    matches!(name, "Progman" | "WorkerW" | crate::shell_desktop::CLASS)
+}
+
+unsafe fn window_class(w: HWND) -> String {
+    let mut cls = [0u16; CLASS_CAPACITY];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+    String::from_utf16_lossy(&cls[..n])
+}
+
 pub(crate) unsafe fn desktop_class(w: HWND) -> bool {
-    let mut cls = [0u16; 16];
-    let n = GetClassNameW(w, cls.as_mut_ptr(), 16).max(0) as usize;
-    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "NativeBarShellDesktop")
+    is_desktop_class(&window_class(w))
 }
 
 fn counts_as_cover(
@@ -150,9 +159,8 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
         // And not a window that has left full screen since: minimizing an ordinary app hid the bar for a second.
         return if fg as isize == FS_WND.get() { FS_MON.get().map(second::rect) } else { None };
     }
-    let mut cls = [0u16; 64];
-    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "NativeBarShellDesktop" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "NativeBarClip" | "NativeBarStudio" | "NativeBarStickyNote") {
+    let cls = window_class(fg);
+    if is_desktop_class(&cls) || matches!(cls.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "NativeBarClip" | "NativeBarStudio" | "NativeBarStickyNote") {
         return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
@@ -298,6 +306,18 @@ pub(crate) fn covers_monitor(outer: RECT, monitor: RECT, caption: bool, zoomed: 
 #[cfg(test)]
 mod cover_tests {
     use super::*;
+
+    #[test]
+    fn focus_on_a_spanning_desktop_preserves_an_uncovered_game() {
+        for name in [crate::shell_desktop::CLASS, "Progman", "WorkerW"] {
+            assert!(name.encode_utf16().count() < CLASS_CAPACITY);
+            // MonitorFromWindow may assign the desktop to the game's monitor
+            // even if the user clicked an empty spot on the other display.
+            assert!(keeps_fullscreen(false, is_desktop_class(name), true, false));
+            assert!(!keeps_fullscreen(false, is_desktop_class(name), true, true));
+        }
+        assert!(!is_desktop_class("NativeBarShellD"));
+    }
 
     #[test]
     fn topmost_overlay_only_counts_over_a_topmost_game() {

@@ -81,6 +81,27 @@ mod tests {
     const IDLE: Demand = Demand { status_ms: 3000, seconds: false, trial: false };
 
     #[test]
+    fn standalone_maintenance_halves_after_startup_even_with_clock_seconds() {
+        for seconds in [true, false] {
+            let mut s = Scheduler::default();
+            s.start(0);
+            let (mut at, mut status, mut scans, mut clocks) = (0, 0, 0, 0);
+            while at < 660_000 {
+                let demand = Demand { status_ms: if at < 60_000 { 1000 } else { 2000 }, seconds, trial: false };
+                let stamp = [2026, 12, 31, 9, (at / 60000) as u16];
+                let work = s.due(at, stamp, (at / 1000 % 60) as u16, demand, false);
+                if at >= 60_000 {
+                    status += u32::from(work.status);
+                    scans += u32::from(work.reconcile);
+                    clocks += u32::from(work.clock);
+                }
+                at += u64::from(s.next(at, (at % 60000) as u32, demand, None));
+            }
+            assert_eq!((status, scans, clocks), (300, 20, if seconds { 600 } else { 10 }));
+        }
+    }
+
+    #[test]
     fn idle_wakes_only_for_maintenance_and_wall_boundaries() {
         let mut s = Scheduler::default();
         s.start(0);

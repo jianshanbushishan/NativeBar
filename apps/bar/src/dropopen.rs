@@ -11,6 +11,12 @@ pub(crate) enum Plan {
     Nothing,
 }
 
+/// A pinned Arke remains a file manager even when the shell sends Win+E
+/// elsewhere. A custom manager is identified by its full resolved path.
+pub(crate) fn manager(exe: &str, standalone: bool, selected: bool) -> bool {
+    standalone && (selected || exe.rsplit(['\\', '/']).next().is_some_and(|s| s.eq_ignore_ascii_case("arke.exe")))
+}
+
 /// `exe` is the button's program (a pin's target or the exe of its window, "" when unknown).
 pub(crate) fn plan(exe: &str, file_manager: bool) -> Plan {
     let exe = exe.trim().to_lowercase();
@@ -64,6 +70,12 @@ mod tests {
         assert_eq!(plan(r"c:\program files\rust-explorer\rust-explorer.exe", false), Plan::Folders);
         assert_eq!(plan(r"c:\windows\explorer.exe", false), Plan::Folders);
         assert_eq!(plan("", true), Plan::Folders);
+        let arke = r"C:\Arke\ARKE.EXE";
+        assert_eq!(plan(arke, manager(arke, false, false)), Plan::Open);
+        assert_eq!(plan(arke, manager(arke, true, false)), Plan::Folders);
+        assert_eq!(plan("files.exe", manager("files.exe", true, true)), Plan::Folders);
+        assert_eq!(plan("files.exe", manager("files.exe", false, true)), Plan::Open);
+        assert!(!manager("notarke.exe", true, false));
     }
 
     #[test]

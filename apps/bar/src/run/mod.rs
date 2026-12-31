@@ -42,3 +42,4 @@ pub(crate) use desktops::run_box;
 pub(crate) use synth::{allow_fg, is_stock_start, suppressing_stock_start, update_remote_fg};
 pub(crate) use desktops::{default_desktop_name, desktops_menu, index_in, step_desktops, task_picker, task_view};
 pub(crate) use hook::kb_hook;
+pub(crate) use hook_shortcuts::{RECORDED_SHORTCUT, set_recorder};

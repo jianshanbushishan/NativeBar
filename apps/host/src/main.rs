@@ -10,7 +10,7 @@ fn main() {
             Ok(()) => 0,
             Err(error) => { eprintln!("{error}"); 1 }
         },
-        ["hotkeys"] | ["--shell"] | [] => {
+        ["hotkeys"] | ["--shell"] | ["--resume-shell", _] | [] => {
             // Reject an elevated per-user copy before it can claim the session's watchdog mutex.
             let Some(target) = watchdog::Target::current() else { std::process::exit(1) };
             if nativebar_common::shell_mode::defer_logon_start(&a) { return; }
@@ -28,8 +28,10 @@ fn main() {
                 (single, hb)
             };
             detach_console(); // console exe, but the watchdog needs no window
-            if a.first().is_some_and(|arg| arg == "--shell") {
-                shell::run();
+            if a.first().is_some_and(|arg| arg == "--resume-shell") {
+                if let Ok(pid) = a[1].parse::<u32>() { shell::run(Some(pid)); }
+            } else if a.first().is_some_and(|arg| arg == "--shell") {
+                shell::run(None);
             } else {
                 watchdog::run(target);
             }

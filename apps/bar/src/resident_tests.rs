@@ -1,5 +1,6 @@
 //! Isolate process-wide costs in a fresh test process, without registering a bar or changing the desktop.
-//! cargo test --release -p topbar bench_resident -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p nativebar bench_resident -- --ignored --nocapture --test-threads=1
+//! Set NATIVEBAR_BENCH_NO_RADIOS=1 to avoid WLAN and WinRT permission requests during remote work.
 use super::*;
 use windows_sys::Win32::System::{
     Diagnostics::ToolHelp::*, ProcessStatus::*, Threading::{GetCurrentProcess, GetCurrentProcessId},
@@ -49,14 +50,15 @@ unsafe fn frame(w: i32, h: i32) -> surface::Surface {
 #[test]
 #[ignore = "local Windows memory probe with application catalog, network, audio and WinRT reads"]
 fn bench_resident() {
+    let radios = std::env::var_os("NATIVEBAR_BENCH_NO_RADIOS").as_deref() != Some(std::ffi::OsStr::new("1"));
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         sample("STA");
         let bar = frame(3840, 96);
         sample("bar");
-        read_wifi();
+        if radios { read_wifi(); }
         read_volume();
-        sample("network + audio");
+        sample(if radios { "network + audio" } else { "audio only" });
         let panel = frame(840, 960);
         sample("panel");
         drop(panel);
@@ -66,9 +68,13 @@ fn bench_resident() {
         eprintln!("catalog elapsed {:?}", started.elapsed());
         thread::sleep(std::time::Duration::from_secs(2));
         sample("Start catalog");
-        quick::refresh();
-        thread::sleep(std::time::Duration::from_secs(3));
-        sample("quick settings");
+        if radios {
+            quick::refresh();
+            thread::sleep(std::time::Duration::from_secs(3));
+            sample("quick settings");
+        } else {
+            eprintln!("Skipped WLAN and Quick Settings (NATIVEBAR_BENCH_NO_RADIOS=1)");
+        }
         assert!(residency::reclaim());
         sample("after heap reclaim");
         drop(bar);

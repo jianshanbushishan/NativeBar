@@ -213,7 +213,7 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&wide(u));
             close();
         }
-        a @ (Act::NotesNew | Act::NotesRetry | Act::NotesSearchToggle | Act::NotesSearchInput | Act::NotesFilterAll
+        a @ (Act::NotesNew | Act::NotesExport | Act::NotesRetry | Act::NotesSearchToggle | Act::NotesSearchInput | Act::NotesFilterAll
             | Act::NotesFilterColor(_) | Act::NotesOpen(_) | Act::NotesPin(_) | Act::NotesCopy(_)
             | Act::NotesDelete(_) | Act::NotesUndo | Act::NotesToggleAllDesktop | Act::NotesBack
             | Act::NotesTitleInput | Act::NotesBodyInput | Act::NotesUndoText | Act::NotesRedoText

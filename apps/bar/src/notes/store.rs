@@ -213,6 +213,8 @@ pub(crate) fn can_edit() -> bool { lock().can_edit(crate::bar_proc::stopping()) 
 
 pub(crate) fn list() -> Vec<StickyNote> { lock().notes.clone() }
 
+pub(crate) fn count() -> usize { lock().notes.len() }
+
 pub(crate) fn get(id: u64) -> Option<StickyNote> {
     lock().notes.iter().find(|n| n.id == id).cloned()
 }

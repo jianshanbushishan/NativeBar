@@ -80,12 +80,13 @@ unsafe fn paint_list(
     let items = filtered_notes();
     let undo = notes::undo_remaining();
     let ll = compute_list_layout(&items, undo.is_some());
-    let total = notes::list().len();
+    let total = notes::count();
     let pinned_n = notes::pinned_count();
 
     let status = notes::status();
     let can_edit = notes::can_edit();
-    notes_panel::remember_list(&ll, over, can_edit, undo);
+    let can_export = can_edit && total > 0;
+    notes_panel::remember_list(&ll, over, can_edit, can_export, undo);
     if let (Some(button), Some(message)) = (ll.retry_btn, status) {
         let rc = to_phys(button);
         let bg = if over == Some(Act::NotesRetry) { gt.hover_shell } else { gt.pill_bg };
@@ -113,10 +114,15 @@ unsafe fn paint_list(
     SelectObject(dc, f_glyph);
     text(dc, "\u{E721}", s_rc, if s_on { gt.accent } else { gt.sec }, DT_CENTER);
 
+    let export_rc = to_phys(ll.export_btn);
+    let export_bg = if can_export && over == Some(Act::NotesExport) { gt.hover_shell } else { gt.pill_bg };
+    draw_bordered_pill(dc, export_rc, export_bg, gt.card_border, sc(14));
+    SelectObject(dc, f_tiny);
+    text(dc, t!("Export", "导出"), export_rc, if can_export { gt.ink } else { gt.sec }, DT_CENTER);
+
     let n_rc = to_phys(ll.new_btn);
     let n_bg = if !can_edit { gt.pill_bg } else if over == Some(Act::NotesNew) { gt.hot } else { gt.accent };
     fill(dc, n_rc, n_bg, n_rc.bottom - n_rc.top);
-    SelectObject(dc, f_tiny);
     text(dc, t!("+ New", "+ 新建"), n_rc, if can_edit { gt.on_accent } else { gt.sec }, DT_CENTER);
 
     fill(dc, r(0, 45, ll.w, 46), gt.divider, 0);
@@ -315,6 +321,7 @@ unsafe fn paint_editor(
         (chk, s.body_ed.doc.visible_char_count())
     });
     let stats = match chk {
+        _ if body_focused && sel_len > 0 => tf!("{sel_len} selected", "已选中 {sel_len} 字"),
         Some((d, t)) => format!("{chars} {} · ☑ {d}/{t}", t!("chars", "字")),
         None => format!("{chars} {}", t!("chars", "字")),
     };
@@ -341,24 +348,19 @@ unsafe fn paint_editor(
         paint_rich_caret(dc, &rl, caret, brc, scroll_y, &np);
     }
 
-    // Footer: 12 NativeBar COLOR_PRESETS swatches + selection-aware copy button
+    // Footer: paper colors and the current theme name.
     fill(dc, r(0, el.footer_top, el.w, el.footer_top + 1), gt.divider, 0);
     for (sr, idx) in &el.swatches {
         let active = note.color == *idx;
         draw_swatch_dot(dc, to_phys(*sr), COLOR_PRESETS[*idx as usize].accent, active.then_some(gt.ink), sc(7).max(5));
     }
-    let cs_rc = to_phys(el.copy_sel_btn);
-    draw_bordered_pill(dc, cs_rc, if over == Some(Act::NotesCopy(note.id)) { gt.hover_card } else { gt.pill_bg }, gt.card_border, sc(12));
     SelectObject(dc, f_tiny);
-    let copy_lbl = if sel_len > 0 {
-        tf!("Copy ({sel_len})", "复制选中 ({sel_len})")
-    } else if notes_panel::too_long() {
-        notes::length_error().to_string()
+    let label = to_phys(el.theme_lbl_rc);
+    if notes_panel::too_long() {
+        text(dc, notes::length_error(), label, BAD, DT_RIGHT);
     } else {
-        t!("Copy All", "复制全文").to_string()
-    };
-    text(dc, &copy_lbl, cs_rc, gt.ink, DT_CENTER);
-    text(dc, COLOR_PRESETS[note.color as usize % COLOR_PRESETS.len()].title(), to_phys(el.theme_lbl_rc), gt.sec, DT_CENTER);
+        text(dc, notes::preset(note.color).title(), label, gt.sec, DT_RIGHT);
+    }
 
     // Floating selection popover (above selected text, minimal B/I/U/S/H | Copy)
     if body_focused && let Some(pop) = notes_panel::current_popover(note, &el, &rl) {

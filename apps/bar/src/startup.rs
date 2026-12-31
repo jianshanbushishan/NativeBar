@@ -6,9 +6,10 @@ pub(crate) mod privilege;
 
 // Set after validating the session mutex, command and token. Hooks consult
 // this process role, never the registry preference for the next sign-in.
-static STANDALONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-pub(super) fn enter_standalone() { let _ = STANDALONE.set(()); }
-pub(crate) fn standalone() -> bool { STANDALONE.get().is_some() }
+pub(super) fn enter_standalone() {
+    if !i18n::shell_mode::enter_surface() { std::process::exit(1) }
+}
+pub(crate) fn standalone() -> bool { i18n::shell_mode::is_surface() }
 
 unsafe fn init_dpi_awareness() {
     let _ = nativebar_common::dpi::per_monitor_aware_v2();
@@ -218,6 +219,7 @@ pub(super) fn run() {
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
         lang::poll_language(hwnd);
         publish_bar(&BAR, hwnd, notes::preload);
+        if standalone() { workspaces::start(); }
         bar_timer::start(hwnd);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();

@@ -1,18 +1,19 @@
 //! Logon shell supervisor. Keep ownership of the session until the native
 //! shell has actually taken over, including while the bar drains its writes.
 use std::{
-    os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path, process::{Child, Command, Stdio}, ptr::{null, null_mut},
+    os::windows::{io::{AsRawHandle, FromRawHandle, OwnedHandle}, process::CommandExt},
+    path::Path, process::{Command, Stdio}, ptr::{null, null_mut},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
         CREATE_NO_WINDOW, CreateEventW, CreateMutexW, INFINITE, WaitForMultipleObjects, WaitForSingleObject,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, GetExitCodeProcess, TerminateProcess,
     },
     UI::WindowsAndMessaging::*,
 };
-use nativebar_common::{launch, proc, shell_mode, t};
+use nativebar_common::{launch, proc, shell_mode::{self, Restart}, t};
 use crate::watchdog::{log, run_helper};
 
 const STARTUP: Duration = Duration::from_secs(25);
@@ -24,7 +25,7 @@ const DESKTOP: &str = "NativeBarShellDesktop";
 
 struct Handle(HANDLE);
 impl Drop for Handle {
-    fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+    fn drop(&mut self) { if !self.0.is_null() { unsafe { CloseHandle(self.0); } } }
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -52,7 +53,9 @@ fn quiet(exe: &Path) -> Command {
 }
 
 struct Surface {
-    child: Child,
+    process: OwnedHandle,
+    pid: u32,
+    owned: bool,
     class: &'static str,
 }
 
@@ -60,10 +63,31 @@ impl Surface {
     fn start(dir: &Path, class: &'static str, arg: &str) -> Option<Self> {
         let child = quiet(&dir.join("NativeBar.exe")).arg(arg).current_dir(dir)
             .creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
-        Some(Self { child, class })
+        Some(Self { pid: child.id(), process: child.into(), class, owned: true })
     }
 
-    fn handle(&self) -> HANDLE { self.child.as_raw_handle() }
+    // A replacement Host may wait for an existing surface but never gets a
+    // termination handle. Pin the process before checking the image and HWND.
+    fn attach(dir: &Path, class: &'static str, expected: Option<u32>) -> Option<Self> {
+        let pid = pid_of(unsafe { FindWindowW(wide(class).as_ptr(), null()) });
+        if pid == 0 || expected.is_some_and(|p| p != pid) { return None; }
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+        if h.is_null() { return None; }
+        let surface = Self { process: unsafe { OwnedHandle::from_raw_handle(h) }, class, pid, owned: false };
+        (dir.join("NativeBar.exe").as_os_str().eq_ignore_ascii_case(proc::exe_path(pid)?)
+            && surface.ready() && !surface.exited()).then_some(surface)
+    }
+
+    fn handle(&self) -> HANDLE { self.process.as_raw_handle() }
+
+    fn success(&self) -> bool {
+        let mut code = 1;
+        self.exited() && unsafe { GetExitCodeProcess(self.handle(), &mut code) != 0 && code == 0 }
+    }
+
+    fn stop_owned(&self) -> bool {
+        self.owned && unsafe { TerminateProcess(self.handle(), 1) != 0 }
+    }
 
     fn window(&self) -> Option<HWND> {
         let class = wide(self.class);
@@ -71,7 +95,7 @@ impl Surface {
         loop {
             hwnd = unsafe { FindWindowExW(null_mut(), hwnd, class.as_ptr(), null()) };
             if hwnd.is_null() { return None; }
-            if pid_of(hwnd) == self.child.id() { return Some(hwnd); }
+            if pid_of(hwnd) == self.pid { return Some(hwnd); }
         }
     }
 
@@ -84,15 +108,25 @@ impl Surface {
 
     fn exited(&self) -> bool { unsafe { WaitForSingleObject(self.handle(), 0) == WAIT_OBJECT_0 } }
 
+    fn request_close(&self) -> bool {
+        self.window().is_some_and(|hwnd| unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 })
+    }
+
     fn close(&self, logoff: HANDLE) -> bool {
         // A window may still be under construction at the startup deadline.
         // Once posted, give the bar its full 12 s save/drain interval.
         let handles = [logoff, self.handle()];
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ending(logoff) && !self.exited() {
-            let posted = self.window().is_some_and(|hwnd| unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 });
+            let posted = self.request_close();
             let wait = if !posted { 100 } else if self.class == BAR { 15_000 } else { 3000 };
             let event = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, wait) };
+            // A responsive desktop defers WM_CLOSE until its file operation and
+            // any interactive Shell prompts finish. Do not race that transfer.
+            if posted && self.class == DESKTOP && event == WAIT_TIMEOUT && self.ready() {
+                while !ending(logoff) && unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 3000) } == WAIT_TIMEOUT
+                    && self.ready() {}
+            }
             if posted || event != WAIT_TIMEOUT || Instant::now() >= deadline { break; }
         }
         self.exited()
@@ -100,12 +134,23 @@ impl Surface {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum Exit { Logoff, Restore, Failed }
+enum Exit { Logoff, Restore, Failed, Restart(Restart) }
 
-fn outcome(event: u32, shutting_down: bool, started: bool, bar_success: bool) -> Exit {
+fn outcome(event: u32, shutting_down: bool, started: bool, bar_success: bool, commands: &[Restart]) -> Exit {
     if event == WAIT_OBJECT_0 || shutting_down { Exit::Logoff }
+    else if let Some(&command) = commands.get(event.wrapping_sub(WAIT_OBJECT_0 + 3) as usize) { Exit::Restart(command) }
     else if started && event == WAIT_OBJECT_0 + 1 && bar_success { Exit::Restore }
     else { Exit::Failed }
+}
+
+// Only a clean desktop exit completes a pending restart. A simultaneous
+// logoff or bar exit takes priority via the order of the three wait handles.
+fn during_desktop_restart(event: u32, shutting_down: bool, bar_success: bool, desktop_success: bool) -> Exit {
+    if !shutting_down && event == WAIT_OBJECT_0 + 2 && desktop_success {
+        Exit::Restart(Restart::Desktop)
+    } else {
+        outcome(event, shutting_down, true, bar_success, &[])
+    }
 }
 
 /// Check each child independently. A transient stall, a sleep/resume gap or
@@ -133,27 +178,59 @@ impl Health {
     }
 }
 
-fn watch(logoff: HANDLE, bar: &mut Surface, desktop: &Surface) -> Exit {
-    let handles = [logoff, bar.handle(), desktop.handle()];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Session { Login, Once, Resume }
+
+fn watch(logoff: HANDLE, bar: &Surface, desktop: &Surface, startup: &mut Option<crate::autostart::Pass>, session: Session) -> Exit {
+    let mut handles = vec![logoff, bar.handle(), desktop.handle()];
     let start = Instant::now();
     let mut health = Health::default();
-    let mut startup = None;
+    let mut controls = Vec::new();
+    let mut commands = Vec::new();
+    let mut draining_desktop = false;
     loop {
         let ready = [bar.ready(), desktop.ready()];
         let wait = health.sample(start.elapsed(), ready);
-        if startup.is_none() && ready == [true, true]
+        if !draining_desktop && controls.is_empty() && ready == [true, true]
             && unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, 0) } == WAIT_TIMEOUT {
-            startup = Some(crate::autostart::start());
+            for command in [Restart::Bar, Restart::Desktop] {
+                let name = wide(&command.event(bar.pid));
+                let event = Handle(unsafe { CreateEventW(null(), 0, 0, name.as_ptr()) });
+                if !event.0.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                    handles.push(event.0);
+                    controls.push(event);
+                    commands.push(command);
+                }
+            }
+            let signal = unsafe { CreateMutexW(null(), 0, wide(&shell_mode::ready_name(bar.pid)).as_ptr()) };
+            if signal.is_null() { log("Shell: could not publish supervision state"); }
+            controls.push(Handle(signal));
+            if session != Session::Resume && startup.is_none() { *startup = Some(crate::autostart::start(session == Session::Once)); }
         }
         // Check process handles even at the deadline. A clean close can race
         // the last failed probe, and a confirmed logoff always wins.
-        let event = unsafe { WaitForMultipleObjects(3, handles.as_ptr(), 0, wait.unwrap_or(0)) };
+        let event = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, wait.unwrap_or(0)) };
         if event == WAIT_TIMEOUT && wait.is_some() { continue; }
         if event == WAIT_TIMEOUT {
             log(&format!("Shell: {} (bar/desktop misses {:?})",
                 if health.started { "persistent window failure" } else { "startup timed out" }, health.misses));
         }
-        return outcome(event, ending(logoff), health.started, matches!(bar.child.try_wait(), Ok(Some(s)) if s.success()));
+        if draining_desktop {
+            return during_desktop_restart(event, ending(logoff), bar.success(), desktop.success());
+        }
+        let result = outcome(event, ending(logoff), health.started, bar.success(), &commands);
+        if result != Exit::Restart(Restart::Desktop) { return result; }
+        // A copy or confirmation dialog can defer WM_CLOSE indefinitely.
+        // Keep both process handles and the regular hang checks active, but
+        // accept no further restart commands until the replacement is ready.
+        if desktop.request_close() {
+            draining_desktop = true;
+            handles.truncate(3);
+            controls.clear();
+            commands.clear();
+        } else {
+            log("Shell: could not request desktop restart");
+        }
     }
 }
 
@@ -167,7 +244,12 @@ fn task_manager() {
 // recovers while a decision is pending, its handle still wakes the supervisor.
 fn stalled_bar(bar: &mut Surface, logoff: HANDLE) {
     log("Shell: bar did not exit after the save interval");
-    let pid = bar.child.id();
+    if !bar.owned {
+        task_manager();
+        unsafe { WaitForMultipleObjects(2, [logoff, bar.handle()].as_ptr(), 0, INFINITE); }
+        return;
+    }
+    let pid = bar.pid;
     let answer = std::thread::Builder::new().spawn(move || {
         let prompt = nativebar_common::tf!("NativeBar bar (PID {}) has not closed. Force it to close and restore Explorer? Unsaved notes may be lost. No opens Task Manager and waits for the bar to exit.", "NativeBar 任务栏（进程 {}）未能退出。是否强制关闭它并恢复资源管理器？未保存的便签可能丢失。选择“否”将打开任务管理器并等待任务栏退出。", pid);
         unsafe { MessageBoxW(null_mut(), wide(&prompt).as_ptr(), wide("NativeBar").as_ptr(),
@@ -179,7 +261,7 @@ fn stalled_bar(bar: &mut Surface, logoff: HANDLE) {
             if ending(logoff) || unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 250) } != WAIT_TIMEOUT { return; }
         }
         if matches!(answer.join(), Ok(true)) && !ending(logoff) && !bar.exited() {
-            if let Err(e) = bar.child.kill() { log(&format!("Shell: could not stop owned bar: {e}")); }
+            if !bar.stop_owned() { log("Shell: could not stop owned bar"); }
             if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 2000) } != WAIT_TIMEOUT { return; }
         }
     }
@@ -294,32 +376,84 @@ fn handoff(logoff: HANDLE) -> bool {
     }
 }
 
-fn revert(logoff: HANDLE) {
-    if ending(logoff) { return; }
+struct RestoreFailure {
+    detail: String,
+    retry: fn() -> Result<(), String>,
+}
+
+fn revert(logoff: HANDLE, restore: fn() -> Result<(), String>) -> Option<RestoreFailure> {
+    if ending(logoff) { return None; }
     log("Shell: reverting next sign-in to Explorer");
+    let mut error = None;
     for delay in [0, 250, 750] {
         if delay != 0 { pause(logoff, delay); }
-        if ending(logoff) { return; }
-        match shell_mode::change(false) {
-            Ok(()) => return,
-            Err(e) => log(&format!("Shell: restore failed: {e}")),
+        if ending(logoff) { return None; }
+        match restore() {
+            Ok(()) => return None,
+            Err(e) => {
+                log(&format!("Shell: restore failed: {e}"));
+                error = Some(RestoreFailure { detail: e, retry: restore });
+            }
         }
+    }
+    error
+}
+
+// Never block Explorer's return on a registry error or a user response.
+fn report_restore(logoff: HANDLE, mut error: Option<RestoreFailure>) {
+    while let Some(RestoreFailure { detail, retry }) = error {
+        if ending(logoff) { return; }
+        let text = nativebar_common::tf!(
+            "Explorer is running now. The next sign-in could still start NativeBar.\n{}\n\nRetry restoring the sign-in setting? You can also run this as a standard user from Task Manager:\n{}",
+            "当前已切回 Explorer，但下次登录仍可能启动 NativeBar。\n{}\n\n是否重试还原登录设置？也可从任务管理器以普通权限运行以下命令：\n{}",
+            detail, shell_mode::RESCUE);
+        if unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("NativeBar").as_ptr(),
+            MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) } != IDRETRY { break; }
+        // Retrying a failed one-time cancellation must still preserve a
+        // permanent choice made while the recovery dialog was open.
+        error = revert(logoff, retry);
     }
 }
 
-fn supervise(dir: &Path, logoff: HANDLE) {
-    let mut desktop = Surface::start(dir, DESKTOP, "--shell-desktop");
-    let mut bar = desktop.as_ref().and_then(|_| Surface::start(dir, BAR, "--shell-bar"));
-    let result = match (&mut bar, &desktop) {
-        (Some(b), Some(d)) => watch(logoff, b, d),
-        _ => Exit::Failed,
+fn recover(logoff: HANDLE) {
+    let error = revert(logoff, || shell_mode::change(false));
+    if handoff(logoff) { report_restore(logoff, error); }
+}
+
+fn supervise(dir: &Path, logoff: HANDLE, mut bar: Option<Surface>, mut desktop: Option<Surface>, session: Session) {
+    let mut startup = None;
+    let result = loop {
+        let (Some(b), Some(d)) = (&bar, &desktop) else { break Exit::Failed };
+        let result = watch(logoff, b, d, &mut startup, session);
+        let Exit::Restart(which) = result else { break result };
+        if ending(logoff) { return; }
+        let (surface, class, arg) = match which {
+            Restart::Desktop => (&mut desktop, DESKTOP, "--shell-desktop"),
+            Restart::Bar => (&mut bar, BAR, "--shell-bar"),
+        };
+        // Do not run two copies or throw away a pending save to satisfy a restart.
+        let old = surface.as_ref().unwrap();
+        if !old.close(logoff) {
+            if ending(logoff) { return; }
+            if !old.exited() && old.ready() {
+                // A save may have vetoed the close. Keep supervising the same
+                // processes without changing the user's next sign-in.
+                log("Shell: restart canceled because the window is still active");
+                continue;
+            }
+            break Exit::Failed;
+        }
+        if !old.success() { break Exit::Failed; }
+        if ending(logoff) { return; }
+        *surface = Surface::start(dir, class, arg);
     };
+    drop(startup);
     if result == Exit::Logoff || ending(logoff) { return; }
-    if result == Exit::Failed { revert(logoff); }
+    let error = if result == Exit::Failed { revert(logoff, || shell_mode::change(false)) } else { None };
     if let Some(b) = bar.as_mut() {
         if !b.close(logoff) && !ending(logoff) { stalled_bar(b, logoff); }
         if ending(logoff) || !b.exited() { return; }
-        if !matches!(b.child.try_wait(), Ok(Some(s)) if s.success()) {
+        if !b.success() {
             // Only a crashed bar skipped WM_DESTROY. --restore reclaims work
             // areas and the saved auto-hide mode before Explorer reserves space.
             let restore = run_helper(quiet(&dir.join("NativeBar.exe")).current_dir(dir).arg("--restore"), 6000);
@@ -328,17 +462,28 @@ fn supervise(dir: &Path, logoff: HANDLE) {
     }
     if !handoff(logoff) || ending(logoff) { return; }
     if let Some(d) = desktop.as_mut() && !d.close(logoff) && !ending(logoff) {
-        // This child only paints the desktop. Its icon layout has no unsaved state.
+        // Never terminate a desktop that could still be moving user files.
         log("Shell: desktop did not exit after Explorer took over");
-        if d.child.kill().is_err() || unsafe { WaitForSingleObject(d.handle(), 2000) } != WAIT_OBJECT_0 {
-            log("Shell: desktop shutdown failed");
-            task_manager();
-        }
+        task_manager();
     }
+    report_restore(logoff, error);
 }
 
-pub(super) fn run() {
-    if proc::elevated() { return; }
+pub(super) fn run(resume: Option<u32>) {
+    if !launch::standard_user() { return; }
+    // A replacement supervisor must attach explicitly. Starting a second pair
+    // would mistake the single-instance bar's exit for a failed sign-in.
+    if resume.is_none() && shell_mode::surfaces_running() { return; }
+    // An unsuccessful reattachment must never launch Explorer, alter the next
+    // sign-in, replay startup apps, or replace a surviving child.
+    let attached = if let Some(pid) = resume {
+        if !shell_mode::surfaces_running() { return; }
+        let Some(dir) = shell_mode::user_dir().filter(|dir| shell_mode::installed(dir)) else { return };
+        let Some(bar) = Surface::attach(&dir, BAR, Some(pid)) else { return };
+        let Some(desktop) = Surface::attach(&dir, DESKTOP, None) else { return };
+        if bar.pid == desktop.pid { return; }
+        Some((dir, bar, desktop))
+    } else { None };
     let session_name = wide(shell_mode::ACTIVE);
     let session = Handle(unsafe { CreateMutexW(null(), 0, session_name.as_ptr()) });
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !session.0.is_null() { return; }
@@ -347,11 +492,14 @@ pub(super) fn run() {
     let fresh = !logoff.0.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
     if !fresh || session.0.is_null() {
         log("Shell: session synchronization unavailable");
-        revert(null_mut());
-        handoff(null_mut());
+        if attached.is_none() { recover(null_mut()); }
         return;
     }
     if ending(logoff.0) { return; }
+    if let Some((dir, bar, desktop)) = attached {
+        supervise(&dir, logoff.0, Some(bar), Some(desktop), Session::Resume);
+        return;
+    }
     if nativebar_common::settings::explorer_ready() {
         // An existing ordinary bar deliberately hides Explorer. Do not
         // fight it if --shell was invoked outside the logon flow.
@@ -359,18 +507,57 @@ pub(super) fn run() {
         return;
     }
     if let Some(dir) = shell_mode::user_dir()
-        && shell_mode::installed(&dir) && shell_mode::status() == Ok(shell_mode::State::On)
+        && shell_mode::installed(&dir)
+        && let Ok(state @ (shell_mode::State::On | shell_mode::State::Once)) = shell_mode::status()
     {
-        supervise(&dir, logoff.0);
+        let session = if state == shell_mode::State::Once {
+            if shell_mode::consume_once().is_err() {
+                let error = revert(logoff.0, shell_mode::cancel_once);
+                if handoff(logoff.0) { report_restore(logoff.0, error); }
+                return;
+            }
+            Session::Once
+        } else { Session::Login };
+        let desktop = Surface::start(&dir, DESKTOP, "--shell-desktop");
+        let bar = desktop.as_ref().and_then(|_| Surface::start(&dir, BAR, "--shell-bar"));
+        supervise(&dir, logoff.0, bar, desktop, session);
     } else {
-        revert(logoff.0);
-        handoff(logoff.0);
+        recover(logoff.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_signals_follow_the_handles_actually_registered_and_logoff_wins() {
+        let both = &[Restart::Bar, Restart::Desktop];
+        assert_eq!(outcome(3, false, true, false, both), Exit::Restart(Restart::Bar));
+        assert_eq!(outcome(4, false, true, false, both), Exit::Restart(Restart::Desktop));
+        assert_eq!(outcome(3, false, true, false, &both[1..]), Exit::Restart(Restart::Desktop));
+        assert_eq!(outcome(4, true, true, false, both), Exit::Logoff);
+        assert_eq!(outcome(WAIT_TIMEOUT, false, true, false, both), Exit::Failed);
+    }
+
+    #[test]
+    fn a_deferred_desktop_restart_still_detects_bar_exit_and_hangs() {
+        let mut health = Health::default();
+        for _ in 0..20 {
+            assert_eq!(health.sample(STARTUP * 100, [true, true]), Some(HEALTHY_MS));
+        }
+        for _ in 1..MAX_MISSES {
+            assert_eq!(health.sample(STARTUP * 100, [false, true]), Some(RECHECK_MS));
+        }
+        assert_eq!(health.sample(STARTUP * 100, [false, true]), None);
+        assert_eq!(during_desktop_restart(WAIT_TIMEOUT, false, false, false), Exit::Failed);
+        assert_eq!(during_desktop_restart(1, false, false, false), Exit::Failed);
+        assert_eq!(during_desktop_restart(1, false, true, true), Exit::Restore);
+        assert_eq!(during_desktop_restart(2, false, false, false), Exit::Failed);
+        assert_eq!(during_desktop_restart(2, false, false, true), Exit::Restart(Restart::Desktop));
+        assert_eq!(during_desktop_restart(2, true, false, true), Exit::Logoff);
+        assert_eq!(during_desktop_restart(0, false, false, true), Exit::Logoff);
+    }
 
     #[test]
     fn startup_deadline_is_separate_from_runtime_health() {
@@ -392,9 +579,9 @@ mod tests {
                 assert_eq!(health.sample(STARTUP, stalled), Some(RECHECK_MS));
             }
             assert_eq!(health.sample(STARTUP, stalled), None);
-            assert_eq!(outcome(WAIT_TIMEOUT, false, health.started, false), Exit::Failed);
-            assert_eq!(outcome(1, false, health.started, true), Exit::Restore);
-            assert_eq!(outcome(WAIT_TIMEOUT, true, health.started, false), Exit::Logoff);
+            assert_eq!(outcome(WAIT_TIMEOUT, false, health.started, false, &[]), Exit::Failed);
+            assert_eq!(outcome(1, false, health.started, true, &[]), Exit::Restore);
+            assert_eq!(outcome(WAIT_TIMEOUT, true, health.started, false, &[]), Exit::Logoff);
         }
     }
 
@@ -453,16 +640,16 @@ mod tests {
 
     #[test]
     fn never_reset_the_next_sign_in_on_logoff() {
-        assert_eq!(outcome(WAIT_OBJECT_0, false, true, false), Exit::Logoff);
-        assert_eq!(outcome(2, true, true, false), Exit::Logoff);
-        assert_eq!(outcome(1, true, false, false), Exit::Logoff);
+        assert_eq!(outcome(WAIT_OBJECT_0, false, true, false, &[]), Exit::Logoff);
+        assert_eq!(outcome(2, true, true, false, &[]), Exit::Logoff);
+        assert_eq!(outcome(1, true, false, false, &[]), Exit::Logoff);
     }
 
     #[test]
     fn only_a_clean_bar_close_preserves_the_configured_shell() {
-        assert_eq!(outcome(1, false, true, true), Exit::Restore);
+        assert_eq!(outcome(1, false, true, true, &[]), Exit::Restore);
         for (event, ready, ok) in [(1, false, true), (1, true, false), (2, true, true), (WAIT_TIMEOUT, false, false)] {
-            assert_eq!(outcome(event, false, ready, ok), Exit::Failed);
+            assert_eq!(outcome(event, false, ready, ok, &[]), Exit::Failed);
         }
     }
 }

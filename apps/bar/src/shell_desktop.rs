@@ -4,11 +4,36 @@ use super::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 mod catalog;
-use catalog::{Action, Catalog, Entry, Icon, Update};
+mod drag;
+mod files;
+mod input;
+mod layout;
+use catalog::{Action, Catalog, Entry, Icon};
+use files::Op;
+use std::{collections::BTreeSet, os::windows::ffi::{OsStrExt, OsStringExt}};
 
-const CLASS: &str = "NativeBarShellDesktop";
+pub(crate) const CLASS: &str = "NativeBarShellDesktop";
 const UPDATED: u32 = WM_APP + 1;
 const RELAYOUT: u32 = WM_APP + 2;
+
+// Worker threads only. A temporary quota error must not strand the UI in
+// "saving" or "renaming". Retry the wakeup, never the completed operation.
+fn notify_worker_result(hwnd: HWND, msg: u32) -> bool {
+    retry_notification(|| unsafe {
+        if pid_of(hwnd) != std::process::id() { return Some(false); }
+        if PostMessageW(hwnd, msg, 0, 0) != 0 { return Some(true); }
+        (GetLastError() != ERROR_NOT_ENOUGH_QUOTA).then_some(false)
+    }, |delay| thread::sleep(std::time::Duration::from_millis(delay)))
+}
+
+fn retry_notification(mut post: impl FnMut() -> Option<bool>, mut wait: impl FnMut(u64)) -> bool {
+    let mut delay = 20;
+    loop {
+        if let Some(done) = post() { return done; }
+        wait(delay);
+        delay = (delay * 2).min(500);
+    }
+}
 
 pub fn ready() -> bool {
     unsafe { IsWindowVisible(FindWindowW(wide(CLASS).as_ptr(), null())) != 0 }
@@ -36,24 +61,29 @@ unsafe fn message_loop() -> bool {
         hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed()
     };
     if RegisterClassW(&wc) == 0 { return false; }
-    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), null(), WS_POPUP,
+    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), null(), WS_POPUP | WS_CLIPCHILDREN,
         0, 0, 0, 0, null_mut(), null_mut(), module, null());
     if hwnd.is_null() { return false; }
     let Some(catalog) = Catalog::start(hwnd) else { DestroyWindow(hwnd); return false };
-    let desktop = RefCell::new(Desktop {
-        catalog, entries: Vec::new(), slots: Vec::new(), images: HashMap::new(),
-        generation: 0, first: 0, selected: None,
-    });
+    let desktop = std::rc::Rc::new(RefCell::new(Desktop {
+        catalog, relayout: Default::default(), entries: Vec::new(), slots: Vec::new(), images: HashMap::new(),
+        generation: 0, first: 0, selected: BTreeSet::new(), cursor: None, anchor: None,
+        map: Vec::new(), layout: layout::Layout::start(hwnd), pointer: None, drag: None,
+        editor: None, notice: None, focus_path: None, closing: false, drop_at: None, ole: false,
+    }));
     // The message loop owns the RefCell until after WM_NCDESTROY. Never hold a
     // mutable borrow through TrackPopupMenu or a window move (both pump messages).
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, &desktop as *const _ as isize);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::rc::Rc::as_ptr(&desktop) as isize);
     if !layout(hwnd, &desktop) { DestroyWindow(hwnd); return false; }
+    let registration = drag::Registration::new(hwnd, &desktop);
+    desktop.borrow_mut().ole = registration.is_some();
     let mut msg: MSG = zeroed();
     let ok = loop {
         match GetMessageW(&mut msg, null_mut(), 0, 0) {
             -1 => break false,
             0 => break msg.wParam == 0,
             _ => {
+                if input::editor_key(hwnd, &desktop, &msg) { continue; }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -68,14 +98,18 @@ struct Slot {
     rect: RECT,
     dpi: i32,
     rows: usize,
+    monitor: u64,
+    col: usize,
+    row: usize,
+    size: u8,
 }
 
 fn scaled(px: i32, dpi: i32) -> i32 { (px * dpi + 48) / 96 }
 
 impl Slot {
-    fn icon_px(self) -> i32 { scaled(44, self.dpi) }
+    fn icon_px(self) -> i32 { scaled([32, 44, 64][self.size as usize], self.dpi) }
 
-    fn position(self) -> (i32, i32, i32, usize) { (self.rect.left, self.rect.top, self.dpi, self.rows) }
+    fn position(self) -> (i32, i32, i32, usize, u64, u8) { (self.rect.left, self.rect.top, self.dpi, self.rows, self.monitor, self.size) }
 
     fn contains(self, pt: POINT) -> bool {
         let r = self.rect;
@@ -85,11 +119,13 @@ impl Slot {
 
 // The primary screen fills first. Every screen uses its own work area and DPI,
 // translated from virtual-screen coordinates to this window's client area.
-fn slots(origin: POINT, mut monitors: Vec<(bool, RECT, i32)>) -> Vec<Slot> {
-    monitors.sort_by_key(|(primary, work, _)| (!*primary, work.left, work.top));
+type Monitor = (bool, RECT, i32, u64);
+fn slots(origin: POINT, mut monitors: Vec<Monitor>, size: u8) -> Vec<Slot> {
+    monitors.sort_by_key(|(primary, work, ..)| (!*primary, work.left, work.top));
     let mut out = Vec::new();
-    for (_, work, dpi) in monitors {
-        let (w, h, gap) = (scaled(92, dpi), scaled(92, dpi), scaled(6, dpi));
+    for (_, work, dpi, monitor) in monitors {
+        let w = scaled([80, 92, 112][size as usize], dpi);
+        let (h, gap) = (w, scaled(6, dpi));
         let cols = (work.right - work.left - gap * 2) / w;
         let rows = (work.bottom - work.top - gap * 2) / h;
         for col in 0..cols {
@@ -97,7 +133,7 @@ fn slots(origin: POINT, mut monitors: Vec<(bool, RECT, i32)>) -> Vec<Slot> {
                 let left = work.left - origin.x + gap + col * w;
                 let top = work.top - origin.y + gap + row * h;
                 let rect = RECT { left, top, right: left + w - gap, bottom: top + h - gap };
-                out.push(Slot { rect, dpi, rows: rows as usize });
+                out.push(Slot { rect, dpi, rows: rows as usize, monitor, col: col as usize, row: row as usize, size });
             }
         }
     }
@@ -106,12 +142,14 @@ fn slots(origin: POINT, mut monitors: Vec<(bool, RECT, i32)>) -> Vec<Slot> {
 
 unsafe fn layout(hwnd: HWND, state: &RefCell<Desktop>) -> bool {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> i32 {
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..zeroed() };
-        if GetMonitorInfoW(m, &mut info) != 0 {
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(m, &mut info.monitorInfo) != 0 {
             let (mut x, mut y) = (96, 96);
             GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-            let monitors = &mut *(lp as *mut Vec<(bool, RECT, i32)>);
-            monitors.push((info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcWork, x.clamp(96, 768) as i32));
+            let monitors = &mut *(lp as *mut Vec<Monitor>);
+            monitors.push((info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0, info.monitorInfo.rcWork,
+                x.clamp(96, 768) as i32, layout::monitor_id(&info.szDevice)));
         }
         1
     }
@@ -120,28 +158,63 @@ unsafe fn layout(hwnd: HWND, state: &RefCell<Desktop>) -> bool {
     let mut monitors = Vec::new();
     EnumDisplayMonitors(null_mut(), null(), Some(each), &mut monitors as *mut _ as LPARAM);
     if w <= 0 || h <= 0 || monitors.is_empty() { return false; }
-    if SetWindowPos(hwnd, HWND_BOTTOM, origin.x, origin.y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE) == 0 { return false; }
-    let mut d = state.borrow_mut();
-    let grid = slots(origin, monitors);
-    // Windows broadcasts settings changes for unrelated preferences, too.
-    // Repaint the wallpaper but keep the icon cache when geometry didn't move.
-    if d.slots.iter().map(|s| s.position()).eq(grid.iter().map(|s| s.position())) {
+    let mut old = RECT::default();
+    let move_window = IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &mut old) == 0
+        || (old.left, old.top, old.right - old.left, old.bottom - old.top) != (origin.x, origin.y, w, h);
+    if move_window && SetWindowPos(hwnd, HWND_BOTTOM, origin.x, origin.y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE) == 0 {
+        return false;
+    }
+    let grid = slots(origin, monitors, state.borrow().layout.prefs.size);
+    // Unrelated settings broadcasts must not cancel a rename in progress.
+    if same_grid(&state.borrow().slots, &grid) {
         InvalidateRect(hwnd, null(), 0);
     } else {
+        input::end_edit(hwnd, state, false);
+        let mut d = state.borrow_mut();
         d.slots = grid;
-        d.reload(hwnd);
+        d.arrange(hwnd, None);
     }
     true
 }
 
+fn same_grid(before: &[Slot], after: &[Slot]) -> bool {
+    before.iter().map(|s| s.position()).eq(after.iter().map(|s| s.position()))
+}
+
+#[derive(Default)]
+struct Relayout {
+    posted: bool,
+    monitors: bool,
+}
+
+impl Relayout {
+    fn request(&mut self, monitors: bool, post: impl FnOnce() -> bool) {
+        self.monitors |= monitors;
+        self.posted = self.posted || post();
+    }
+}
+
 struct Desktop {
     catalog: Catalog,
+    relayout: Relayout,
     entries: Vec<Entry>,
     slots: Vec<Slot>,
-    images: HashMap<usize, Icon>,
+    images: HashMap<Vec<u16>, (i32, u64, Icon)>,
+    ole: bool,
     generation: usize,
     first: usize,
-    selected: Option<usize>,
+    layout: layout::Layout,
+    map: Vec<Option<usize>>,
+    selected: BTreeSet<usize>,
+    cursor: Option<usize>,
+    anchor: Option<usize>,
+    pointer: Option<input::Pointer>,
+    drag: Option<usize>,
+    drop_at: Option<usize>,
+    editor: Option<(HWND, PathBuf)>,
+    notice: Option<String>,
+    focus_path: Option<PathBuf>,
+    closing: bool,
 }
 
 fn page_first(index: usize, count: usize, capacity: usize) -> usize {
@@ -150,75 +223,95 @@ fn page_first(index: usize, count: usize, capacity: usize) -> usize {
 }
 
 impl Desktop {
+    unsafe fn request_layout(&mut self, hwnd: HWND, monitors: bool) {
+        self.relayout.request(monitors, || PostMessageW(hwnd, RELAYOUT, 0, 0) != 0);
+    }
+
+    fn entry(&self, at: usize) -> Option<&Entry> { self.entries.get(self.map.get(at).copied().flatten()?) }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        self.selected.iter().filter_map(|&i| self.entry(i).filter(|e| !e.system).map(Entry::file)).collect()
+    }
+
+    // Keep the selection by full path. Both desktop folders may have the same leaf names.
+    unsafe fn arrange(&mut self, hwnd: HWND, files: Option<Vec<Entry>>) {
+        let selected: std::collections::HashSet<_> = self.selected.iter()
+            .filter_map(|&i| self.entry(i).map(|e| e.path.clone())).collect();
+        let cursor = self.cursor.and_then(|i| self.entry(i)).map(|e| e.path.clone());
+        self.pointer = None;
+        self.drop_at = None;
+        if let Some(files) = files { self.entries = files; }
+        self.entries.retain(|e| !e.system);
+        let system = [("shell:ThisPCFolder", t!("This PC", "此电脑")), ("shell:RecycleBinFolder", t!("Recycle Bin", "回收站")),
+            ("shell:UsersFilesFolder", t!("Personal folder", "个人文件夹"))];
+        for (on, (path, label)) in self.layout.prefs.system.into_iter().zip(system).rev() {
+            if on { self.entries.insert(0, Entry::new(wide(path), wide(label), true, true, 0)); }
+        }
+        self.map = self.layout.arrange(&self.entries, &self.slots);
+        self.selected.clear();
+        self.cursor = None;
+        if !selected.is_empty() || cursor.is_some() {
+            for (i, index) in self.map.iter().enumerate() {
+                let Some(index) = *index else { continue };
+                let e = &self.entries[index];
+                if selected.contains(&e.path) { self.selected.insert(i); }
+                if Some(&e.path) == cursor.as_ref() { self.cursor = Some(i); }
+            }
+        }
+        if let Some(target) = self.focus_path.take() {
+            let path: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
+            if let Some(i) = self.map.iter().position(|idx| idx.is_some_and(|i| self.entries[i].path == path)) {
+                self.selected = BTreeSet::from([i]);
+                self.cursor = Some(i);
+            } else if self.layout.prefs.visible {
+                self.focus_path = Some(target);
+            }
+        }
+        self.anchor = self.cursor;
+        self.reload(hwnd);
+    }
+
     unsafe fn reload(&mut self, hwnd: HWND) {
-        self.first = page_first(self.selected.unwrap_or(self.first), self.entries.len(), self.slots.len());
-        self.images.clear();
-        let requests = self.entries[self.first..].iter().zip(&self.slots)
-            .map(|(e, slot)| (e.path.clone(), slot.icon_px())).collect();
+        self.first = page_first(self.cursor.unwrap_or(self.first), self.map.len(), self.slots.len());
+        // Keep only visible icons. Rearranging a desktop or creating one file
+        // should not re-extract every other icon or flash placeholder glyphs.
+        let mut previous = std::mem::take(&mut self.images);
+        let mut requests = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(e) = self.entry(self.first + i) else { continue };
+            let px = slot.icon_px();
+            if let Some((path, value)) = previous.remove_entry(&e.path)
+                && (value.0, value.1) == (px, e.modified) {
+                self.images.insert(path, value);
+            } else {
+                requests.push((i, e.path.clone(), px));
+            }
+        }
         self.generation = self.catalog.images(requests);
         InvalidateRect(hwnd, null(), 0);
     }
 
     unsafe fn drain(&mut self, hwnd: HWND) {
-        let mut latest = None;
-        for update in self.catalog.updates.try_iter() {
-            match update {
-                Update::Files(entries) => latest = Some(entries),
-                Update::Image(generation, index, icon) if generation == self.generation => {
-                    self.images.insert(index, icon);
-                    InvalidateRect(hwnd, &self.slots[index].rect, 0);
-                }
-                _ => {}
-            }
+        let mut updates = self.catalog.take_updates();
+        let latest = updates.changed_files(&self.entries);
+        for (generation, index, icon) in updates.images {
+            if generation != self.generation { continue; }
+            let Some(e) = self.entry(self.first + index) else { continue };
+            self.images.insert(e.path.clone(), (self.slots[index].icon_px(), e.modified, icon));
+            InvalidateRect(hwnd, &self.slots[index].rect, 0);
         }
-        if let Some(entries) = latest {
-            self.selected = self.path().and_then(|p| entries.iter().position(|e| e.path == p));
-            self.entries = entries;
-            self.reload(hwnd);
+        let changed = self.layout.drain();
+        if self.layout.take_error() {
+            self.message(hwnd, t!("Could not save desktop layout. Changes are temporary.", "桌面布局无法保存，改动仅在本次会话生效。").into());
         }
+        if changed { self.request_layout(hwnd, false); }
+        if latest.is_some() || changed { self.arrange(hwnd, latest); }
     }
 
-    fn path(&self) -> Option<Vec<u16>> { Some(self.entries.get(self.selected?)?.path.clone()) }
-
-    fn open(&self) {
-        if let Some(path) = self.path() { Action::Open(path).submit(); }
-    }
-
-    unsafe fn select(&mut self, hwnd: HWND, index: Option<usize>) {
-        let next = index.filter(|&i| i < self.entries.len());
-        if next == self.selected { return; }
-        let old = std::mem::replace(&mut self.selected, next);
-        if let Some(i) = next && page_first(i, self.entries.len(), self.slots.len()) != self.first {
-            self.reload(hwnd);
-        } else {
-            for i in [old, next].into_iter().flatten() {
-                if let Some(s) = self.slots.get(i.wrapping_sub(self.first)) { InvalidateRect(hwnd, &s.rect, 0); }
-            }
-        }
-    }
-
-    unsafe fn click(&mut self, hwnd: HWND, pt: POINT) {
-        self.select(hwnd, self.slots.iter().position(|s| s.contains(pt)).map(|i| self.first + i));
-    }
-
-    unsafe fn key(&mut self, hwnd: HWND, key: u16) {
-        let i = self.selected.unwrap_or(self.first);
-        let end = self.entries.len().saturating_sub(1);
-        let rows = self.slots.get(i - self.first).map_or(1, |s| s.rows);
-        match key {
-            VK_F5 => { self.catalog.refresh(); InvalidateRect(hwnd, null(), 0); }
-            VK_ESCAPE => self.select(hwnd, None),
-            VK_RETURN => self.open(),
-            VK_HOME => self.select(hwnd, Some(0)),
-            VK_END => self.select(hwnd, Some(end)),
-            VK_NEXT => self.select(hwnd, Some((i + self.slots.len()).min(end))),
-            VK_PRIOR => self.select(hwnd, Some(i.saturating_sub(self.slots.len()))),
-            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
-                let step = if self.selected.is_none() { 0 } else if matches!(key, VK_LEFT | VK_RIGHT) { rows } else { 1 };
-                self.select(hwnd, Some(if matches!(key, VK_LEFT | VK_UP) { i.saturating_sub(step) } else { (i + step).min(end) }));
-            }
-            _ => {}
-        }
+    unsafe fn message(&mut self, hwnd: HWND, message: String) {
+        self.notice = Some(message);
+        SetTimer(hwnd, 1, 3200, None);
+        InvalidateRect(hwnd, null(), 0);
     }
 
     unsafe fn paint(&self, hwnd: HWND) {
@@ -227,12 +320,14 @@ impl Desktop {
         if PaintDesktop(dc) == 0 { FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_BACKGROUND)); }
         SetBkMode(dc, TRANSPARENT as i32);
         let mut fonts = HashMap::new();
-        for (i, (entry, slot)) in self.entries[self.first..].iter().zip(&self.slots).enumerate() {
+        for (i, slot) in self.slots.iter().enumerate() {
             let r = slot.rect;
             if RectVisible(dc, &r) == 0 { continue; }
-            let selected = self.selected == Some(self.first + i);
+            if self.drop_at == Some(self.first + i) { FrameRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT)); }
+            let Some(entry) = self.entry(self.first + i) else { continue };
+            let selected = self.selected.contains(&(self.first + i));
             if selected { FillRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT)); }
-            let icon = self.images.get(&i).map_or(null_mut(), Icon::handle);
+            let icon = self.images.get(&entry.path).map_or(null_mut(), |v| v.2.handle());
             let handle = if icon.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { icon };
             let px = slot.icon_px();
             let y = r.top + scaled(3, slot.dpi);
@@ -256,58 +351,33 @@ impl Desktop {
             DrawTextW(dc, entry.label.as_ptr(), -1, &mut text, flags);
             SelectObject(dc, old);
         }
+        if let Some(rect) = self.pointer.as_ref().and_then(input::Pointer::rubber_band) {
+            DrawFocusRect(dc, &rect);
+        }
+        if let Some(text) = &self.notice && let Some(slot) = self.slots.first() {
+            let mut r = slot.rect;
+            let w = scaled(420, slot.dpi);
+            r.right = r.left + w;
+            r.bottom = r.top + scaled(56, slot.dpi);
+            FillRect(dc, &r, GetSysColorBrush(COLOR_INFOBK));
+            SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+            InflateRect(&mut r, -8, -6);
+            DrawTextW(dc, wide(text).as_ptr(), -1, &mut r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
         for font in fonts.into_values() { DeleteObject(font); }
         EndPaint(hwnd, &ps);
     }
 }
 
-unsafe fn menu(hwnd: HWND, state: &RefCell<Desktop>, mut pt: POINT) {
-    // Snapshot the path, not the index: a file notification may reorder the
-    // desktop while the native menu runs its nested message loop.
-    let path = {
-        let mut d = state.borrow_mut();
-        if pt.x == -1 && pt.y == -1 {
-            pt = d.selected.and_then(|i| d.slots.get(i - d.first)).or_else(|| d.slots.first())
-                .map_or(POINT { x: 0, y: 0 }, |s| POINT { x: s.rect.left, y: s.rect.bottom });
-            ClientToScreen(hwnd, &mut pt);
-        } else {
-            let mut local = pt;
-            ScreenToClient(hwnd, &mut local);
-            d.click(hwnd, local);
-        }
-        d.path()
-    };
-    let menu = CreatePopupMenu();
-    if menu.is_null() { return; }
-    let add = |id, title: &str| { AppendMenuW(menu, MF_STRING, id, wide(title).as_ptr()); };
-    if path.is_some() {
-        add(1, t!("Open", "打开"));
-        add(2, t!("Copy as path", "复制文件路径"));
-        add(3, t!("Properties", "属性"));
-    } else {
-        add(4, t!("Refresh\tF5", "刷新\tF5"));
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(5, t!("Open Desktop folder", "打开桌面文件夹"));
-        add(6, t!("This PC", "此电脑"));
-        add(7, t!("Recycle Bin", "回收站"));
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(8, t!("Display settings", "显示设置"));
-        add(9, t!("Personalize", "个性化"));
-    }
-    let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
-    DestroyMenu(menu);
-    if IsWindow(hwnd) == 0 { return; }
-    match (command, path) {
-        (1, Some(p)) => Action::Open(p).submit(),
-        (2, Some(p)) => { shared::set_clip_text(hwnd, &format!("\"{}\"", wstr_of(&p))); }
-        (3, Some(p)) => Action::Properties(p).submit(),
-        (4, _) => state.borrow_mut().key(hwnd, VK_F5),
-        (5, _) => Action::Open(wide("shell:Desktop")).submit(),
-        (6, _) => Action::Open(wide(i18n::THIS_PC)).submit(),
-        (7, _) => Action::Open(wide("shell:RecycleBinFolder")).submit(),
-        (8, _) => Action::Open(wide("ms-settings:display")).submit(),
-        (9, _) => Action::Open(wide("ms-settings:personalization")).submit(),
-        _ => {}
+// Keep the actual entry, including a shortcut's own filename. The merged grid
+// can contain identically named files in the personal and public directories.
+fn reveal_target(path: &[u16]) -> Option<String> {
+    String::from_utf16(path.strip_suffix(&[0])?).ok()
+}
+
+impl Entry {
+    fn file(&self) -> PathBuf {
+        PathBuf::from(std::ffi::OsString::from_wide(self.path.strip_suffix(&[0]).unwrap_or(&self.path)))
     }
 }
 
@@ -325,26 +395,61 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_ERASEBKGND => return 1,
         WM_PAINT => state.borrow().paint(hwnd),
         UPDATED => state.borrow_mut().drain(hwnd),
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => { PostMessageW(hwnd, RELAYOUT, 0, 0); }
-        RELAYOUT => { layout(hwnd, state); }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
+            state.borrow_mut().request_layout(hwnd, msg == WM_DISPLAYCHANGE);
+        }
+        RELAYOUT => {
+            let request = std::mem::take(&mut state.borrow_mut().relayout);
+            if request.monitors { state.borrow_mut().layout.refresh_monitors(); }
+            layout(hwnd, state);
+        }
         WM_SYSCOLORCHANGE | WM_THEMECHANGED => { InvalidateRect(hwnd, null(), 0); }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
-            let mut d = state.borrow_mut();
-            d.click(hwnd, point());
-            if msg == WM_LBUTTONDBLCLK { d.open(); }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED => {
+            input::mouse(hwnd, state, msg, point());
         }
-        WM_KEYDOWN => state.borrow_mut().key(hwnd, wp as u16),
+        WM_KEYDOWN => input::key(hwnd, state, wp as u16, lp & (1 << 30) != 0),
+        WM_COMMAND if lp != 0 && (wp >> 16) as u16 == 0x200 => {
+            if state.borrow().editor.as_ref().is_some_and(|(edit, _)| *edit == lp as HWND) {
+                input::end_edit(hwnd, state, false);
+            }
+        }
         WM_MOUSEWHEEL => {
-            let mut d = state.borrow_mut();
-            if d.entries.len() > d.slots.len() { d.key(hwnd, if (wp >> 16) as i16 > 0 { VK_PRIOR } else { VK_NEXT }); }
+            input::wheel(hwnd, state, (wp >> 16) as i16);
         }
-        WM_CONTEXTMENU => menu(hwnd, state, point()),
+        WM_CONTEXTMENU => input::menu(hwnd, state, point()),
+        files::FINISHED => {
+            if let Some((status, path)) = files::take_result() {
+                let mut d = state.borrow_mut();
+                d.message(hwnd, status);
+                let renamed = d.layout.finish_rename(path.as_deref());
+                d.focus_path = path;
+                if renamed || d.focus_path.is_some() { d.catalog.refresh(); }
+                if d.closing {
+                    drop(d);
+                    DestroyWindow(hwnd);
+                }
+            }
+        }
+        WM_TIMER if wp == 1 => {
+            KillTimer(hwnd, 1);
+            let mut d = state.borrow_mut();
+            d.notice = None;
+            d.focus_path = None;
+            InvalidateRect(hwnd, null(), 0);
+        }
         // An accidental Alt+F4 must not tear down the desktop. The supervisor
         // requests a normal exit with WM_CLOSE, including during a popup menu.
         WM_SYSCOMMAND if wp as u32 & 0xfff0 == SC_CLOSE => {}
         WM_ENDSESSION if wp != 0 => i18n::shell_mode::notify_logoff(),
-        WM_CLOSE => { EndMenu(); DestroyWindow(hwnd); }
-        WM_DESTROY => PostQuitMessage(0),
+        WM_CLOSE => {
+            EndMenu();
+            state.borrow_mut().closing = true;
+            if !files::busy() { DestroyWindow(hwnd); }
+        }
+        WM_DESTROY => {
+            if state.borrow().ole { drag::revoke(hwnd); }
+            PostQuitMessage(0);
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
@@ -355,10 +460,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn completion_wakeup_backs_off_during_saturation_and_stops_on_window_loss() {
+        let mut waits = Vec::new();
+        let mut results = [None, None, None, None, None, None, None, Some(true)].into_iter();
+        assert!(retry_notification(|| results.next().unwrap(), |ms| waits.push(ms)));
+        assert_eq!(waits, [20, 40, 80, 160, 320, 500, 500]);
+        assert!(!retry_notification(|| Some(false), |_| panic!("window already gone")));
+    }
+
+    #[test]
+    fn display_burst_preserves_monitor_refresh_and_unrelated_settings_keep_the_grid() {
+        let mut queue = Relayout::default();
+        queue.request(true, || false);
+        queue.request(false, || true);
+        for _ in 0..100 { queue.request(false, || panic!("duplicate layout")); }
+        let pending = std::mem::take(&mut queue);
+        assert!(pending.posted && pending.monitors);
+        assert!(!queue.posted && !queue.monitors);
+        let grid = |dpi, size| slots(POINT::default(), vec![(true, RECT { right: 1920, bottom: 1040,
+            ..Default::default() }, dpi, 1)], size);
+        assert!(same_grid(&grid(96, 1), &grid(96, 1)));
+        assert!(!same_grid(&grid(96, 1), &grid(120, 1)));
+        assert!(!same_grid(&grid(96, 1), &grid(96, 2)));
+    }
+
+    #[test]
+    fn reveal_uses_the_selected_desktop_path_without_following_shortcuts() {
+        for path in [r"C:\Users\Public\Desktop\文档.lnk", r"D:\OneDrive\Desktop\文档.lnk"] {
+            assert_eq!(reveal_target(&wide(path)).as_deref(), Some(path));
+        }
+        assert!(reveal_target(&[0xd800, 0]).is_none()); // never select a different file by lossy conversion
+    }
+
+    #[test]
     fn primary_first_and_each_screen_keeps_its_work_area_and_scale() {
         let primary = RECT { left: 0, top: 48, right: 400, bottom: 460 };
         let left = RECT { left: -600, top: -100, right: -50, bottom: 400 };
-        let grid = slots(POINT { x: -600, y: -100 }, vec![(false, left, 192), (true, primary, 96)]);
+        let grid = slots(POINT { x: -600, y: -100 }, vec![(false, left, 192, 2), (true, primary, 96, 1)], 1);
         assert_eq!(grid.len(), 4 * 4 + 2 * 2);
         assert_eq!((grid[0].rect.left, grid[0].rect.top), (606, 154));
         assert_eq!((grid[0].icon_px(), grid[16].icon_px()), (44, 88));

@@ -13,11 +13,10 @@ use windows::{
     },
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, HANDLE, WAIT_TIMEOUT},
-    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, HANDLE, WAIT_TIMEOUT},
     System::{
         Registry::*, RemoteDesktop::ProcessIdToSessionId,
-        Threading::{GetCurrentProcess, OpenEventW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject},
+        Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject},
     },
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT},
@@ -25,6 +24,7 @@ use windows_sys::Win32::{
     },
 };
 use nativebar_common::{launch, settings, shell_mode};
+use nativebar_common::shell_report::{Outcome, Publisher, Report, Source, State};
 use crate::watchdog::log;
 
 mod item;
@@ -36,37 +36,37 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
-pub(crate) struct Pass(Arc<AtomicBool>);
-
-impl Drop for Pass {
-    fn drop(&mut self) { self.0.store(true, Ordering::Release); }
+pub(crate) struct Pass {
+    stop: Arc<AtomicBool>,
+    publisher: Option<Arc<Publisher>>,
 }
 
-pub(crate) fn start() -> Pass {
+impl Drop for Pass {
+    fn drop(&mut self) { self.stop.store(true, Ordering::Release); }
+}
+
+fn expected_mode(once: bool) -> shell_mode::State {
+    // A one-session trial has already restored Explorer for the next logon.
+    if once { shell_mode::State::Off } else { shell_mode::State::On }
+}
+
+pub(crate) fn start(once: bool) -> Pass {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    let stop = Arc::new(AtomicBool::new(false));
-    if !STARTED.swap(true, Ordering::AcqRel) {
-        let cancel = stop.clone();
-        if std::thread::Builder::new().name("shell-startup".into()).spawn(move || run(cancel)).is_err() {
+    let mut pass = Pass { stop: Arc::new(AtomicBool::new(false)), publisher: None };
+    if !STARTED.swap(true, Ordering::AcqRel) && launch::args().skip(1).eq(["--shell"]) && launch::standard_user() {
+        pass.publisher = Publisher::create().map(Arc::new);
+        let channel = pass.publisher.clone();
+        let cancel = pass.stop.clone();
+        if std::thread::Builder::new().name("shell-startup".into()).spawn(move || {
+            let mut report = Report::new(State::Running);
+            report.state = run(cancel, &mut report, expected_mode(once));
+            if let Some(channel) = channel { channel.publish(&report); }
+        }).is_err() {
+            if let Some(channel) = &pass.publisher { channel.publish(&Report::new(State::Unavailable)); }
             log("Shell: could not start logon worker");
         }
     }
-    Pass(stop)
-}
-
-// Require a positive answer. A failed token query must never be interpreted
-// as permission to run commands read from the user profile.
-fn standard_user() -> bool {
-    let mut token = null_mut();
-    let mut data = TOKEN_ELEVATION { TokenIsElevated: 1 };
-    let mut size = 0;
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 { return false; }
-        let ok = GetTokenInformation(token, TokenElevation, (&mut data as *mut TOKEN_ELEVATION).cast(),
-            size_of::<TOKEN_ELEVATION>() as u32, &mut size);
-        CloseHandle(token);
-        ok != 0 && size as usize == size_of::<TOKEN_ELEVATION>() && data.TokenIsElevated == 0
-    }
+    pass
 }
 
 struct Key(HKEY);
@@ -77,21 +77,22 @@ impl Drop for Key {
 // Use the same volatile SessionInfo keys as settings::mark_autostart_done.
 // Creation is the atomic test-and-set against Explorer and later supervisors.
 // Never update an existing marker or write to a Run/StartupApproved key.
-fn claim(session: u32, name: &str) -> bool {
+fn claim(session: u32, name: &str) -> Result<(), Outcome> {
     let path = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\{name}"));
     let mut raw = null_mut();
     let mut created = 0;
     unsafe {
         if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, null(), REG_OPTION_VOLATILE,
-            KEY_SET_VALUE, null(), &mut raw, &mut created) != 0 { return false; }
+            KEY_SET_VALUE, null(), &mut raw, &mut created) != 0 { return Err(Outcome::Unavailable); }
         let key = Key(raw);
-        if created != REG_CREATED_NEW_KEY { return false; }
-        RegSetValueExW(key.0, wide(settings::AUTOSTART_SUPPRESSED).as_ptr(), 0, REG_DWORD,
-            1u32.to_le_bytes().as_ptr(), 4) == 0
+        if created != REG_CREATED_NEW_KEY { return Err(Outcome::AlreadyProcessed); }
+        if RegSetValueExW(key.0, wide(settings::AUTOSTART_SUPPRESSED).as_ptr(), 0, REG_DWORD,
+            1u32.to_le_bytes().as_ptr(), 4) != 0 { return Err(Outcome::Unavailable); }
+        Ok(())
     }
 }
 
-fn allowed_value(root: HKEY, path: &str, name: &str, ty: u32, allowed: impl FnOnce(&[u8]) -> bool) -> bool {
+fn allowed_value(root: HKEY, path: &str, name: &str, ty: u32, allowed: impl FnOnce(&[u8]) -> bool) -> Result<(), Outcome> {
     let mut buf = [0u8; 12];
     let mut size = buf.len() as u32;
     let rc = unsafe { RegGetValueW(root, wide(path).as_ptr(), wide(name).as_ptr(), ty,
@@ -99,17 +100,18 @@ fn allowed_value(root: HKEY, path: &str, name: &str, ty: u32, allowed: impl FnOn
     read_allowed(rc, buf.get(..size as usize), allowed)
 }
 
-fn read_allowed(rc: u32, value: Option<&[u8]>, allowed: impl FnOnce(&[u8]) -> bool) -> bool {
+fn read_allowed(rc: u32, value: Option<&[u8]>, allowed: impl FnOnce(&[u8]) -> bool) -> Result<(), Outcome> {
     match rc {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => true,
-        0 => value.is_some_and(allowed),
-        _ => false,
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+        0 if value.is_some_and(allowed) => Ok(()),
+        0 if value.is_some_and(|d| d.len() == 12 && matches!(d[0], 3 | 7) && d[1..4] == [0; 3]) => Err(Outcome::Disabled),
+        _ => Err(Outcome::Unavailable),
     }
 }
 
 fn unrestricted(name: &str) -> bool {
     [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().all(|root| {
-        allowed_value(root, POLICY, name, RRF_RT_REG_DWORD, |data| data == [0; 4])
+        allowed_value(root, POLICY, name, RRF_RT_REG_DWORD, |data| data == [0; 4]).is_ok()
     })
 }
 
@@ -119,47 +121,78 @@ fn enabled(data: &[u8]) -> bool {
     data.len() == 12 && matches!(data[0], 2 | 6) && data[1..4] == [0; 3]
 }
 
-fn approved(group: &str, name: &str) -> bool {
-    if name.is_empty() || name.contains('\0') || name.to_ascii_lowercase().starts_with("nativebar") { return false; }
+fn approved(group: &str, name: &str) -> Result<(), Outcome> {
+    if name.is_empty() || name.contains('\0') || name.to_ascii_lowercase().starts_with("nativebar") {
+        return Err(Outcome::Unsupported);
+    }
     let path = format!(r"{APPROVED}\{group}");
-    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().all(|root| {
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().try_for_each(|root| {
         allowed_value(root, &path, name, RRF_RT_REG_BINARY, enabled)
     })
 }
 
-struct Worker {
+struct Worker<'a> {
     stop: Arc<AtomicBool>,
     logoff: HANDLE,
     seen: HashSet<(String, String)>,
+    report: &'a mut Report,
+    expected: shell_mode::State,
 }
 
-impl Drop for Worker {
+impl Drop for Worker<'_> {
     fn drop(&mut self) { unsafe { CloseHandle(self.logoff); } }
 }
 
-impl Worker {
+// Once the shell changes, never resume this pass or claim the next startup
+// group, even if another shell exits or the registry setting changes back.
+fn still_running(stop: &AtomicBool, check: impl FnOnce() -> bool) -> bool {
+    if stop.load(Ordering::Acquire) { return false; }
+    if !check() { stop.store(true, Ordering::Release); }
+    !stop.load(Ordering::Acquire)
+}
+
+impl Worker<'_> {
     fn active(&self) -> bool {
-        !self.stop.load(Ordering::Acquire) && unsafe {
+        still_running(&self.stop, || unsafe {
             WaitForSingleObject(self.logoff, 0) == WAIT_TIMEOUT &&
                 GetSystemMetrics(SM_SHUTTINGDOWN) == 0 && GetShellWindow().is_null()
-        }
+        })
     }
 
-    fn launch(&mut self, item: Item) {
-        if !self.active() { return; }
-        let Some(item) = item.checked() else { return };
-        if !self.seen.insert(item.identity()) { return; }
+    fn current(&self) -> bool {
+        still_running(&self.stop, || shell_mode::status() == Ok(self.expected)) && self.active()
+    }
+
+    fn launch(&mut self, item: Item) -> Outcome {
+        if !self.active() { return Outcome::Stopped; }
+        let Some(item) = item.checked() else { return Outcome::Unavailable };
+        if !self.seen.insert(item.identity()) { return Outcome::Duplicate; }
         // Link loading and file probes can outlive the shell session.
-        if shell_mode::status() != Ok(shell_mode::State::On) || !self.active() { return; }
+        if !self.current() { return Outcome::Stopped; }
         if let Err(e) = item.spawn() {
             // Command lines and shortcut arguments may contain private data.
             log(&format!("Shell: logon application skipped ({:?})", e.kind()));
+            return Outcome::Failed;
         }
+        Outcome::Started
     }
 
-    fn run_key(&mut self, root: HKEY, view: u32, group: &str) {
+    fn process(&mut self, source: Source, group: &str, name: &str, load: impl FnOnce() -> Option<Item>) {
+        let outcome = match approved(group, name) {
+            Ok(()) => load().map_or(Outcome::Unsupported, |item| self.launch(item)),
+            Err(reason) => reason,
+        };
+        self.report.record(source, name, outcome);
+    }
+
+    fn run_key(&mut self, root: HKEY, view: u32, group: &str, source: Source) {
+        if !self.active() { return; }
         let mut raw = null_mut();
-        if unsafe { RegOpenKeyExW(root, wide(RUN).as_ptr(), 0, KEY_QUERY_VALUE | view, &mut raw) } != 0 { return; }
+        match unsafe { RegOpenKeyExW(root, wide(RUN).as_ptr(), 0, KEY_QUERY_VALUE | view, &mut raw) } {
+            0 => {}
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return,
+            _ => return self.report.record(source, "", Outcome::Unavailable),
+        }
         let key = Key(raw);
         let mut name = vec![0u16; 16_384];
         let mut data = vec![0u16; 32_768];
@@ -170,70 +203,110 @@ impl Worker {
             let mut ty = 0;
             match unsafe { RegEnumValueW(key.0, index, name.as_mut_ptr(), &mut len, null(), &mut ty,
                 data.as_mut_ptr().cast(), &mut bytes) } {
-                ERROR_MORE_DATA => continue,
+                ERROR_NO_MORE_ITEMS => break,
+                ERROR_MORE_DATA => {
+                    self.report.record(source, "", Outcome::Unsupported);
+                    continue;
+                }
                 0 => {}
-                _ => break,
+                _ => return self.report.record(source, "", Outcome::Unavailable),
             }
-            if !matches!(ty, REG_SZ | REG_EXPAND_SZ) || !bytes.is_multiple_of(2) { continue; }
-            let Ok(name) = String::from_utf16(&name[..len as usize]) else { continue };
-            if !approved(group, &name) { continue; }
-            let Some(text) = data[..bytes as usize / 2].strip_suffix(&[0]) else { continue };
-            if let Ok(line) = String::from_utf16(text)
-                && let Some(item) = Item::command(&line, ty == REG_EXPAND_SZ)
-            { self.launch(item); }
+            let name = String::from_utf16(&name[..len as usize]).unwrap_or_default();
+            if !matches!(ty, REG_SZ | REG_EXPAND_SZ) || !bytes.is_multiple_of(2) {
+                self.report.record(source, &name, Outcome::Unsupported);
+                continue;
+            }
+            self.process(source, group, &name, || {
+                let text = data[..bytes as usize / 2].strip_suffix(&[0])?;
+                Item::command(&String::from_utf16(text).ok()?, ty == REG_EXPAND_SZ)
+            });
         }
     }
 
-    fn folder(&mut self, id: &GUID) {
+    fn folder(&mut self, id: &GUID, source: Source) {
         if !self.active() { return; }
-        let Ok(dir) = (unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }) else { return };
-        let path = unsafe { dir.to_string() };
-        unsafe { CoTaskMemFree(Some(dir.0.cast())); }
-        let Ok(dir) = path.map(PathBuf::from) else { return };
-        let Some(dir) = item::fixed(&dir) else { return };
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for file in entries.flatten() {
+        let Some(entries) = startup_files(id) else { return self.report.record(source, "", Outcome::Unavailable) };
+        for entry in entries {
             if !self.active() { break; }
-            let Ok(name) = file.file_name().into_string() else { continue };
-            if approved("StartupFolder", &name) && let Some(item) = Item::startup_file(file.path()) {
-                self.launch(item);
-            }
+            let Ok(file) = entry else {
+                self.report.record(source, "", Outcome::Unavailable);
+                continue;
+            };
+            let name = file.file_name().into_string().unwrap_or_default();
+            self.process(source, "StartupFolder", &name, || Item::startup_file(file.path()));
         }
     }
 }
 
-fn run(stop: Arc<AtomicBool>) {
-    if !launch::args().skip(1).eq(["--shell"]) || !standard_user() || !shell_mode::active()
+fn startup_files(id: &GUID) -> Option<std::fs::ReadDir> {
+    let dir = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.ok()?;
+    let path = unsafe { dir.to_string() };
+    unsafe { CoTaskMemFree(Some(dir.0.cast())); }
+    let dir = item::fixed(&PathBuf::from(path.ok()?))?;
+    std::fs::read_dir(dir).ok()
+}
+
+fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State) -> State {
+    if !launch::args().skip(1).eq(["--shell"]) || !launch::standard_user() || !shell_mode::active()
         || !shell_mode::user_dir().is_some_and(|d| shell_mode::installed(&d))
-        || shell_mode::status() != Ok(shell_mode::State::On) { return; }
+        || shell_mode::status() != Ok(expected) { return State::Unavailable; }
     let mut session = 0;
-    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) == 0 || session == 0
-        || GetSystemMetrics(SM_CLEANBOOT) != 0 || GetAsyncKeyState(VK_SHIFT as i32) < 0 } { return; }
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 || session == 0 { return State::Unavailable; }
+    if unsafe { GetSystemMetrics(SM_CLEANBOOT) } != 0 { return State::SafeMode; }
+    if unsafe { GetAsyncKeyState(VK_SHIFT as i32) } < 0 { return State::Shift; }
     let logoff = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(shell_mode::LOGOFF).as_ptr()) };
-    if logoff.is_null() { return; }
-    let mut worker = Worker { stop, logoff, seen: HashSet::new() };
+    if logoff.is_null() { return State::Unavailable; }
+    let mut worker = Worker { stop, logoff, seen: HashSet::new(), report, expected };
     // Do not bypass Explorer-only application restrictions through CreateProcess.
-    if !worker.active() || !unrestricted("RestrictRun") || !unrestricted("DisallowRun") { return; }
-    if claim(session, "RunStuffHasBeenRun") {
+    if !worker.active() { return State::Stopped; }
+    if !unrestricted("RestrictRun") || !unrestricted("DisallowRun") { return State::Policy; }
+    if !worker.current() { return State::Stopped; }
+    if let Err(reason) = claim(session, "RunStuffHasBeenRun") {
+        for source in [Source::MachineRun, Source::MachineRun32, Source::UserRun] {
+            worker.report.record(source, "", reason);
+        }
+    } else {
         if unrestricted("DisableLocalMachineRun") {
-            worker.run_key(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, "Run");
-            worker.run_key(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, "Run32");
+            worker.run_key(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, "Run", Source::MachineRun);
+            worker.run_key(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, "Run32", Source::MachineRun32);
+        } else {
+            worker.report.record(Source::MachineRun, "", Outcome::Policy);
+            worker.report.record(Source::MachineRun32, "", Outcome::Policy);
         }
         if unrestricted("DisableCurrentUserRun") {
-            worker.run_key(HKEY_CURRENT_USER, 0, "Run");
+            worker.run_key(HKEY_CURRENT_USER, 0, "Run", Source::UserRun);
+        } else {
+            worker.report.record(Source::UserRun, "", Outcome::Policy);
         }
     }
-    if !worker.active() || unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() { return; }
-    if worker.active() && claim(session, "StartupHasBeenRun") {
-        worker.folder(&FOLDERID_CommonStartup);
-        worker.folder(&FOLDERID_Startup);
+    if !worker.active() { return State::Stopped; }
+    if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+        worker.report.record(Source::CommonFolder, "", Outcome::Unavailable);
+        worker.report.record(Source::UserFolder, "", Outcome::Unavailable);
+        return State::Complete;
+    }
+    if worker.current() {
+        if let Err(reason) = claim(session, "StartupHasBeenRun") {
+            worker.report.record(Source::CommonFolder, "", reason);
+            worker.report.record(Source::UserFolder, "", reason);
+        } else {
+            worker.folder(&FOLDERID_CommonStartup, Source::CommonFolder);
+            worker.folder(&FOLDERID_Startup, Source::UserFolder);
+        }
     }
     unsafe { CoUninitialize(); }
+    if worker.current() { State::Complete } else { State::Stopped }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_session_only_starts_apps_after_the_shell_has_been_restored() {
+        assert_eq!(expected_mode(true), shell_mode::State::Off);
+        assert_eq!(expected_mode(false), shell_mode::State::On);
+    }
 
     #[test]
     fn disabled_or_malformed_startup_approval_fails_closed() {
@@ -252,19 +325,44 @@ mod tests {
     fn only_absence_and_explicit_permission_allow_a_start() {
         let off = |data: &[u8]| data == [0; 4];
         for err in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] {
-            assert!(read_allowed(err, None, off));
+            assert!(read_allowed(err, None, off).is_ok());
         }
-        assert!(read_allowed(0, Some(&[0; 4]), off));
-        assert!(!read_allowed(0, Some(&[1, 0, 0, 0]), off));
-        assert!(!read_allowed(0, None, off));
-        assert!(!read_allowed(ERROR_MORE_DATA, None, off));
-        assert!(!read_allowed(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED, Some(&[0; 4]), off));
+        assert!(read_allowed(0, Some(&[0; 4]), off).is_ok());
+        assert!(read_allowed(0, Some(&[1, 0, 0, 0]), off).is_err());
+        assert!(read_allowed(0, None, off).is_err());
+        assert!(read_allowed(ERROR_MORE_DATA, None, off).is_err());
+        assert!(read_allowed(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED, Some(&[0; 4]), off).is_err());
+    }
+
+    #[test]
+    fn only_recognized_disabled_records_are_reported_as_disabled() {
+        for (state, reason) in [(3, Outcome::Disabled), (7, Outcome::Disabled), (0, Outcome::Unavailable)] {
+            let mut data = [0; 12];
+            data[0] = state;
+            assert_eq!(read_allowed(0, Some(&data), enabled), Err(reason));
+            data[2] = 1;
+            assert_eq!(read_allowed(0, Some(&data), enabled), Err(Outcome::Unavailable));
+        }
+        assert_eq!(approved("Run", "NativeBar.User"), Err(Outcome::Unsupported));
+    }
+
+    #[test]
+    fn a_shell_change_ends_the_whole_pass_even_when_the_original_mode_returns() {
+        let stop = AtomicBool::new(false);
+        assert!(still_running(&stop, || true));
+        assert!(!still_running(&stop, || false));
+        assert!(!still_running(&stop, || panic!("must not process the next startup group")));
+        let canceled = AtomicBool::new(false);
+        assert!(!still_running(&canceled, || {
+            canceled.store(true, Ordering::Release);
+            true
+        }));
     }
 
     #[test]
     fn supervisor_stopping_cancels_the_worker_even_during_io() {
         let stop = Arc::new(AtomicBool::new(false));
-        let pass = Pass(stop.clone());
+        let pass = Pass { stop: stop.clone(), publisher: None };
         assert!(!stop.load(Ordering::Acquire));
         drop(pass);
         assert!(stop.load(Ordering::Acquire));

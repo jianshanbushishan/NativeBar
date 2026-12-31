@@ -252,6 +252,18 @@ pub(crate) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
             fill(dc, rc, mix(mix(pal().bg, pal().hover, th), pal().accent, 0.5 * tp), bar_btn_rad());
         }
         draw_taskview_icon(dc, rc, th, tp);
+        if startup::standalone() {
+            // Overlay a single digit without changing hit targets or bar layout.
+            let n = workspaces::active_index().min(8);
+            let side = sc(16).min(rc.right - rc.left).min(rc.bottom - rc.top);
+            let r = RECT { left: rc.right - side, top: rc.bottom - side, ..rc };
+            let bg = pal().accent;
+            fill(dc, r, bg, side / 2);
+            let ink = nativebar_ui::ensure_contrast(0xffffff, bg, 4.6);
+            let old = SelectObject(dc, bar_fonts()[0]);
+            text(dc, ["1","2","3","4","5","6","7","8","9"][n], r, ink, DT_CENTER);
+            SelectObject(dc, old);
+        }
     }
 }
 

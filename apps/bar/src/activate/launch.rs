@@ -43,11 +43,17 @@ struct LaunchLink {
 unsafe fn target_of(sl: &IShellLinkW) -> Option<String> {
     let mut b = [0u16; 520];
     sl.GetPath(&mut b, null_mut(), 0).ok()?;
-    Some(String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]))
+    String::from_utf16(&b[..b.iter().position(|&c| c == 0)?]).ok()
 }
 
-pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<String> {
-    target_of(&load_shell_link(lnk, None)?)
+/// A queued drop may outlive the version of the shortcut cached by the UI.
+/// Read its target and arguments from the same link instance.
+pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<(String, String)> {
+    if startup::standalone() {
+        return LaunchLink::read(lnk)?.drop_target();
+    }
+    let sl = load_shell_link(lnk, None)?;
+    Some((target_of(&sl)?, link_args(&sl)))
 }
 
 unsafe fn browser_namespace(sl: &IShellLinkW) -> Option<&'static str> {
@@ -81,6 +87,11 @@ impl LaunchLink {
     }
 
     fn direct(&self) -> bool { !self.shell && direct_app(&self.target) }
+
+    fn drop_target(self) -> Option<(String, String)> {
+        if self.target.is_empty() { return Some((self.browser_target()?.into(), String::new())); }
+        Some((self.target, self.args))
+    }
 
     fn browser_target(&self) -> Option<&str> {
         if self.shell || !self.args.is_empty() { return None; }
@@ -203,6 +214,8 @@ unsafe fn instance_now(button: DragButton, pid: u32) {
             let w = w as HWND;
             if pid == 0 || pid_of(w) != pid { return; }
             let exe = exe_of(w);
+            if crate::file_browser::cached().is_some_and(|b| b.matches(&exe))
+                && crate::file_browser::open(&exe, true).is_some() { return; }
             if std::path::Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")) {
                 if crate::file_browser::open(&exe, true).is_some() { return; }
                 i18n::launch::program("explorer.exe");
@@ -327,6 +340,16 @@ unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_use_the_resolved_links_arguments_or_a_plain_explorer_namespace() {
+        let link = |target: &str, args: &str| LaunchLink { target: target.into(), args: args.into(),
+            aumid: "Microsoft.Windows.Explorer".into(), shell: false };
+        let exe = r"C:\Tools\App.exe";
+        assert_eq!(link(exe, "--Profile=Work").drop_target(), Some((exe.into(), "--Profile=Work".into())));
+        assert_eq!(link("", "").drop_target(), Some((i18n::THIS_PC.into(), String::new())));
+        assert_eq!(link("", "/factory,special").drop_target(), None);
+    }
 
     #[test]
     fn browser_links_keep_special_arguments_and_shell_flags() {

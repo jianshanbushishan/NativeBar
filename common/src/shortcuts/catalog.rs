@@ -1,5 +1,5 @@
 //! Tool and action catalog, default bindings, table parsing/formatting, and conflict checks.
-use super::{MOD_ALT, MOD_CONTROL, MOD_WIN, Shortcut, sc};
+use super::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut, sc};
 use crate::t;
 use std::path::PathBuf;
 
@@ -45,7 +45,7 @@ macro_rules! actions {
     };
 }
 
-use {MOD_ALT as A, MOD_CONTROL as C, MOD_WIN as W};
+use {MOD_ALT as A, MOD_CONTROL as C, MOD_SHIFT as S, MOD_WIN as W};
 
 actions! {
     BarRun, "nativebar.run", NativeBar, true, (W, 0x52), ("Open Run", "打开运行框");
@@ -71,6 +71,15 @@ actions! {
     ShellQuick, "shell.quick", NativeBar, true, (W, 0x41), ("Quick settings", "快捷设置");
     ShellNotifications, "shell.notifications", NativeBar, true, (W, 0x4E), ("Calendar and notifications", "日历和通知");
     ShellProject, "shell.project", NativeBar, true, (W, 0x50), ("Projection mode", "投影模式");
+    ShellSnapLeft, "shell.snap_left", NativeBar, true, (W, 0x25), ("Snap window to the left", "窗口贴靠左半屏");
+    ShellSnapRight, "shell.snap_right", NativeBar, true, (W, 0x27), ("Snap window to the right", "窗口贴靠右半屏");
+    ShellMaximize, "shell.maximize", NativeBar, true, (W, 0x26), ("Maximize window", "最大化窗口");
+    ShellRestore, "shell.restore", NativeBar, true, (W, 0x28), ("Restore or minimize window", "还原或最小化窗口");
+    ShellMonitorLeft, "shell.monitor_left", NativeBar, true, (W | S, 0x25), ("Move to previous display", "移至上一显示器");
+    ShellMonitorRight, "shell.monitor_right", NativeBar, true, (W | S, 0x27), ("Move to next display", "移至下一显示器");
+    ShellMinimizeAll, "shell.minimize_all", NativeBar, true, (W, 0x4D), ("Minimize all windows", "最小化所有窗口");
+    ShellMinimizeOthers, "shell.minimize_others", NativeBar, true, (W, 0x24), ("Minimize or restore other windows", "最小化或还原其他窗口");
+    ShellLayouts, "shell.layouts", NativeBar, true, (W, 0x5A), ("Choose a snap layout", "选择贴靠布局");
 }
 
 pub type Table = [Shortcut; ALL.len()];

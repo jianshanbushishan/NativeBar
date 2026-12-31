@@ -53,7 +53,11 @@ pub(super) fn token_elevation(tok: windows_sys::Win32::Foundation::HANDLE) -> Op
     let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut len = 0u32;
     let ok = unsafe { GetTokenInformation(tok, TokenElevation, &mut elev as *mut _ as *mut _, size_of::<TOKEN_ELEVATION>() as u32, &mut len) };
-    (ok != 0).then_some(elev.TokenIsElevated != 0)
+    checked_elevation(ok != 0, len as usize, elev.TokenIsElevated)
+}
+
+fn checked_elevation(ok: bool, len: usize, elevated: u32) -> Option<bool> {
+    (ok && len == size_of::<windows_sys::Win32::Security::TOKEN_ELEVATION>()).then_some(elevated != 0)
 }
 
 #[link(name = "userenv")]
@@ -158,9 +162,10 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
             if !got {
                 continue;
             }
-            if token_elevation(tok) == Some(true) {
+            let elevation = token_elevation(tok);
+            if elevation != Some(false) {
                 CloseHandle(tok);
-                if uac_off {
+                if uac_off && elevation == Some(true) {
                     elevated_donors.push(pid);
                 }
                 continue;
@@ -211,6 +216,15 @@ mod tests {
         Security::TOKEN_QUERY,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
+
+    #[test]
+    fn only_a_complete_token_query_can_confirm_standard_rights() {
+        let size = size_of::<windows_sys::Win32::Security::TOKEN_ELEVATION>();
+        assert_eq!(super::checked_elevation(false, size, 0), None);
+        assert_eq!(super::checked_elevation(true, size - 1, 0), None);
+        assert_eq!(super::checked_elevation(true, size, 1), Some(true));
+        assert_eq!(super::checked_elevation(true, size, 0), Some(false));
+    }
 
     #[test]
     fn cwd_wide_returns_none_for_missing_or_empty_path() {

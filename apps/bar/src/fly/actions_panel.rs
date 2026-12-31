@@ -271,18 +271,16 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             start_group_rename(FH.get(), rect, x);
         }
         Act::PinItem(_) | Act::PinGroupMember(_) => {}
-        Act::PowerNo => {
-            CONFIRM.set(-1);
-            OVER.set(None);
-        }
+        Act::PowerNo => panel_keys::power_prompt(None),
+        // Focus changes can synchronously cancel a prompt after hit testing.
+        Act::PowerGo(p) if CONFIRM.get() != i32::from(p) => {}
         // lock, sleep, hibernate, restart, sign out, switch user and shut down ask first when confirmation is on
         Act::Power(p) | Act::PowerGo(p) => {
             if a == Act::Power(p) && needs_start_power_confirm(crate::power_confirm(), false, CONFIRM.get(), p) {
-                OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
-                CONFIRM.set(p as i32);
+                panel_keys::power_prompt(Some(p));
                 return;
             }
-            CONFIRM.set(-1);
+            panel_keys::power_prompt(None);
             close();
             match p {
                 0 => {

@@ -45,7 +45,10 @@ pub(crate) fn get(host: &str, path: &str, port: u16, limit: usize, redirects: bo
     unsafe {
         let sess = open(ua.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
         if !sess.is_null() {
-            let _ = set_to(sess, 3000, 3000, 3500, 3500);
+            // The fallback forecast and local clock can each take 6–7s to
+            // return headers. Keep the shorter budget for primary sources.
+            let receive_ms = if host == "wttr.in" { 8500 } else { 3500 };
+            let _ = set_to(sess, 3000, 3000, 3500, receive_ms);
             let conn = connect(sess, whost.as_ptr(), port, 0);
             if !conn.is_null() {
                 let req = open_req(conn, wverb.as_ptr(), wpath.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);

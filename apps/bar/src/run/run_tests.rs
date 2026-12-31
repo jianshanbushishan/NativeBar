@@ -8,6 +8,62 @@ use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN};
 
 #[test]
+fn studio_can_record_an_existing_binding_and_resolve_the_conflict() {
+    use super::{hook_shortcuts::recorded_chord, sc::{self, Action::*, MOD_ALT, MOD_CONTROL, MOD_WIN, Shortcut}};
+    let mut table = sc::defaults();
+    let key = ShellQuick.default();
+    let pressed = recorded_chord(&table, key.mods, key.vk, true).unwrap();
+    assert_eq!(sc::conflict_for(ShellSearch, Shortcut::unpack(pressed.pack()), &table, false), Some(ShellQuick));
+    let custom = Shortcut::new(MOD_CONTROL | MOD_ALT, b'J' as u32);
+    table[ShellQuick as usize] = custom;
+    assert_eq!(recorded_chord(&table, custom.mods, custom.vk, false), Some(custom));
+    assert_eq!(recorded_chord(&table, key.mods, key.vk, true), None);
+    table[ShellQuick as usize] = sc::NONE;
+    assert_eq!(recorded_chord(&table, custom.mods, custom.vk, true), None);
+    assert_eq!(recorded_chord(&table, MOD_WIN, VK_LWIN as u32, true), None);
+    for vk in [b'Q' as u32, b'0' as u32] {
+        assert_eq!(recorded_chord(&table, MOD_WIN, vk, true), Some(Shortcut::new(MOD_WIN, vk)));
+        assert_eq!(recorded_chord(&table, MOD_WIN, vk, false), None);
+    }
+    table[ShellSearch as usize] = sc::NONE;
+    assert_eq!(recorded_chord(&table, MOD_WIN, b'Q' as u32, true), None);
+}
+
+#[test]
+fn window_chords_are_standalone_only_and_obey_recording_and_existing_overrides() {
+    use super::{hook_shortcuts::recorded_chord, sc::{self, Action::*, MOD_CONTROL, MOD_WIN, Shortcut}};
+    use crate::snap::shortcut;
+    let mut table = sc::defaults();
+    for (a, label) in [
+        (ShellSnapLeft, "Win+Left"), (ShellSnapRight, "Win+Right"),
+        (ShellMaximize, "Win+Up"), (ShellRestore, "Win+Down"),
+        (ShellMonitorLeft, "Win+Shift+Left"), (ShellMonitorRight, "Win+Shift+Right"),
+        (ShellMinimizeAll, "Win+M"), (ShellMinimizeOthers, "Win+Home"), (ShellLayouts, "Win+Z"),
+    ] {
+        let key = a.default();
+        assert_eq!(key.format(), label);
+        assert_eq!(shortcut(&table, key.mods, key.vk, false), None);
+        assert_eq!(shortcut(&table, key.mods, key.vk, true), Some(a as usize));
+        assert_eq!(recorded_chord(&table, key.mods, key.vk, true), Some(key));
+        table[ShellOpenFiles as usize] = key;
+        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
+        table[ShellOpenFiles as usize] = ShellOpenFiles.default();
+        let custom = Shortcut::new(MOD_CONTROL, 0x74);
+        table[a as usize] = custom;
+        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
+        assert_eq!(shortcut(&table, custom.mods, custom.vk, true), Some(a as usize));
+        assert_eq!(shortcut(&table, custom.mods, custom.vk, false), None);
+        table[a as usize] = sc::NONE;
+        assert_eq!(shortcut(&table, custom.mods, custom.vk, true), None);
+        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
+        table[a as usize] = key;
+    }
+    for arrow in [0x25, 0x27] {
+        assert_eq!(shortcut(&table, MOD_CONTROL | MOD_WIN, arrow, true), None);
+    }
+}
+
+#[test]
 fn touchpad_search_tap_is_win_ctrl_shift_only() {
     use super::sc::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
     assert!(touchpad_search_tap(MOD_WIN | MOD_CONTROL | MOD_SHIFT));

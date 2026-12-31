@@ -6,16 +6,30 @@ use super::preview_state::PvState;
 
 pub(super) unsafe fn release_pv(state: &mut PvState) {
     state.icons.clear();
-    for thumb in state.thumbs.drain(..).flatten() {
-        DwmUnregisterThumbnail(thumb.id);
+    state.thumbs.clear();
+}
+
+impl Drop for Thumbnail {
+    fn drop(&mut self) { unsafe { DwmUnregisterThumbnail(self.id); } }
+}
+
+unsafe fn preview_allowed(w: HWND) -> bool {
+    let mut affinity = WDA_NONE;
+    GetWindowDisplayAffinity(w, &mut affinity) == 0 || affinity == WDA_NONE
+}
+
+impl Thumbnail {
+    pub(crate) unsafe fn fits(&self, w: HWND, area: RECT) -> bool {
+        let mut src = SIZE::default();
+        let r = self.destination;
+        preview_allowed(w) && DwmQueryThumbnailSourceSize(self.id, &mut src) >= 0
+            && fit_thumbnail(area, src).is_some_and(|d|
+                (d.left, d.top, d.right, d.bottom) == (r.left, r.top, r.right, r.bottom))
     }
 }
 
-unsafe fn register_one_thumb(host: HWND, w: HWND, area: RECT) -> Option<Thumbnail> {
-    let mut affinity = WDA_NONE;
-    if GetWindowDisplayAffinity(w, &mut affinity) != 0 && affinity != WDA_NONE {
-        return None;
-    }
+pub(crate) unsafe fn register_one_thumb(host: HWND, w: HWND, area: RECT) -> Option<Thumbnail> {
+    if !preview_allowed(w) { return None; }
     let mut id = 0isize;
     if DwmRegisterThumbnail(host, w, &mut id) != 0 {
         return None;

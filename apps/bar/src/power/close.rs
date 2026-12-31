@@ -144,8 +144,40 @@ impl CloseEnv for RealCloseEnv {
         unsafe { SendMessageW(self.bar, CLOSE_HOST, 1, 0); }
     }
     fn close_window(&mut self) {
-        unsafe { PostMessageW(self.bar, WM_CLOSE, 0, 0); }
+        if !post_close(self.bar) { self.restore_host(); }
     }
+}
+
+fn post_close(bar: HWND) -> bool {
+    !bar.is_null() && unsafe { PostMessageW(bar, WM_CLOSE, 0, 0) != 0 }
+}
+
+// A saturated message queue must not leave the taskbar stuck in shutdown
+// mode. Only the receiver of WM_CLOSE can start the normal drain timeout.
+fn start_close(closing: &AtomicBool, start: impl FnOnce() -> bool) {
+    if !start() { closing.store(false, std::sync::atomic::Ordering::Release); }
+}
+
+fn confirmed(bar: isize) {
+    start_close(&CLOSING, || {
+        if crate::fly::PREVIEW.load(Relaxed) || bar == 0 { return false; }
+        if crate::startup::standalone() || nativebar_common::shell_mode::active() {
+            return handoff_available(bar) && post_close(bar as HWND);
+        }
+        crate::shared::spawn(move || {
+            let mut env = RealCloseEnv { bar: bar as HWND };
+            let _ = close_bar_with(&mut env, EXPLORER_WAIT_TICKS);
+        })
+    });
+}
+
+#[test]
+fn failed_handoff_post_permits_a_retry_without_a_late_shutdown() {
+    let closing = AtomicBool::new(true);
+    start_close(&closing, || false);
+    assert!(!closing.swap(true, Relaxed));
+    start_close(&closing, || true);
+    assert!(closing.load(Relaxed));
 }
 
 /// Closes the bar immediately without showing a confirmation prompt (for callers that already
@@ -154,22 +186,7 @@ pub(crate) fn close_bar_confirmed() {
     if CLOSING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
-    if crate::fly::PREVIEW.load(Relaxed) {
-        CLOSING.store(false, std::sync::atomic::Ordering::Release);
-        return;
-    }
-    let bar = BAR.load(Relaxed);
-    if nativebar_common::shell_mode::active() {
-        unsafe { PostMessageW(bar as HWND, WM_CLOSE, 0, 0); }
-        return;
-    }
-    let started = crate::shared::spawn(move || {
-        let mut env = RealCloseEnv { bar: bar as HWND };
-        let _ = close_bar_with(&mut env, EXPLORER_WAIT_TICKS);
-    });
-    if !started {
-        CLOSING.store(false, std::sync::atomic::Ordering::Release);
-    }
+    confirmed(BAR.load(Relaxed));
 }
 
 /// "Close the bar" (#302): releases our tray host and desktop so Explorer can take over the shell,
@@ -181,24 +198,26 @@ pub(crate) fn close_bar() {
     let bar = BAR.load(Relaxed);
     // Only an explicit Yes may hand the shell back. No is the default even
     // when the user confirms a menu selection with a repeated Enter key.
-    let prompt = t!("Close the NativeBar bar and restore the Windows taskbar?", "关闭 NativeBar 栏并恢复 Windows 任务栏吗？");
+    let prompt = if crate::startup::standalone() {
+        t!("Switch to Explorer for this session only? Your next sign-in setting will stay unchanged.", "仅本次切回 Explorer？下次登录设置保持不变。")
+    } else {
+        t!("Close the NativeBar bar and restore the Windows taskbar?", "关闭 NativeBar 栏并恢复 Windows 任务栏吗？")
+    };
     let answer = unsafe {
         MessageBoxW(bar as HWND, wide(prompt).as_ptr(), wide("NativeBar").as_ptr(),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND)
     };
-    if answer != IDYES || crate::fly::PREVIEW.load(Relaxed) {
+    if answer != IDYES {
         CLOSING.store(false, std::sync::atomic::Ordering::Release);
         return;
     }
-    if nativebar_common::shell_mode::active() {
-        unsafe { PostMessageW(bar as HWND, WM_CLOSE, 0, 0); }
-        return;
-    }
-    let started = crate::shared::spawn(move || {
-        let mut env = RealCloseEnv { bar: bar as HWND };
-        let _ = close_bar_with(&mut env, EXPLORER_WAIT_TICKS);
-    });
-    if !started {
-        CLOSING.store(false, std::sync::atomic::Ordering::Release);
-    }
+    confirmed(bar);
+}
+
+fn handoff_available(bar: isize) -> bool {
+    if !crate::startup::standalone() || nativebar_common::shell_mode::supervised() { return true; }
+    let prompt = t!("Recovery is unavailable. Enable protection in Studio before switching to Explorer, or restore the next sign-in setting and sign out.",
+        "当前没有可用的监护程序。请先在 Studio 开启保护再切回 Explorer，或还原下次登录设置后注销。");
+    unsafe { MessageBoxW(bar as HWND, wide(prompt).as_ptr(), wide("NativeBar").as_ptr(), MB_ICONWARNING | MB_OK); }
+    false
 }

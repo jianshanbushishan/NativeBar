@@ -22,7 +22,7 @@ pub(crate) use paths::known_folder_opt;
 mod session;
 mod url;
 
-pub use as_user::{as_user, user_profile};
+pub use as_user::{as_user, as_standard_user, standard_user, user_profile};
 pub use env::{system_modules, trust_env};
 pub use job::leave_job;
 pub use paths::{is_program, program_data_dir, program_files_dir, system32_dir, system_program, windows_dir};

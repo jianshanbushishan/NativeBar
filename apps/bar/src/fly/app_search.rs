@@ -58,9 +58,12 @@ impl Search {
 pub(super) fn showing() -> bool { SEARCH.with_borrow(Option::is_some) }
 pub(super) fn close_search() { SEARCH.set(None); OVER.set(None); }
 pub(super) fn available() -> bool {
+    !asks_power() && start_keys_available()
+}
+pub(super) fn start_keys_available() -> bool {
     !cal_todo_input::focused() && !start_popovers::city_open()
         && !start_bento::theme_open() && cal_todo_input::pending_rem().is_none()
-        && OPEN_PIN_GROUP.get().is_none() && PIN_DRAG.get().is_none() && !asks_power()
+        && OPEN_PIN_GROUP.get().is_none() && PIN_DRAG.get().is_none()
         && GROUP_RENAME.with_borrow(Option::is_none) && CTX.with_borrow(Option::is_none)
 }
 pub(super) fn open_search() {

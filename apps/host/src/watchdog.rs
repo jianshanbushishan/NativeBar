@@ -130,7 +130,7 @@ pub struct Target {
 
 impl Target {
     pub fn current() -> Option<Self> {
-        Self::for_exe(&std::env::current_exe().ok()?, nativebar_common::proc::elevated())
+        Self::for_exe(&std::env::current_exe().ok()?, !nativebar_common::launch::standard_user())
     }
 
     fn for_exe(exe: &Path, elevated: bool) -> Option<Self> {

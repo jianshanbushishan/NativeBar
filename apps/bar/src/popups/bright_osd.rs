@@ -5,6 +5,7 @@ use super::*;
 const POLL_MS: u64 = 500;
 const NO_PANEL_BACKOFF_MS: u64 = 30_000;
 const NO_PANEL_WP: usize = usize::MAX;
+static LOST_REPLY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the standalone desktop brightness OSD should poll and show.
 /// Active only when Explorer is absent and Do Not Disturb is off.
@@ -44,6 +45,12 @@ impl BrightWatch {
         }
         self.in_flight = true;
         true
+    }
+
+    // A missing LCD already has its own retry deadline. The status sweep
+    // can re-arm the fast timer when the deadline expires.
+    fn needs_timer(&self, now: u64) -> bool {
+        self.in_flight || self.last.is_some() || now >= self.next_poll
     }
 
     pub(super) fn note_level(&mut self, level: i32) {
@@ -100,8 +107,8 @@ fn send_poll() -> bool {
             while rx.recv().is_ok() {
                 let (wp, lp) = encode_sample(nativebar_common::brightness::panel_with_power());
                 let bar = BAR.load(Relaxed) as HWND;
-                if !bar.is_null() {
-                    unsafe { PostMessageW(bar, BRIGHTNESS_READ, wp, lp) };
+                if bar.is_null() || unsafe { PostMessageW(bar, BRIGHTNESS_READ, wp, lp) } == 0 {
+                    LOST_REPLY.store(true, Relaxed);
                 }
             }
         });
@@ -110,13 +117,22 @@ fn send_poll() -> bool {
         }
         ASK.set(Some(tx));
     }
-    ASK.with_borrow(|a| a.as_ref().is_some_and(|tx| tx.try_send(()).is_ok()))
+    ASK.with_borrow_mut(|a| match a.as_ref().map(|tx| tx.try_send(())) {
+        Some(Ok(())) => true,
+        Some(Err(std::sync::mpsc::TrySendError::Disconnected(_))) => { *a = None; false }
+        _ => false,
+    })
+}
+
+pub(crate) fn brightness_needs_timer() -> bool {
+    enabled_now() && WATCH.with_borrow(|w| w.needs_timer(unsafe { GetTickCount64() }))
 }
 
 /// Schedules an off-UI-thread `\\.\LCD` panel query when standalone brightness OSD is active.
 pub(crate) fn poll_brightness_osd() {
     let now = unsafe { GetTickCount64() };
     let enabled = enabled_now();
+    if LOST_REPLY.swap(false, Relaxed) { WATCH.with_borrow_mut(BrightWatch::cancel_poll); }
     if !WATCH.with_borrow_mut(|w| w.begin_poll(now, enabled)) {
         return;
     }
@@ -217,16 +233,20 @@ mod tests {
     #[test]
     fn no_panel_backs_off_then_recovers_silently() {
         let mut w = BrightWatch::new();
+        assert!(w.needs_timer(1000));
         assert!(w.begin_poll(1000, true));
         assert_eq!(w.finish_poll(1000, Some((50, true)), true, false), None);
 
         assert!(w.begin_poll(1500, true));
         assert_eq!(w.finish_poll(1500, None, true, false), None);
 
+        assert!(!w.needs_timer(1500 + NO_PANEL_BACKOFF_MS - 1));
         assert!(!w.begin_poll(1500 + NO_PANEL_BACKOFF_MS - 1, true));
+        assert!(w.needs_timer(1500 + NO_PANEL_BACKOFF_MS));
         assert!(w.begin_poll(1500 + NO_PANEL_BACKOFF_MS, true));
         // first reading after panel returns re-seeds silently even if value differs
         assert_eq!(w.finish_poll(31_510, Some((70, false)), true, false), None);
+        assert!(w.needs_timer(31_511));
 
         assert!(w.begin_poll(31_510 + POLL_MS, true));
         assert_eq!(w.finish_poll(32_020, Some((65, false)), true, false), Some(65));

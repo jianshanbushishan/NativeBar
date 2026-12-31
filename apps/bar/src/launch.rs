@@ -26,7 +26,7 @@ fn is_app_exec_alias(p: &std::path::Path) -> bool {
         && fd.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK
 }
 
-fn terminal_target() -> String {
+pub(super) fn terminal_target() -> String {
     let wt = std::env::var_os("LOCALAPPDATA")
         .map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe"))
         .filter(|p| is_app_exec_alias(p));

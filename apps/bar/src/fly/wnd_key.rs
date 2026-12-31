@@ -86,8 +86,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             } else if k == Kind::Notes && notes_panel::on_key_esc(hw) {
                 return 0;
             } else if k == Kind::Start && asks_power() {
-                CONFIRM.set(-1); // cancels the power question
-                OVER.set(None);
+                panel_keys::power_prompt(None);
             } else if CTX.with_borrow(|c| c.is_some()) {
                 CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
@@ -155,9 +154,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 InvalidateRect(hw, null(), 0);
                 return 0;
             } else if panel_keys::has(k) {
-                if matches!(c, 13 | 32) && lp & (1 << 30) == 0 { // once, however long it is held
-                    panel_keys::click(k);
-                }
+                panel_keys::click(k, c, lp);
             } else if k == Kind::Menu {
                 let ch: String = char::from_u32(c).into_iter().flat_map(char::to_lowercase).collect();
                 let hit = MKEYS.with_borrow_mut(|(typed, keys)| {
@@ -172,17 +169,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                     pick_menu(i);
                     return 0;
                 }
-            } else if k == Kind::Start {
-                if c == 13 {
-                    if asks_power() {
-                        CONFIRM.set(-1);
-                        OVER.set(None);
-                    } else if OPEN_PIN_GROUP.get().is_some() {
-                        if activate_pin_group_sel() {
-                            return 0;
-                        }
-                    }
-                }
+            } else if k == Kind::Start && c == 13 && OPEN_PIN_GROUP.get().is_some() && activate_pin_group_sel() {
+                return 0;
             }
             InvalidateRect(hw, null(), 0);
             repaint_bar();

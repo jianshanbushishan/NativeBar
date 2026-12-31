@@ -33,7 +33,7 @@ impl LiveStatus {
         let preview = if date.is_empty() { time } else { format!("{time} · {date}") };
         Self {
             remaining: ipc::sandbox_remaining_secs(),
-            alive: ipc::host_is_alive(),
+            alive: crate::modes::protected(),
             mem_mb: nativebar_common::proc::current_working_set_mb(),
             preview,
             day: autodark::local_clock_now().1,

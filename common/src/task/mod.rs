@@ -262,6 +262,17 @@ mod tests {
     #[test]
     #[ignore = "requires an installed NativeBar logon task"]
     fn read_installed_task() {
+        let dir = crate::shell_mode::user_dir().expect("local user installation directory");
+        let tasks = UserLogon::connect(&dir).unwrap().expect("Task Scheduler connection");
+        if !tasks.machine_task_exists("NativeBar").unwrap() {
+            // Per-user installers use SID-scoped names and limited rights.
+            // A missing machine task alone is not proof of a user install.
+            let enabled = tasks.state("NativeBar").unwrap().expect("expected a per-user NativeBar task");
+            let wrong = UserLogon::connect(&dir.join("other")).unwrap().unwrap();
+            assert!(wrong.state("NativeBar").is_err());
+            eprintln!("Installed per-user NativeBar task: enabled={enabled}");
+            return;
+        }
         let exe = std::path::PathBuf::from(crate::launch::program_files_dir()).join(r"NativeBar\NativeBar.exe");
         let sid = process_sid(std::process::id()).unwrap();
         let level = bar_mode(&exe, &sid).expect("expected this user's installed task");

@@ -55,6 +55,7 @@ mod pillar_modules;
 mod pillar_system;
 mod reset;
 mod save;
+mod shell_center;
 mod stage;
 mod view;
 mod windows_modes;
@@ -236,6 +237,8 @@ pub(super) enum StudioAction {
     SetWindowsMode(crate::modes::Mode, bool),
     CancelConfirm,
     StartWatchdog,
+    ShellCenter(shell_center::Command),
+    BrowserChoice(crate::modes::BrowserChoice),
     LaunchInstaller,
     PauseAndRestore,
     ResetAll,
@@ -263,6 +266,7 @@ pub(super) struct StudioState {
     pub(super) location_input: String,
     login_task: pillar_system::LoginTask,
     modes: crate::modes::Snapshot,
+    report_page: Option<usize>,
     mode_tip: Option<windows_modes::Tip>,
     pending_save: Option<save::Pending>,
     model: Option<view::StudioViewModel>,
@@ -324,6 +328,7 @@ impl StudioState {
             location_input: String::new(),
             login_task: pillar_system::LoginTask::default(),
             modes: crate::modes::Snapshot::default(),
+            report_page: None,
             mode_tip: None,
             pending_save: None,
             model: None,
@@ -633,7 +638,7 @@ fn draw_search_results(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut F
             windows_modes::title(state.view().lang),
             "lite mode standalone shell explorer widgets search preload simplify the native start menu recommendations recent items recently added apps personalized tips \
              native file explorer this pc recent files frequent folders cloud suggestions preview pane details pane \
-             精简模式 独立 shell 模式 文件资源管理器 搜索 小组件 预加载 还原 原生开始菜单减负 推荐 最近项目 最近添加的应用 个性化提示 \
+             recovery center startup diagnostics file manager arke 文件管理器 自启诊断 安全恢复中心 应急命令 登录 精简模式 独立 shell 模式 文件资源管理器 搜索 小组件 预加载 还原 原生开始菜单减负 推荐 最近项目 最近添加的应用 个性化提示 \
              原生资源管理器减负 此电脑 最近文件 常用文件夹 云端推荐 预览窗格 详细信息窗格",
             StudioAction::SelectPillar(5),
         )])

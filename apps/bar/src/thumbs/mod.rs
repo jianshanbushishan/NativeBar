@@ -126,6 +126,8 @@ pub(crate) fn card_at(rects: &[RECT], x: i32, y: i32) -> Option<usize> {
 mod dirty;
 mod icons;
 mod preview_draw;
+pub(crate) use icons::Thumbnail;
+pub(crate) use preview_draw::register_one_thumb;
 mod preview_state;
 mod preview_click;
 mod preview_wnd;

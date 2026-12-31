@@ -179,7 +179,10 @@ pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
 /// Let the existing status sweep cover a stationary desktop. The timer is
 /// also used for non-OLE drag detection and the Explorer-less brightness OSD.
 pub(crate) unsafe fn poll_parked(bar: HWND) {
-    if LANG_POLL.get() == 0 { poll_language(bar); }
+    if LANG_POLL.get() == 0 {
+        popups::poll_brightness_osd();
+        poll_language(bar);
+    }
 }
 
 pub(crate) unsafe fn poll_language(bar: HWND) {
@@ -198,8 +201,8 @@ unsafe fn input_idle_ms() -> Option<u32> {
     })
 }
 
-fn can_park(elapsed: u64, idle: Option<u32>, misses: u32, needs_drag_poll: bool, explorer: bool, flyout: bool) -> bool {
-    !needs_drag_poll && explorer && !flyout && elapsed >= TRANSITION_MS && misses == 0
+fn can_park(elapsed: u64, idle: Option<u32>, misses: u32, needs_drag_poll: bool, brightness_idle: bool, flyout: bool) -> bool {
+    !needs_drag_poll && brightness_idle && !flyout && elapsed >= TRANSITION_MS && misses == 0
         && idle.is_some_and(|ms| ms >= IDLE_MS)
 }
 
@@ -219,7 +222,7 @@ fn stationary_desktop_shares_status_wakeups_only_when_other_consumers_are_idle()
 unsafe fn sync_poll_rate(bar: HWND, chinese: bool, idle: Option<u32>) {
     WATCH_IME.store(chinese, Relaxed);
     let elapsed = now_ms().saturating_sub(LAST_TRANSITION.get());
-    let park = can_park(elapsed, idle, LANG_MISSES.get(), drop_target::needs_poll(), EXPLORER_UP.load(Relaxed), fly::any_open());
+    let park = can_park(elapsed, idle, LANG_MISSES.get(), drop_target::needs_poll(), !popups::brightness_needs_timer(), fly::any_open());
     let ms = if park { 0 } else { cadence(chinese, drop_target::drag_active(), elapsed) };
     if LANG_POLL.get() != ms {
         if park {

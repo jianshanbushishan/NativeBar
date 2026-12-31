@@ -101,7 +101,21 @@ fn balloon(d: &[u8], name: &str) -> Option<notif::Note> {
     let s = |r: std::ops::Range<usize>| String::from_utf16_lossy(&d[r].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect::<Vec<u16>>());
     let (text, title) = (s(296..808), s(812..940));
     let app = if title.is_empty() { name.trim_end_matches(".exe").to_string() } else { title };
-    (!text.is_empty()).then(|| notif::Note { id: 0, aumid: String::new(), app, text })
+    (!text.trim().is_empty()).then(|| notif::Note { id: 0, aumid: String::new(), app, text })
+}
+
+#[cfg(test)]
+#[test]
+fn tray_balloon_ignores_withdrawal_and_prefers_the_supplied_title() {
+    let mut data = [0u8; TRAY_DATA];
+    assert!(balloon(&data, "sync.exe").is_none());
+    data[296..298].copy_from_slice(&(' ' as u16).to_le_bytes());
+    assert!(balloon(&data, "sync.exe").is_none());
+    data[296..298].copy_from_slice(&('好' as u16).to_le_bytes());
+    assert_eq!(balloon(&data, "sync.exe").unwrap().app, "sync");
+    data[812..814].copy_from_slice(&('信' as u16).to_le_bytes());
+    let note = balloon(&data, "sync.exe").unwrap();
+    assert_eq!((note.app.as_str(), note.text.as_str()), ("信", "好"));
 }
 
 /// Only replace the owned handle with a usable image. During a blink it stays available
@@ -243,7 +257,14 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                     }
                 }
                 if flags & 0x10 != 0 {
-                    said = balloon(d, &x.key);
+                    // The overflow order key changes when a second instance
+                    // registers. Use the tray slot itself for live balloons.
+                    let source = if x.guid != [0; 16] {
+                        notif::BalloonSource::Guid(x.guid)
+                    } else {
+                        notif::BalloonSource::Icon { pid: x.pid, hwnd: x.hwnd as usize, uid: x.uid }
+                    };
+                    said = Some((source, balloon(d, &x.key)));
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
                     let hidden = u(288) & 1 != 0; // NIS_HIDDEN
@@ -264,13 +285,17 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
         }
     });
     if let Some(request) = missing_icon { icon_service::request_tray(request, sc(tray_px())); }
-    if let Some(note) = said {
-        shared::spawn(move || {
-            if notif::welcome() {
-                notif::FRESH.lock().unwrap().push(note);
-                PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
-            }
-        });
+    if let Some((source, note)) = said {
+        if crate::startup::standalone() {
+            notif::push_balloon(source, note);
+        } else if let Some(note) = note {
+            shared::spawn(move || {
+                if notif::welcome() {
+                    notif::FRESH.lock().unwrap().push(note);
+                    PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
+                }
+            });
+        }
     }
     // Some owners add the row first and supply its image in a later MODIFY.
     // Keep ordinary animation frames on the cheap bar-only repaint path.

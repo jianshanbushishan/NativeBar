@@ -168,6 +168,7 @@ enum Act {
     StartPoemCopy,
     StartPoemNote,
     NotesNew,
+    NotesExport,
     NotesRetry,
     NotesSearchToggle,
     NotesSearchInput,

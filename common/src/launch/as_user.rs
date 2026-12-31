@@ -21,6 +21,9 @@ impl Drop for Token {
 /// The desktop's token of this session, one that is not elevated first. The update task (SYSTEM) has no desktop: there it is
 /// the user at the console.
 fn user_token() -> Option<Token> {
+    // The standalone bar may have neither sihost nor Explorer. This applies
+    // to all its profile data, including usage counters flushed on shutdown.
+    if crate::shell_mode::is_surface() { return standard_token(TOKEN_DUPLICATE); }
     let open = |pid| unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if p.is_null() {
@@ -29,18 +32,21 @@ fn user_token() -> Option<Token> {
         let mut tok = std::ptr::null_mut();
         let got = OpenProcessToken(p, TOKEN_DUPLICATE | TOKEN_QUERY, &mut tok) != 0;
         CloseHandle(p);
-        got.then_some(Token(tok))
+        if !got { return None; }
+        Some(Token(tok))
     };
     let mut elevated = None; // UAC is off: the desktop is elevated as well
     for tok in session_donors().into_iter().filter_map(open) {
-        if token_elevation(tok.0) == Some(false) {
-            return Some(tok);
+        match token_elevation(tok.0) {
+            Some(false) => return Some(tok),
+            Some(true) if elevated.is_none() => elevated = Some(tok),
+            _ => {}
         }
-        elevated = elevated.or(Some(tok));
     }
     elevated.or_else(|| unsafe {
         let mut tok = std::ptr::null_mut();
-        (WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &mut tok) != 0).then_some(Token(tok))
+        if WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &mut tok) == 0 { return None; }
+        Some(Token(tok))
     })
 }
 
@@ -54,6 +60,29 @@ pub fn user_profile() -> Option<PathBuf> {
 /// leads to a system folder: done with the installer's rights, the write or the delete would go through it. `f` starts no
 /// threads (they would have the full rights again). None: nobody is signed in, `f` was not run.
 pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
+    impersonate(user_token()?, f)
+}
+
+/// Standalone Shell may be the only desktop process. Use its own verified
+/// standard-user token, never an elevated fallback or another session.
+pub fn as_standard_user<T>(f: impl FnOnce() -> T) -> Option<T> {
+    impersonate(standard_token(TOKEN_DUPLICATE)?, f)
+}
+
+/// Require a verified non-elevated token for standalone Shell operations.
+/// A failed token query is not evidence that the process is unelevated.
+pub fn standard_user() -> bool { standard_token(0).is_some() }
+
+fn standard_token(extra_access: u32) -> Option<Token> {
+    let mut raw = std::ptr::null_mut();
+    let current = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+    if unsafe { OpenProcessToken(current, extra_access | TOKEN_QUERY, &mut raw) } == 0 { return None; }
+    let token = Token(raw);
+    if token_elevation(token.0) != Some(false) { return None; }
+    Some(token)
+}
+
+fn impersonate<T>(tok: Token, f: impl FnOnce() -> T) -> Option<T> {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -62,7 +91,6 @@ pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
             }
         }
     }
-    let tok = user_token()?;
     if unsafe { ImpersonateLoggedOnUser(tok.0) } == 0 {
         return None;
     }

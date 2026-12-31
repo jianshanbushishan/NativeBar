@@ -6,6 +6,22 @@ use super::hook::held_mods;
 use super::hook_match::{ShellHook, SystemKey, ctrl_esc_start, first_press, match_shell_hook, matches_bar_toggle, owns_shell_hook, system_key, win_digit};
 use super::synth::{queue_mask, suppress_start};
 
+// Studio owns its UI state on the bar thread. Publish only the recording
+// window to the hook and hand off the chord as it was physically pressed.
+pub(crate) const RECORDED_SHORTCUT: u32 = WM_APP + 189;
+static RECORDER: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn set_recorder(owner: HWND) {
+    RECORDER.store(owner as usize, Relaxed);
+}
+
+pub(super) fn recorded_chord(table: &sc::Table, mods: u32, vk: u32, standalone: bool) -> Option<sc::Shortcut> {
+    if sc::is_modifier_vk(vk) { return None; }
+    let assigned = sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(mods, vk));
+    // Reuse the normal fallback guards for Win+Q and Win+0.
+    (assigned || system_key(table, mods, vk, standalone, false).is_some()).then_some(sc::Shortcut::new(mods, vk))
+}
+
 pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool {
     let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
     // Win counts as held also when it was swallowed (SendInput blocked): Windows then never saw it go down
@@ -37,6 +53,15 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
             }
         }
     };
+    let recorder = RECORDER.load(Relaxed) as HWND;
+    if down0 && !recorder.is_null() && GetForegroundWindow() == recorder
+        && let Some(chord) = recorded_chord(&table, cur, k.vkCode, startup::standalone())
+    {
+        eat_win();
+        SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
+        PostMessageW(recorder, RECORDED_SHORTCUT, chord.pack() as usize, 0);
+        return true;
+    }
     // HDR on or off (default Win+Alt+B, as in Windows, where only the Game Bar listens for it)
     if is(Action::BarHdr) {
         if first_press(&WIN_HELD, k.vkCode, down0) {
@@ -67,6 +92,18 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
             eat_win();
             SWALLOWED_KEYS.with_borrow_mut(|keys| if !keys.contains(&k.vkCode) { keys.push(k.vkCode); });
             PostMessageW(BAR.load(Relaxed) as HWND, workspaces::COMMAND, id, 0);
+        }
+        return true;
+    }
+    // Keep the identity from key-down. The foreground may have changed by
+    // the time the bar receives the command or opens the layout picker.
+    if let Some(id) = snap::shortcut(&table, cur, k.vkCode, startup::standalone()) {
+        if first_press(&WIN_HELD, k.vkCode, down0) {
+            eat_win();
+            SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
+            let w = GetForegroundWindow();
+            let command = ((pid_of(w) as usize) << 32) | id;
+            PostMessageW(BAR.load(Relaxed) as HWND, snap::WINDOW_COMMAND, command, w as LPARAM);
         }
         return true;
     }

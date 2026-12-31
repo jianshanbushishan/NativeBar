@@ -93,7 +93,7 @@ fn condition(code: u16) -> Option<WeatherKind> {
     match code {
         113 => Some(WeatherKind::Clear),
         116 => Some(WeatherKind::PartlyCloudy),
-        119 | 122 | 143 | 248 | 260 => Some(WeatherKind::Cloudy),
+        119 | 122 | 143 | 149 | 248 | 260 => Some(WeatherKind::Cloudy),
         176 | 200 | 263..=314 | 353..=359 | 386 | 389 => Some(WeatherKind::Rain),
         179 | 182 | 185 | 227 | 230 | 317..=350 | 362..=377 | 392 | 395 => Some(WeatherKind::Snow),
         _ => None,
@@ -113,7 +113,9 @@ fn parse_wttr(body: &str, loc: &LocKey, fetched: u64, offset: i64) -> Option<Wea
     let label = format!("{:02}:{:02}", local.div_euclid(60).rem_euclid(24), local.rem_euclid(60));
     let observed = format!("{}T{label}", date(local));
     let temp = temperature(&current, "temp_C")?;
-    let kind = condition(number(&current, "weatherCode")?)?;
+    let code = number(&current, "weatherCode")?;
+    let kind = condition(code)?;
+    let desc = if code == 149 { t!("Smoky haze", "烟霾") } else { kind.label() };
     let humidity = number::<u8>(&current, "humidity")?;
     let wind = number::<u16>(&current, "windspeedKmph")?;
     if humidity > 100 || wind > 500 { return None; }
@@ -147,7 +149,7 @@ fn parse_wttr(body: &str, loc: &LocKey, fetched: u64, offset: i64) -> Option<Wea
     Some(WeatherSnapshot {
         city_idx: loc.preset_idx.unwrap_or(0), city: loc.name.clone(),
         lat_x100: loc.lat_x100, lon_x100: loc.lon_x100,
-        temp, high, low, kind, desc: kind.label(), aqi: AirQuality::Missing,
+        temp, high, low, kind, desc, aqi: AirQuality::Missing,
         humidity, wind: wind_level(wind as f32), slots, observed, fetched, live: true,
     })
 }
@@ -230,6 +232,16 @@ mod tests {
     }
 
     #[test]
+    fn backup_accepts_smoky_haze_without_accepting_unknown_codes() {
+        let fetched = (crate::lunar::days_from_civil(2026, 12, 30) as u64 * 24 + 17) * 3600;
+        let parse = |code| parse_wttr(&BACKUP.replace("143", code), &zhuhai(), fetched, 28800);
+        let snap = parse("149").unwrap();
+        assert_eq!(snap.kind, WeatherKind::Cloudy);
+        assert_eq!(snap.desc, "Smoky haze");
+        assert!(parse("999").is_none());
+    }
+
+    #[test]
     fn fallback_uses_city_midnight_and_rejects_wrong_location_or_stale_data() {
         let fetched = (crate::lunar::days_from_civil(2026, 12, 30) as u64 * 24 + 17) * 3600;
         for air in [None, Some(AIR_SAMPLE)] {
@@ -262,8 +274,11 @@ mod tests {
             let snap = fetch(&zhuhai(), |host, path| {
                 if backup && host != "wttr.in" { return None; }
                 assert!(backup || host != "wttr.in");
-                super::super::winhttp_get(host, path)
-            }).unwrap();
+                let start = std::time::Instant::now();
+                let body = super::super::winhttp_get(host, path);
+                eprintln!("{host} in {:?}: {} bytes", start.elapsed(), body.as_ref().map_or(0, String::len));
+                body
+            }).unwrap_or_else(|| panic!("missing or invalid forecast (backup={backup})"));
             println!("{snap:?}");
             if !backup { assert!(matches!(snap.aqi, AirQuality::Station { .. } | AirQuality::ChinaEstimate(_))); }
         }

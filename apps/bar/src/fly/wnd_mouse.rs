@@ -87,8 +87,8 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
         }
         WM_LBUTTONDOWN => {
-            panel_keys::clear();
             let hit = act_at(k, x, y);
+            panel_keys::pointer_down(k, hit.map(|(_, a)| a));
             if k == Kind::Start {
                 if GetActiveWindow() == hw && GetFocus().is_null() {
                     SetFocus(hw);

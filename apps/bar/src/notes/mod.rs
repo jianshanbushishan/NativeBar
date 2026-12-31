@@ -10,6 +10,7 @@ use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::{DT_WORDBREAK, DT_NOPR
 mod desktop;
 pub(crate) mod doc;
 pub(crate) mod editor;
+mod export;
 pub(crate) mod line_editor;
 pub(crate) mod rich_view;
 mod store;
@@ -18,8 +19,9 @@ pub(crate) use desktop::{
     close_all as close_all_desktop, flush_deferred_sync,
     init as init_desktop, refresh_opacity, retheme as retheme_desktop, sync as sync_desktop,
 };
+pub(crate) use export::{close_if_idle, export_all};
 pub(crate) use store::{
-    can_edit, create, delete, desktop_visible, failed, flush_ready, get, undo_remaining, init_preview, list,
+    can_edit, count, create, delete, desktop_visible, failed, flush_ready, get, undo_remaining, init_preview, list,
     pinned_count, preload, retry, set_color, set_pinned, status,
     toggle_desktop_visible, undo_delete, update_text,
 };

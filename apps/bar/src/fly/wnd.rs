@@ -225,6 +225,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             } else { InvalidateRect(hw, null(), 0); }
         }
         FLY_DISMISS => close(),
+        WM_KILLFOCUS if k == Kind::Start && asks_power() => {
+            panel_keys::power_prompt(None);
+            InvalidateRect(hw, null(), 0);
+        }
         WM_KILLFOCUS if k == Kind::Notes => {
             notes_panel::on_kill_focus(hw);
             return 0;

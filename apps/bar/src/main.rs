@@ -94,6 +94,7 @@ mod clock_width;
 mod appmenu;
 mod launch;
 mod snap;
+mod window_picker;
 mod jump; // the apps' own jump lists in the right-click menu
 mod bar_state;
 mod layout_state;
@@ -125,7 +126,7 @@ use events::*;
 pub(crate) use clock::*;
 use appmenu::*;
 pub(crate) use launch::*;
-pub(crate) use snap::*;
+use snap::{snap_proc, win_num};
 pub(crate) use bar_state::*;
 use layout_state::*;
 use bar_click::*;

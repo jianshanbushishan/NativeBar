@@ -87,9 +87,10 @@ fn task_windows(buttons: &[Btn], pid: impl Fn(HWND) -> u32) -> Vec<(HWND, u32)> 
 /// Terminal action for both physical Win+Tab and the injected touchpad gesture.
 /// Never send that chord back through the hook, even if Explorer comes back.
 pub(crate) unsafe fn task_picker() {
+    if startup::standalone() && crate::window_picker::tasks() { return; }
     let wins = BTNS.with_borrow(|b| task_windows(b, |w| pid_of(w)));
     let cx = tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW);
-    task_page(cx, wins, 0, false);
+    task_page(cx, wins, 0, false, startup::standalone().then(workspaces::generation));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +106,7 @@ fn task_rows(total: usize, start: usize, room: i32) -> Vec<TaskRow> {
     rows
 }
 
-unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool) {
+unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool, generation: Option<u64>) {
     let room = (barmon::height() - bar_h()) * 100 / crate::sc(100).max(1);
     let manage = startup::standalone() && !moving;
     let mut rows = task_rows(wins.len(), start, if manage { room - 80 } else { room });
@@ -160,14 +161,15 @@ unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool)
         match rows.get(i) {
             Some(&TaskRow::Window(index)) => {
                 let (w, owner) = wins[index];
-                if pid_of(w) == owner && buttons::model::target(w).is_some() {
+                if pid_of(w) == owner && buttons::model::target(w).is_some()
+                    && generation.is_none_or(|g| workspaces::visible_at((w, owner), g)) {
                     if moving { workspaces::menu(cx, Some((w, owner))); }
                     else { bring(w); }
                 }
             }
-            Some(&TaskRow::Page(to)) => task_page(cx, wins, to, moving),
+            Some(&TaskRow::Page(to)) => task_page(cx, wins, to, moving, generation),
             Some(TaskRow::Desktops) => workspaces::menu(cx, None),
-            Some(TaskRow::Move) => task_page(cx, wins, 0, true),
+            Some(TaskRow::Move) => task_page(cx, wins, 0, true, generation),
             None => {}
         }
     });

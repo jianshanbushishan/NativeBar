@@ -185,7 +185,9 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
         let action = state.mode_action(mode);
         if let Some(enable) = action { state.bind(button_id(mode), StudioAction::SetWindowsMode(mode, enable)); }
         let (name, description) = copy(mode, lang);
-        let tag = status_label(mode, status, state.modes.lite, lang);
+        let tag = if mode == Mode::Shell && status == Status::On && state.modes.recovery.as_ref().is_some_and(|r| r.once) {
+            t!(@lang lang, "Once", "仅一次")
+        } else { status_label(mode, status, state.modes.lite, lang) };
         let tag_w = ctx.cv.measure(tag, m.font_caption, 600, 0, false).0 + m.px(14);
         let indent = if mode.requires_lite() { m.px(18) } else { 0 };
         let body_w = (width - indent - button_w - m.pad_card).max(1);

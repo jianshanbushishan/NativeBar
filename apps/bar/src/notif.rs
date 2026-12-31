@@ -1,4 +1,4 @@
-//! The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses them.
+//! Calendar notifications (#126): local reminders, standalone tray balloons and Windows toasts.
 //! The calls wait, so they run in a thread; the flyout paints the last answer.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}};
@@ -19,7 +19,7 @@ pub const ROWS: usize = 3;
 /// None: not read yet or Windows does not let us.
 pub static LIST: Mutex<Option<Vec<Note>>> = Mutex::new(None);
 
-/// Synthetic IDs >= 0x8000_0000 identify local NativeBar alerts (To-Do reminders, Pomodoro completion).
+/// Synthetic IDs >= 0x8000_0000 identify in-memory alerts. Never pass them to Windows.
 const LOCAL_ID_BASE: u32 = 0x8000_0000;
 const LOCAL_MAX: usize = 32;
 static LOCAL: Mutex<Vec<Note>> = Mutex::new(Vec::new());
@@ -52,9 +52,95 @@ pub fn push_local(app: String, text: String) {
     }
 }
 
-/// Merged notification list: local NativeBar alerts first, followed by Windows toast notifications.
+// Classic NIF_INFO messages are addressed directly to this tray. They need no
+// Windows toast access. Keep a separate quota so bursts cannot evict reminders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BalloonSource {
+    FileBrowser,
+    Guid([u8; 16]),
+    Icon { pid: u32, hwnd: usize, uid: u32 },
+}
+
+struct Balloon {
+    source: BalloonSource,
+    at: Instant,
+    note: Note,
+    pending: bool,
+}
+
+struct Balloons {
+    rows: Vec<Balloon>,
+    checking: bool,
+}
+
+static BALLOONS: Mutex<Balloons> = Mutex::new(Balloons { rows: Vec::new(), checking: false });
+
+impl Balloons {
+    fn record(&mut self, source: BalloonSource, mut note: Note, at: Instant, pending: bool) -> bool {
+        // Repeated NIM_MODIFY frames sometimes resend the same balloon.
+        if self.rows.iter().any(|b| b.source == source && b.note.app == note.app && b.note.text == note.text
+            && at.saturating_duration_since(b.at) < Duration::from_secs(6)) {
+            return false;
+        }
+        note.id = LOCAL_NEXT_ID.fetch_add(1, Relaxed) | LOCAL_ID_BASE;
+        self.rows.insert(0, Balloon { source, at, note, pending });
+        self.rows.truncate(LOCAL_MAX);
+        true
+    }
+
+    fn publish(&mut self, allowed: bool, fresh: &mut Vec<Note>) -> bool {
+        self.checking = false;
+        let before = fresh.len();
+        for b in &mut self.rows {
+            if std::mem::take(&mut b.pending) && allowed && fresh.len() < ROWS {
+                fresh.push(b.note.clone());
+            }
+        }
+        fresh.len() != before
+    }
+
+    // Empty NIF_INFO withdraws the pop-up, including one waiting on a Shell
+    // query or the bar's TOAST message. Keep the received message in history.
+    fn withdraw(&mut self, source: BalloonSource, fresh: &mut Vec<Note>) {
+        for b in self.rows.iter_mut().filter(|b| b.source == source) {
+            b.pending = false;
+            fresh.retain(|n| n.id != b.note.id);
+        }
+    }
+
+    fn remove(&mut self, id: Option<u32>, fresh: &mut Vec<Note>) {
+        let keep = |n: &Note| n.id < LOCAL_ID_BASE || id.is_some_and(|id| id != n.id);
+        self.rows.retain(|b| keep(&b.note));
+        fresh.retain(keep);
+    }
+}
+
+/// Save synchronously in arrival order. Only the pop-up needs the Shell state
+/// query, which can call back into our tray window. Never wait for it here.
+pub(crate) fn push_balloon(source: BalloonSource, note: Option<Note>) {
+    let Some(note) = note else {
+        BALLOONS.lock().unwrap().withdraw(source, &mut FRESH.lock().unwrap());
+        return;
+    };
+    let pop = !crate::fly::any_open() && !crate::FULLSCREEN.load(Relaxed) && !crate::quiet::on();
+    let mut history = BALLOONS.lock().unwrap();
+    if !history.record(source, note, Instant::now(), pop) { return; }
+    LOCAL_GEN.fetch_add(1, Relaxed);
+    if !pop || history.checking { return; }
+    history.checking = crate::shared::spawn(|| {
+        let allowed = welcome();
+        let mut history = BALLOONS.lock().unwrap();
+        if history.publish(allowed, &mut FRESH.lock().unwrap()) {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
+        }
+    });
+    if !history.checking { history.rows[0].pending = false; }
+}
+
+/// Local rows stay available even when Windows denies notification access.
 pub fn merged_snapshot() -> Option<Vec<Note>> {
-    let local = LOCAL.lock().unwrap().clone();
+    let mut local = LOCAL.lock().unwrap().clone();
+    local.extend(BALLOONS.lock().unwrap().rows.iter().map(|b| b.note.clone()));
     let win = LIST.lock().unwrap().clone();
     match (local.is_empty(), win) {
         (true, None) => None,
@@ -203,45 +289,63 @@ impl DismissGuard {
 static LAST_SNAP: Mutex<Option<Snapshot>> = Mutex::new(None);
 static DISMISS_GUARD: Mutex<DismissGuard> = Mutex::new(DismissGuard::new());
 
-fn poll_due() -> bool { LAST_SNAP.lock().unwrap().as_ref().is_none_or(|s| s.due(stamp(), s.at.elapsed())) }
+fn poll_due() -> bool {
+    // A forced refresh may have started after this tick was queued.
+    LAST_SNAP.try_lock().is_ok_and(|last| last.as_ref().is_none_or(|s| s.due(stamp(), s.at.elapsed())))
+}
 
 fn refresh_list(force: bool, expected_epoch: Option<u64>) -> bool {
     let mut last = LAST_SNAP.lock().unwrap();
     if !force && last.as_ref().is_some_and(|s| !s.due(stamp(), s.at.elapsed())) { return false; }
     let epoch = expected_epoch.unwrap_or_else(|| DISMISS_GUARD.lock().unwrap().epoch());
     let Ok(raw_next) = read() else { return false; };
+    let files = stamp(); // never hold the UI-visible list lock across filesystem I/O
     let mut list = LIST.lock().unwrap();
     let Some(next) = DISMISS_GUARD.lock().unwrap().apply_read(epoch, Instant::now(), raw_next) else {
         return false;
     };
     let delay = Snapshot::next_delay(last.as_ref(), *list == next); // back off unrelated writes; sample after enumeration
     *list = next;
-    *last = Some(Snapshot { files: stamp(), at: Instant::now(), delay });
+    *last = Some(Snapshot { files, at: Instant::now(), delay });
     true
 }
 
 enum Job {
-    Tick,
     Open(Box<dyn FnOnce() + Send>),
     Dismiss(u64, Box<dyn FnOnce(&UserNotificationListener) + Send>),
 }
 
-/// Timer ticks share a cache. Opening the calendar and user actions force a read.
+struct Apartment(bool);
+
+impl Apartment {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 { unsafe { windows::Win32::System::Com::CoUninitialize() }; }
+    }
+}
+
+/// Opening the calendar and user actions force a read.
 fn run(job: Job) -> bool {
-    let force = !matches!(job, Job::Tick);
-    let Some(guard) = (if force { Some(BUSY.enter()) } else { BUSY.try_enter() }) else { return false };
+    let guard = BUSY.enter();
     crate::shared::spawn(move || {
         let _busy = guard;
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let _com = Apartment::enter();
         let (expected_epoch, on_opened) = match job {
-            Job::Tick => (None, None),
             Job::Open(done) => (None, Some(done)),
             Job::Dismiss(epoch, f) => {
-                if let Ok(l) = UserNotificationListener::Current() { f(&l); }
+                if let Ok(l) = UserNotificationListener::Current()
+                    && l.GetAccessStatus().is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed)
+                { f(&l); }
                 (Some(epoch), None)
             }
         };
-        if refresh_list(force, expected_epoch) {
+        if refresh_list(true, expected_epoch) {
             remember_list();
         }
         // Release the first frame even on access denial or a failed read.
@@ -249,7 +353,7 @@ fn run(job: Job) -> bool {
     })
 }
 
-pub fn refresh() { run(Job::Tick); }
+pub fn refresh() { poll(false); }
 
 pub fn opened(done: impl FnOnce() + Send + 'static) -> bool {
     remember_list();
@@ -311,6 +415,7 @@ fn mark_seen_in(seen: &mut Option<Seen>, listed: Option<&[Note]>, id: u32) {
 }
 
 pub fn mark_seen(id: u32) {
+    if id >= LOCAL_ID_BASE { return; }
     let list = LIST.lock().unwrap();
     mark_seen_in(&mut SEEN.lock().unwrap(), list.as_deref(), id);
 }
@@ -351,17 +456,30 @@ pub fn welcome() -> bool {
 /// or with "Do not disturb" on: the list has it all the same.
 // shortcut: asked every 4 s; Windows gives its own event only to packaged apps
 pub fn poll(pop: bool) {
-    // The opening read holds LAST_SNAP across WinRT. Skip a busy tick before
-    // poll_due takes that lock on the UI thread, so the calendar can still paint.
+    use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
+    // The shell and the open calendar share one pending probe. Check file
+    // metadata on a pool thread and only create a COM worker for actual reads.
+    unsafe extern "system" fn probe(_: PTP_CALLBACK_INSTANCE, data: *mut std::ffi::c_void) {
+        let (guard, pop) = *unsafe { Box::from_raw(data.cast::<(BusyGuard, bool)>()) };
+        if poll_due() { read_tick(guard, pop); }
+    }
     let Some(guard) = BUSY.try_enter() else { return };
-    if !poll_due() { return; } // skip spawning a COM worker thread when wpndatabase.db has not changed
+    let data = Box::into_raw(Box::new((guard, pop)));
+    if unsafe { TrySubmitThreadpoolCallback(Some(probe), data.cast(), std::ptr::null()) } == 0 {
+        // No callback owns the guard on submission failure. Let the next tick retry.
+        drop(unsafe { Box::from_raw(data) });
+    }
+}
+
+fn read_tick(guard: BusyGuard, pop: bool) {
     crate::shared::spawn(move || {
         let _busy = guard;
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let _com = Apartment::enter();
         if !refresh_list(false, None) { return; }
+        if !pop { remember_list(); return; }
         let new = LIST.lock().unwrap().as_ref().map(|v| fresh(&mut SEEN.lock().unwrap(), v)); // also without `pop`: what came meanwhile is no news later
         if let Some(new) = new {
-            if pop && !new.is_empty() && welcome() {
+            if !new.is_empty() && welcome() {
                 FRESH.lock().unwrap().extend(new.into_iter().take(ROWS));
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
             }
@@ -376,6 +494,7 @@ fn same_app(source: &str, window: &str) -> bool {
 }
 
 pub fn activate(id: u32) -> bool {
+    if id >= LOCAL_ID_BASE { return false; }
     let source = LIST.lock().unwrap().iter().flatten().find(|n| n.id == id).map(|n| n.aumid.clone());
     let Some(source) = source.filter(|s| !s.is_empty()) else { return false };
     let wins: Vec<_> = crate::BTNS.with_borrow(|b| b.iter().flat_map(|b| b.wins.iter().copied()).collect());
@@ -394,6 +513,7 @@ pub fn activate(id: u32) -> bool {
 pub fn dismiss(id: u32) {
     if id >= LOCAL_ID_BASE {
         LOCAL.lock().unwrap().retain(|n| n.id != id);
+        BALLOONS.lock().unwrap().remove(Some(id), &mut FRESH.lock().unwrap());
         LOCAL_GEN.fetch_add(1, Relaxed);
         return;
     }
@@ -410,6 +530,11 @@ pub fn dismiss(id: u32) {
 
 pub fn clear() {
     {
+        let mut history = BALLOONS.lock().unwrap();
+        if !history.rows.is_empty() { LOCAL_GEN.fetch_add(1, Relaxed); }
+        history.remove(None, &mut FRESH.lock().unwrap());
+    }
+    {
         let mut local = LOCAL.lock().unwrap();
         if !local.is_empty() {
             local.clear();
@@ -419,6 +544,7 @@ pub fn clear() {
     let (ids, epoch) = {
         let mut list = LIST.lock().unwrap();
         let ids: Vec<u32> = list.as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
+        if ids.is_empty() { return; } // a local-only clear must not touch the Windows notification store
         let epoch = DISMISS_GUARD.lock().unwrap().record_dismissed(&ids, Instant::now());
         (ids, epoch)
     };
@@ -433,6 +559,75 @@ pub fn clear() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tray_balloons_deduplicate_retries_per_source_and_go_silent_without_replaying() {
+        use super::*;
+        let mut history = Balloons { rows: vec![], checking: false };
+        let at = Instant::now();
+        let note = || Note { id: 0, aumid: String::new(), app: "Sync".into(), text: "Ready".into() };
+        let one = BalloonSource::Icon { pid: 1, hwnd: 2, uid: 3 };
+        let two = BalloonSource::Icon { pid: 1, hwnd: 4, uid: 3 };
+        assert!(history.record(one, note(), at, false)); // DND or a panel is open
+        assert!(!history.record(one, note(), at + Duration::from_secs(1), true));
+        assert!(history.record(two, note(), at + Duration::from_secs(2), true));
+        let mut fresh = Vec::new();
+        assert!(!history.publish(false, &mut fresh)); // fullscreen
+        assert!(!history.publish(true, &mut fresh));
+        assert!(history.record(one, note(), at + Duration::from_secs(6), true));
+        assert!(history.publish(true, &mut fresh));
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(history.rows.len(), 3);
+        let id = fresh[0].id;
+        assert!(id >= LOCAL_ID_BASE && !activate(id));
+        history.remove(Some(id), &mut fresh);
+        assert!(fresh.is_empty());
+        assert_eq!(history.rows.len(), 2);
+    }
+
+    #[test]
+    fn withdrawing_a_balloon_cancels_only_that_sources_queued_popups() {
+        use super::*;
+        let mut history = Balloons { rows: vec![], checking: true };
+        let mut fresh = Vec::new();
+        let at = Instant::now();
+        let note = |text: &str| Note { id: 0, aumid: String::new(), app: "Sync".into(), text: text.into() };
+        let one = BalloonSource::Guid([1; 16]);
+        let two = BalloonSource::Guid([2; 16]);
+        assert!(history.record(one, note("Ready"), at, true));
+        assert!(history.record(two, note("Other"), at, true));
+        assert!(history.publish(true, &mut fresh));
+        assert!(history.record(one, note("Again"), at, true));
+        history.withdraw(one, &mut fresh);
+        assert!(!history.publish(true, &mut fresh));
+        assert_eq!(history.rows.len(), 3);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].text, "Other");
+    }
+
+    #[test]
+    fn balloon_history_and_popup_batch_are_bounded_and_clear_cancels_pending_alerts() {
+        use super::*;
+        let mut history = Balloons { rows: vec![], checking: false };
+        let at = Instant::now();
+        let note = |id: u32| Note { id, aumid: String::new(), app: "Test".into(), text: id.to_string() };
+        let source = BalloonSource::Guid([1; 16]);
+        for i in 0..=LOCAL_MAX as u32 {
+            assert!(history.record(source, note(i), at, true));
+        }
+        assert_eq!(history.rows.len(), LOCAL_MAX);
+        assert_eq!(history.rows.last().unwrap().note.text, "1");
+        let mut fresh = vec![note(7)];
+        assert!(history.publish(true, &mut fresh));
+        assert_eq!(fresh.len(), ROWS);
+        assert_eq!(fresh[1].text, LOCAL_MAX.to_string());
+        assert!(history.record(source, note(100), at, true));
+        history.remove(None, &mut fresh);
+        assert!(history.rows.is_empty());
+        assert!(!history.publish(true, &mut fresh));
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].id, 7);
+    }
+
     #[test]
     fn only_an_exact_nonempty_app_id_can_route_a_toast() {
         assert!(super::same_app("Mail!App", "mail!app"));
@@ -624,6 +819,16 @@ mod tests {
         let after = merged_snapshot().unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, 7);
+        // Only a local balloon remains when Windows does not share toasts.
+        *LIST.lock().unwrap() = None;
+        let balloon = Note { id: 0, aumid: String::new(), app: "Sync".into(), text: "Ready".into() };
+        assert!(BALLOONS.lock().unwrap().record(BalloonSource::Guid([1; 16]), balloon, Instant::now(), false));
+        let only = merged_snapshot().unwrap();
+        assert_eq!(only.len(), 1);
+        assert_ne!(only[0].id, id);
+        assert_eq!(only[0].text, "Ready");
+        clear();
+        assert!(merged_snapshot().is_none());
         *LIST.lock().unwrap() = prev_win;
     }
 

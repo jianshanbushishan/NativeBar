@@ -196,20 +196,52 @@ pub(super) unsafe fn dropped_files(hd: HDROP) -> Vec<String> {
         .collect()
 }
 
-/// The program the app button `h` stands for and the arguments its shortcut passes:
-/// a pin's target, or the exe of the button's window. None for anything that is not an app button.
-fn button_app(h: i32) -> Option<(String, String)> {
+/// Resolve both shortcuts and process image paths on the shell worker.
+enum DropApp {
+    Pin(Vec<u16>),
+    Window { hwnd: usize, pid: u32 },
+}
+
+fn button_app(h: i32) -> Option<DropApp> {
     if h < 1 {
         return None;
     }
     let (pin, window) = BTNS.with_borrow(|b| b.get(h as usize).map(|btn| (btn.pin, btn.wins.first().copied())))?;
     if let Some(i) = pin {
-        let (lnk, args) = PINS.with_borrow(|p| p.get(i).map(|p| (p.lnk.clone(), p.args.clone())))?;
-        // Never launch the icon provider of a namespace shortcut. Release both borrows before calling COM.
-        let exe = unsafe { activate::direct_link_path(&lnk) }.unwrap_or_default();
-        return Some((exe, args));
+        return PINS.with_borrow(|p| p.get(i).map(|p| DropApp::Pin(p.lnk.clone())));
     }
-    window.map(|w| (unsafe { exe_of(w) }, String::new()))
+    window.map(|w| DropApp::Window { hwnd: w as usize, pid: unsafe { pid_of(w) } })
+}
+
+fn open_drop(app: DropApp, files: Vec<String>) {
+    let (exe, args) = match app {
+        // Never launch the icon provider of a namespace shortcut.
+        DropApp::Pin(lnk) => unsafe { activate::direct_link_path(&lnk) }.unwrap_or_default(),
+        DropApp::Window { hwnd, pid } => {
+            if pid == 0 { return; }
+            let Some(exe) = nativebar_common::proc::exe_path(pid) else { return; };
+            // Discard stale drops if the window disappeared or changed owners in the queue.
+            if unsafe { pid_of(hwnd as HWND) } != pid { return; }
+            (exe, String::new())
+        }
+    };
+    let selected = crate::file_browser::cached().is_some_and(|b| b.matches(&exe.to_lowercase()));
+    let manager = dropopen::manager(&exe, startup::standalone(), selected);
+    let namespace = startup::standalone() && (exe.eq_ignore_ascii_case(i18n::THIS_PC)
+        || exe.eq_ignore_ascii_case("shell:RecycleBinFolder"));
+    match dropopen::plan(&exe, manager || namespace) {
+        dropopen::Plan::Open => { nativebar_common::launch::open_files_with(&exe, &args, &files); }
+        dropopen::Plan::Folders => {
+            for path in files.iter().filter(|f| std::path::Path::new(f).is_dir()) {
+                if manager && (!selected || !args.is_empty()) {
+                    nativebar_common::launch::open_files_with(&exe, &args, std::slice::from_ref(path));
+                } else {
+                    unsafe { activate::open(&wide(path)); }
+                }
+            }
+        }
+        dropopen::Plan::Nothing => {}
+    }
 }
 
 /// `files` dropped on the button `h` of the bar `hwnd` (that bar's hit test): Start adds them to Start, an app's button has
@@ -220,16 +252,13 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
     }
     if h == 0 {
         fly::start_pin_files(files);
-    } else if let Some((exe, args)) = button_app(h) {
+    } else if let Some(app) = button_app(h) {
         // the app that starts from here must be allowed to come to the front, the bar never holds the foreground
         AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
-        match dropopen::plan(&exe, false) {
-            dropopen::Plan::Open => {
-                nativebar_common::launch::open_files_with(&exe, &args, &files);
-            }
-            dropopen::Plan::Folders => files.iter().filter(|f| std::path::Path::new(f).is_dir()).for_each(|f| activate::open(&wide(f))),
-            dropopen::Plan::Nothing => {}
-        }
+        // Resolving a shortcut and testing a disconnected directory can block.
+        static DROPS: crate::shared::StaWorker<(DropApp, Vec<String>), ()> = crate::shared::StaWorker::new(
+            std::time::Duration::from_secs(2), || (), |_, (app, paths), _| open_drop(app, paths));
+        DROPS.submit((app, files));
     } else if h < 1 && can_edit_shortcuts() {
         files.iter().for_each(|f| pin_exe(f, ""));
         refresh_buttons();
