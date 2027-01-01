@@ -32,7 +32,7 @@ pub(crate) fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monit
 const CLASS_CAPACITY: usize = 64;
 
 pub(super) fn is_desktop_class(name: &str) -> bool {
-    matches!(name, "Progman" | "WorkerW" | crate::shell_desktop::CLASS)
+    matches!(name, "Progman" | "WorkerW")
 }
 
 unsafe fn window_class(w: HWND) -> String {
@@ -309,14 +309,13 @@ mod cover_tests {
 
     #[test]
     fn focus_on_a_spanning_desktop_preserves_an_uncovered_game() {
-        for name in [crate::shell_desktop::CLASS, "Progman", "WorkerW"] {
+        for name in ["Progman", "WorkerW"] {
             assert!(name.encode_utf16().count() < CLASS_CAPACITY);
             // MonitorFromWindow may assign the desktop to the game's monitor
             // even if the user clicked an empty spot on the other display.
             assert!(keeps_fullscreen(false, is_desktop_class(name), true, false));
             assert!(!keeps_fullscreen(false, is_desktop_class(name), true, true));
         }
-        assert!(!is_desktop_class("NativeBarShellD"));
     }
 
     #[test]

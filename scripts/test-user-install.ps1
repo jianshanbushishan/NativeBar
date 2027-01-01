@@ -26,6 +26,18 @@ $mock | Add-Member ScriptMethod DeleteTask {
     $state.tasks.Remove($name)
 }
 function Initialize-NativeBarWindows {}
+function Get-NativeBarSignInValue($name) {
+    if ($name -eq 'Shell') { return $state.signIn }
+    if ($name -eq 'NativeBar.PreviousShell') { return $state.backup }
+    throw "Unexpected sign-in value $name"
+}
+$probe = 'Local\NativeBar-Test-' + [Guid]::NewGuid().ToString('N')
+$owner = [Threading.Mutex]::new($false, $probe)
+try {
+    if (!(Test-NativeBarPreviousOwner $probe)) { throw 'Missed a running owner' }
+} finally { $owner.Dispose() }
+if (Test-NativeBarPreviousOwner $probe) { throw 'Leaked an owner handle' }
+function Test-NativeBarPreviousOwner($name) { return $name -eq $state.owner }
 function Get-NativeBarLiteBackups($hive) {
     if ($state.fault -eq 'registry') { throw 'Cannot read Lite backups' }
     return $state.backups[$hive]
@@ -119,6 +131,34 @@ try {
     Invoke-NativeBarDeployment $dest $source $false $mock
     Assert-NativeBarPair 'v2'
     $stops = $state.stops
+    foreach ($name in $components) {
+        $state.signIn = '"' + "$dest\$name.exe" + '" --option'
+        Test-NativeBarFailure 'restore Explorer'
+        Test-NativeBarFailure 'restore Explorer' $mock $true
+    }
+    $state.signIn = 'explorer.exe'
+    foreach ($stateName in 'v1:absent','v1:absent:once') {
+        $state.backup = $stateName
+        Test-NativeBarFailure 'restore Explorer'
+    }
+    $state.backup = $null
+    foreach ($name in 'Local\NativeBar.Shell.Session.v1','Local\NativeBar.Shell.Surfaces.v1') {
+        $state.owner = $name
+        Test-NativeBarFailure 'previous desktop'
+        Test-NativeBarFailure 'previous desktop' $mock $true
+    }
+    $state.owner = $null
+    # A pending Setup record must prevent even the ZIP recovery path.
+    [IO.File]::WriteAllText("$dest\.pending.json", '{}')
+    foreach ($suffix in 'recovery','preparing','committed','staging') {
+        $path = "$dest\NativeBar.$suffix"
+        if ($suffix -eq 'staging') { $null = [IO.Directory]::CreateDirectory($path) }
+        else { [IO.File]::WriteAllText($path, 'pending') }
+        Test-NativeBarFailure 'original installer'
+        Test-NativeBarFailure 'original installer' $mock $true
+        Remove-Item -LiteralPath $path
+    }
+    [IO.File]::Delete("$dest\.pending.json")
     $state.backups.CurrentUser = 'NativeStart','NativeExplorer'
     Test-NativeBarFailure 'Restore Windows Start' $mock $true
     $state.backups.CurrentUser = 'NativeExplorer'

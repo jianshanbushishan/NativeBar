@@ -151,9 +151,17 @@ fn is_shell_cmdline(c: &str) -> bool {
     split_exe(c).is_some_and(|(exe, rest)| is_explorer(exe) && is_shell_args(rest))
 }
 
-/// Pids of the explorer.exe processes that are a shell.
+/// Recovery must leave other interactive sessions and folder windows alone.
 pub fn shell_explorers() -> Vec<u32> {
-    pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
+    fn session(pid: u32) -> Option<u32> {
+        let mut id = 0;
+        (unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut id) } != 0).then_some(id)
+    }
+    let Some(current) = session(std::process::id()) else { return Vec::new() };
+    let explorer = crate::launch::system_program("explorer.exe");
+    pids("explorer.exe").into_iter().filter(|&p| session(p) == Some(current)
+        && exe_path(p).is_some_and(|path| path.eq_ignore_ascii_case(&explorer))
+        && cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
 }
 
 /// How many shell Explorers were ended.
@@ -211,9 +219,8 @@ pub fn current_working_set_mb() -> f32 {
 /// that is the session's own token (`launch`): under the old `runas /trustlevel` one Explorer was a shell that never showed
 /// a Store app, so after uninstalling NativeBar Start and Settings did not open until a restart.
 pub fn start_shell_explorer() -> std::io::Result<()> {
-    // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
-    pids("ShellAppRuntime.exe").into_iter().for_each(kill);
-    crate::launch::executable_args(std::path::Path::new(r"C:\Windows\explorer.exe"), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
+    let explorer = crate::launch::system_program("explorer.exe");
+    crate::launch::executable_args(std::path::Path::new(&explorer), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
 }
 
 #[cfg(test)]

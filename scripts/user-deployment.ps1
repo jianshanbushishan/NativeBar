@@ -20,13 +20,18 @@ function Get-NativeBarTask($folder, $name) {
     }
 }
 
+function Test-NativeBarSetupPending($root) {
+    foreach ($suffix in 'recovery','preparing','committed','staging') {
+        if (Test-Path -LiteralPath "$root\NativeBar.$suffix") { return $true }
+    }
+    return $false
+}
+
 function Get-NativeBarMachineConflict($folder) {
     $machine = [Environment]::GetFolderPath('ProgramFiles')
     $warning = 'Machine installation detected. Remove it once using the original administrator setup before installing this user copy. No changes made.'
-    foreach ($suffix in 'recovery','preparing','committed','staging') {
-        if (Test-Path -LiteralPath "$machine\NativeBar.$suffix") {
-            return 'Finish recovery in the original machine installer first.'
-        }
+    if (Test-NativeBarSetupPending $machine) {
+        return 'Finish recovery in the original machine installer first.'
     }
     foreach ($component in $components) {
         if (Test-Path -LiteralPath "$machine\NativeBar\$component.exe") { return $warning }
@@ -298,7 +303,32 @@ function Get-NativeBarLiteBackups($hive) {
     } finally { $base.Dispose() }
 }
 
+function Get-NativeBarSignInValue($name) {
+    $key = 'HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    return [Microsoft.Win32.Registry]::GetValue($key, $name, $null)
+}
+
+function Test-NativeBarPreviousOwner($name) {
+    $handle = $null
+    try {
+        return [Threading.Mutex]::TryOpenExisting($name, [ref]$handle)
+    } finally { if ($handle) { $handle.Dispose() } }
+}
+
 function Invoke-NativeBarDeployment($dir, $payload, $remove, $folder) {
+    $command = Get-NativeBarSignInValue 'Shell'
+    $backup = Get-NativeBarSignInValue 'NativeBar.PreviousShell'
+    foreach ($name in $components) {
+        if ($backup -cin 'v1:absent','v1:absent:once' -or
+            $command -match ('^\s*"?' + [regex]::Escape("$dir\$name.exe") + '("|\s|$)')) {
+            throw 'Use the previous version to restore Explorer as your sign-in shell, then sign out and back in.'
+        }
+    }
+    foreach ($owner in 'Local\NativeBar.Shell.Session.v1','Local\NativeBar.Shell.Surfaces.v1') {
+        if (Test-NativeBarPreviousOwner $owner) {
+            throw 'The previous desktop is still running. Sign out and back in before continuing.'
+        }
+    }
     if ($remove) {
         $backups = Get-NativeBarLiteBackups CurrentUser
         if ($backups -contains 'NativeStart') {
@@ -324,6 +354,10 @@ function Invoke-NativeBarDeployment($dir, $payload, $remove, $folder) {
             ((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Refusing redirected path $path"
         }
+    }
+    # Never let a ZIP rollback or update overwrite Setup's pending file pair.
+    if (Test-NativeBarSetupPending $dir) {
+        throw 'Finish recovery with the original installer first.'
     }
     $marker = "$dir\.nativebar-user"
     $journal = "$dir\.pending.json"

@@ -12,55 +12,15 @@ fn studio_can_record_an_existing_binding_and_resolve_the_conflict() {
     use super::{hook_shortcuts::recorded_chord, sc::{self, Action::*, MOD_ALT, MOD_CONTROL, MOD_WIN, Shortcut}};
     let mut table = sc::defaults();
     let key = ShellQuick.default();
-    let pressed = recorded_chord(&table, key.mods, key.vk, true).unwrap();
+    let pressed = recorded_chord(&table, key.mods, key.vk).unwrap();
     assert_eq!(sc::conflict_for(ShellSearch, Shortcut::unpack(pressed.pack()), &table, false), Some(ShellQuick));
     let custom = Shortcut::new(MOD_CONTROL | MOD_ALT, b'J' as u32);
     table[ShellQuick as usize] = custom;
-    assert_eq!(recorded_chord(&table, custom.mods, custom.vk, false), Some(custom));
-    assert_eq!(recorded_chord(&table, key.mods, key.vk, true), None);
+    assert_eq!(recorded_chord(&table, custom.mods, custom.vk), Some(custom));
+    assert_eq!(recorded_chord(&table, key.mods, key.vk), None);
     table[ShellQuick as usize] = sc::NONE;
-    assert_eq!(recorded_chord(&table, custom.mods, custom.vk, true), None);
-    assert_eq!(recorded_chord(&table, MOD_WIN, VK_LWIN as u32, true), None);
-    for vk in [b'Q' as u32, b'0' as u32] {
-        assert_eq!(recorded_chord(&table, MOD_WIN, vk, true), Some(Shortcut::new(MOD_WIN, vk)));
-        assert_eq!(recorded_chord(&table, MOD_WIN, vk, false), None);
-    }
-    table[ShellSearch as usize] = sc::NONE;
-    assert_eq!(recorded_chord(&table, MOD_WIN, b'Q' as u32, true), None);
-}
-
-#[test]
-fn window_chords_are_standalone_only_and_obey_recording_and_existing_overrides() {
-    use super::{hook_shortcuts::recorded_chord, sc::{self, Action::*, MOD_CONTROL, MOD_WIN, Shortcut}};
-    use crate::snap::shortcut;
-    let mut table = sc::defaults();
-    for (a, label) in [
-        (ShellSnapLeft, "Win+Left"), (ShellSnapRight, "Win+Right"),
-        (ShellMaximize, "Win+Up"), (ShellRestore, "Win+Down"),
-        (ShellMonitorLeft, "Win+Shift+Left"), (ShellMonitorRight, "Win+Shift+Right"),
-        (ShellMinimizeAll, "Win+M"), (ShellMinimizeOthers, "Win+Home"), (ShellLayouts, "Win+Z"),
-    ] {
-        let key = a.default();
-        assert_eq!(key.format(), label);
-        assert_eq!(shortcut(&table, key.mods, key.vk, false), None);
-        assert_eq!(shortcut(&table, key.mods, key.vk, true), Some(a as usize));
-        assert_eq!(recorded_chord(&table, key.mods, key.vk, true), Some(key));
-        table[ShellOpenFiles as usize] = key;
-        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
-        table[ShellOpenFiles as usize] = ShellOpenFiles.default();
-        let custom = Shortcut::new(MOD_CONTROL, 0x74);
-        table[a as usize] = custom;
-        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
-        assert_eq!(shortcut(&table, custom.mods, custom.vk, true), Some(a as usize));
-        assert_eq!(shortcut(&table, custom.mods, custom.vk, false), None);
-        table[a as usize] = sc::NONE;
-        assert_eq!(shortcut(&table, custom.mods, custom.vk, true), None);
-        assert_eq!(shortcut(&table, key.mods, key.vk, true), None);
-        table[a as usize] = key;
-    }
-    for arrow in [0x25, 0x27] {
-        assert_eq!(shortcut(&table, MOD_CONTROL | MOD_WIN, arrow, true), None);
-    }
+    assert_eq!(recorded_chord(&table, custom.mods, custom.vk), None);
+    assert_eq!(recorded_chord(&table, MOD_WIN, VK_LWIN as u32), None);
 }
 
 #[test]
@@ -365,13 +325,10 @@ fn shell_hotkeys_follow_config_including_terminal() {
     assert_eq!(match_shell_hook(&off, MOD_WIN, b'T' as u32), None);
 
     use super::hook_match::owns_shell_hook;
-    assert!(!owns_shell_hook(ShellHook::Files, true, false));
-    assert!(owns_shell_hook(ShellHook::Files, true, true));
-    for standalone in [false, true] {
-        assert!(owns_shell_hook(ShellHook::Files, false, standalone));
-        assert!(owns_shell_hook(ShellHook::Desktop, true, standalone));
-        assert!(owns_shell_hook(ShellHook::Terminal, true, standalone));
-    }
+    assert!(!owns_shell_hook(ShellHook::Files, true));
+    assert!(owns_shell_hook(ShellHook::Files, false));
+    assert!(owns_shell_hook(ShellHook::Desktop, true));
+    assert!(owns_shell_hook(ShellHook::Terminal, true));
     custom[Action::ShellOpenFiles as usize] = Shortcut::new(MOD_CONTROL | MOD_ALT, b'E' as u32);
     assert_eq!(match_shell_hook(&custom, MOD_WIN, b'E' as u32), None);
     assert_eq!(match_shell_hook(&custom, MOD_CONTROL | MOD_ALT, b'E' as u32), Some(ShellHook::Files));
@@ -393,7 +350,7 @@ fn show_desktop_shortcut_picks_primary_only_when_opted_in() {
     for (table, cur, vk) in [(&t, MOD_WIN, b'D' as u32), (&remap, MOD_CONTROL | MOD_SHIFT, b'M' as u32)] {
         let hook = match_shell_hook(table, cur, vk);
         assert_eq!(hook, Some(ShellHook::Desktop));
-        assert!(owns_shell_hook(hook.unwrap(), true, false));
+        assert!(owns_shell_hook(hook.unwrap(), true));
     }
     assert_eq!(match_shell_hook(&remap, MOD_WIN, b'D' as u32), None); // remapped away: Win+D is not ours
     let mut off = t;
@@ -427,11 +384,11 @@ fn panel_keys_leave_win_g_alone_and_yield_to_explorer_and_remaps() {
     use super::hook_match::{SystemKey::Panel, system_key};
     use crate::i18n::shortcuts::{self as sc, Action, Shortcut};
     let mut table = sc::ALL.map(|a| a.default());
-    let panel_key = |table: &sc::Table, mods, vk, explorer| system_key(table, mods, vk, false, explorer).is_some();
+    let panel_key = |table: &sc::Table, mods, vk, explorer| system_key(table, mods, vk, explorer).is_some();
     assert!(!panel_key(&table, sc::MOD_WIN, 0x47, false));
     assert!(!panel_key(&table, sc::MOD_WIN, 0x47, true));
     for key in [0x41, 0x4E, 0x50] {
-        assert_eq!(system_key(&table, sc::MOD_WIN, key, true, true), Some(Panel(key as usize)));
+        assert_eq!(system_key(&table, sc::MOD_WIN, key, false), Some(Panel(key as usize)));
         assert!(panel_key(&table, sc::MOD_WIN, key, false), "key {key:#x} should match without Explorer");
         assert!(!panel_key(&table, sc::MOD_WIN, key, true), "key {key:#x} should yield to Explorer");
         assert!(!panel_key(&table, sc::MOD_WIN | sc::MOD_SHIFT, key, false));
@@ -445,7 +402,7 @@ fn panel_keys_leave_win_g_alone_and_yield_to_explorer_and_remaps() {
 }
 
 #[test]
-fn standalone_system_keys_follow_remaps_and_disable_without_stealing_regular_windows_defaults() {
+fn system_keys_follow_remaps_and_disable_without_stealing_regular_windows_defaults() {
     use super::hook_match::{SystemKey::*, system_key};
     use crate::i18n::shortcuts::{self as sc, Action::*, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut};
     for (action, vk, effect) in [
@@ -454,38 +411,14 @@ fn standalone_system_keys_follow_remaps_and_disable_without_stealing_regular_win
         (ShellQuick, 0x41, Panel(0x41)), (ShellNotifications, 0x4E, Panel(0x4E)), (ShellProject, 0x50, Panel(0x50)),
     ] {
         let mut t = sc::defaults();
-        assert_eq!(system_key(&t, MOD_WIN, vk, false, true), None);
-        for explorer in [false, true] {
-            assert_eq!(system_key(&t, MOD_WIN, vk, true, explorer), Some(effect));
-            assert_eq!(system_key(&t, MOD_WIN | MOD_SHIFT, vk, true, explorer), None);
-        }
+        assert_eq!(system_key(&t, MOD_WIN, vk, true), None);
         t[action as usize] = Shortcut::new(MOD_CONTROL | MOD_SHIFT, 0x46);
-        assert_eq!(system_key(&t, MOD_WIN, vk, true, false), None);
-        assert_eq!(system_key(&t, MOD_CONTROL | MOD_SHIFT, 0x46, true, false), Some(effect));
+        assert_eq!(system_key(&t, MOD_WIN, vk, false), None);
+        assert_eq!(system_key(&t, MOD_CONTROL | MOD_SHIFT, 0x46, false), Some(effect));
         t[action as usize] = sc::NONE;
-        assert_eq!(system_key(&t, MOD_WIN, vk, true, false), None);
-        assert_eq!(system_key(&t, MOD_CONTROL | MOD_SHIFT, 0x46, true, false), None);
+        assert_eq!(system_key(&t, MOD_WIN, vk, false), None);
+        assert_eq!(system_key(&t, MOD_CONTROL | MOD_SHIFT, 0x46, false), None);
     }
-}
-
-#[test]
-fn search_alias_and_tenth_button_yield_to_user_bindings() {
-    use super::hook_match::{SystemKey, system_key};
-    use crate::i18n::shortcuts::{self as sc, Action, MOD_WIN, Shortcut};
-    let mut t = sc::defaults();
-    for (vk, expected) in [(0x51, SystemKey::Search), (0x30, SystemKey::TenthButton)] {
-        assert_eq!(system_key(&t, MOD_WIN, vk, false, false), None);
-        assert_eq!(system_key(&t, MOD_WIN, vk, true, false), Some(expected));
-        t[Action::BarToggle as usize] = Shortcut::new(MOD_WIN, vk);
-        assert_eq!(system_key(&t, MOD_WIN, vk, true, false), None);
-    }
-    for key in [sc::NONE, Shortcut::new(MOD_WIN, 0x46)] {
-        t[Action::ShellSearch as usize] = key;
-        assert_eq!(system_key(&t, MOD_WIN, 0x51, true, false), None);
-    }
-    t[Action::ShellSearch as usize] = Action::ShellSearch.default();
-    t[Action::BarToggle as usize] = Action::ShellSearch.default();
-    assert_eq!(system_key(&t, MOD_WIN, 0x53, true, true), None);
 }
 
 #[test]

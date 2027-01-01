@@ -50,7 +50,11 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
             return;
         }
         3 => {
-            crate::file_browser::reveal(path);
+            // Explorer activation can block. Keep it off the menu thread and
+            // independent of the worker that launches pinned apps.
+            static REVEAL: crate::shared::StaWorker<String, ()> = crate::shared::StaWorker::new(
+                std::time::Duration::from_secs(2), || (), |_, path, _| nativebar_common::reveal(&path));
+            REVEAL.submit(path.to_owned());
         }
         4 => {
             check.pick();

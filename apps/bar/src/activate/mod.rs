@@ -9,7 +9,7 @@ mod focus;
 mod launch;
 
 pub(crate) use focus::{force_fg, clear_toggle, toggle_window, minimize, bring, bring_fast, click_group, key_input, tap_e8, masked_release};
-pub(crate) use launch::{LAUNCH_READY, finish_launch, launches_done, launch_pin, close_window, direct_link_path, shift_click, launch_instance, open, activate_request, activate_here, browse_desktop};
+pub(crate) use launch::{LAUNCH_READY, finish_launch, launches_done, launch_pin, close_window, direct_link_path, shift_click, launch_instance, open, activate_request, activate_here};
 #[cfg(test)]
 use launch::{instance_click, direct_app, packaged, shortcut_target_id};
 

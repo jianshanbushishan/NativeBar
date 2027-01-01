@@ -28,16 +28,6 @@ try {
         $result.message = "Per-user destination $destination. Standard-user logon tasks NativeBar.$userSid and NativeBarHost.$userSid with no delay. HKCU Run fallback. $conflict"
     } else {
         if ($conflict) { throw $conflict }
-        $winlogon = 'HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        $shell = '"' + (Join-Path $destination 'NativeBarHost.exe') + '" --shell'
-        $session = $null
-        try {
-            if ([Threading.Mutex]::TryOpenExisting('Local\NativeBar.Shell.Session.v1', [ref]$session) -or
-                $null -ne [Microsoft.Win32.Registry]::GetValue($winlogon, 'NativeBar.PreviousShell', $null) -or
-                $shell -eq [Microsoft.Win32.Registry]::GetValue($winlogon, 'Shell', $null)) {
-                throw 'Restore the shell in NativeBar Studio and sign out and back in first.'
-            }
-        } finally { if ($session) { $session.Dispose() } }
         $logon = Invoke-NativeBarDeployment $destination (Join-Path $root 'payload') ($Mode -eq 'Remove') $folder
         $result.message = "$Mode succeeded for current user at $destination. $logon"
     }

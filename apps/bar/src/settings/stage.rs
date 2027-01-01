@@ -17,10 +17,7 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
 
     let restore_id = 30u32;
     let armed = state.armed_confirm == Some(restore_id);
-    let restore_label = if crate::startup::standalone() {
-        if armed { t!("Confirm this session only", "确认仅本次切回") }
-        else { t!("Explorer this session", "仅本次切回 Explorer") }
-    } else if armed {
+    let restore_label = if armed {
         t!("Click again to restore & exit", "再次点击确认恢复并退出")
     } else {
         t!("Pause & Restore Taskbar", "暂停并恢复原生任务栏")

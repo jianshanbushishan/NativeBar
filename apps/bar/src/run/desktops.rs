@@ -47,7 +47,6 @@ pub(super) fn switch_desktop(target: usize, with_win: bool) {
 /// current one marked, a click goes there), then a new desktop, closing this one and Task View, through Windows' own
 /// shortcuts. Moving a window to another desktop is in Task View itself.
 pub(crate) unsafe fn desktops_menu(x: i32) {
-    if startup::standalone() { return workspaces::menu(x, None); }
     let (cur, count) = desktops().map_or((0, 1), |(c, n)| (c, n.clamp(1, 9)));
     let mut items: Vec<fly::MItem> = (0..count)
         .map(|i| fly::MItem::new(default_desktop_name(i)).on(i == cur))
@@ -70,7 +69,7 @@ pub(crate) unsafe fn desktops_menu(x: i32) {
 /// Only explicit button/menu commands may synthesize the system shortcut.
 /// Check the hook's cached state too, in case Explorer just restarted.
 pub(crate) unsafe fn task_view() {
-    if system_task_view() && !find_other("Shell_TrayWnd").is_null() {
+    if EXPLORER_UP.load(Relaxed) && !find_other("Shell_TrayWnd").is_null() {
         keys(&[VK_LWIN, VK_TAB]);
     } else {
         task_picker();
@@ -87,14 +86,13 @@ fn task_windows(buttons: &[Btn], pid: impl Fn(HWND) -> u32) -> Vec<(HWND, u32)> 
 /// Terminal action for both physical Win+Tab and the injected touchpad gesture.
 /// Never send that chord back through the hook, even if Explorer comes back.
 pub(crate) unsafe fn task_picker() {
-    if startup::standalone() && crate::window_picker::tasks() { return; }
     let wins = BTNS.with_borrow(|b| task_windows(b, |w| pid_of(w)));
     let cx = tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW);
-    task_page(cx, wins, 0, false, startup::standalone().then(workspaces::generation));
+    task_page(cx, wins, 0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TaskRow { Window(usize), Page(usize), Desktops, Move }
+enum TaskRow { Window(usize), Page(usize) }
 
 fn task_rows(total: usize, start: usize, room: i32) -> Vec<TaskRow> {
     // Reserve room for the header and both paging commands. Menu row IDs are u8.
@@ -106,27 +104,14 @@ fn task_rows(total: usize, start: usize, room: i32) -> Vec<TaskRow> {
     rows
 }
 
-unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool, generation: Option<u64>) {
+unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize) {
     let room = (barmon::height() - bar_h()) * 100 / crate::sc(100).max(1);
-    let manage = startup::standalone() && !moving;
-    let mut rows = task_rows(wins.len(), start, if manage { room - 80 } else { room });
-    if manage {
-        rows.push(TaskRow::Desktops);
-        if !wins.is_empty() { rows.push(TaskRow::Move); }
-    }
+    let rows = task_rows(wins.len(), start, room);
     let fg = GetForegroundWindow();
     let mut icons = Vec::new();
     let mut items = Vec::new();
     for row in &rows {
         let i = match *row {
-            TaskRow::Desktops => {
-                items.push(fly::MItem::new(t!("Desktops…", "管理桌面…")).sep());
-                continue;
-            }
-            TaskRow::Move => {
-                items.push(fly::MItem::new(t!("Move window…", "移动窗口…")));
-                continue;
-            }
             TaskRow::Window(i) => i,
             TaskRow::Page(to) => {
                 let label = if to < start { t!("Previous page", "上一页") }
@@ -150,10 +135,8 @@ unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool,
     if rows.is_empty() {
         items.push(fly::MItem::head(t!("No open windows", "没有打开的窗口")));
     }
-    let sub = if startup::standalone() { format!("{} · {}", workspaces::active_name(), window_count(wins.len())) }
-        else { window_count(wins.len()) };
-    let title = if moving { t!("Choose a window", "选择要移动的窗口").to_string() }
-        else { tip_text(TASKVIEW) };
+    let sub = window_count(wins.len());
+    let title = tip_text(TASKVIEW);
     let head = (null_mut(), "\u{E7C4}", title, sub);
     fly::widen_next_menu(80);
     fly::menu(cx, Some(head), items, move |i| {
@@ -161,15 +144,9 @@ unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool,
         match rows.get(i) {
             Some(&TaskRow::Window(index)) => {
                 let (w, owner) = wins[index];
-                if pid_of(w) == owner && buttons::model::target(w).is_some()
-                    && generation.is_none_or(|g| workspaces::visible_at((w, owner), g)) {
-                    if moving { workspaces::menu(cx, Some((w, owner))); }
-                    else { bring(w); }
-                }
+                if pid_of(w) == owner && buttons::model::target(w).is_some() { bring(w); }
             }
-            Some(&TaskRow::Page(to)) => task_page(cx, wins, to, moving, generation),
-            Some(TaskRow::Desktops) => workspaces::menu(cx, None),
-            Some(TaskRow::Move) => task_page(cx, wins, 0, true, generation),
+            Some(&TaskRow::Page(to)) => task_page(cx, wins, to),
             None => {}
         }
     });
@@ -177,7 +154,6 @@ unsafe fn task_page(cx: i32, wins: Vec<(HWND, u32)>, start: usize, moving: bool,
 
 /// Moves `by` virtual desktops to the right (left when negative) with Ctrl+Win+arrow, which needs Explorer.
 pub(crate) unsafe fn step_desktops(by: isize) {
-    if startup::standalone() { return workspaces::step(by); }
     for _ in 0..by.unsigned_abs() {
         keys(&[VK_CONTROL, VK_LWIN, if by > 0 { VK_RIGHT } else { VK_LEFT }]);
     }

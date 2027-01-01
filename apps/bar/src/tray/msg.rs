@@ -257,14 +257,7 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
                     }
                 }
                 if flags & 0x10 != 0 {
-                    // The overflow order key changes when a second instance
-                    // registers. Use the tray slot itself for live balloons.
-                    let source = if x.guid != [0; 16] {
-                        notif::BalloonSource::Guid(x.guid)
-                    } else {
-                        notif::BalloonSource::Icon { pid: x.pid, hwnd: x.hwnd as usize, uid: x.uid }
-                    };
-                    said = Some((source, balloon(d, &x.key)));
+                    said = balloon(d, &x.key);
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
                     let hidden = u(288) & 1 != 0; // NIS_HIDDEN
@@ -285,17 +278,13 @@ pub(super) unsafe fn tray_update(d: &[u8]) -> (bool, bool, Option<usize>) {
         }
     });
     if let Some(request) = missing_icon { icon_service::request_tray(request, sc(tray_px())); }
-    if let Some((source, note)) = said {
-        if crate::startup::standalone() {
-            notif::push_balloon(source, note);
-        } else if let Some(note) = note {
-            shared::spawn(move || {
-                if notif::welcome() {
-                    notif::FRESH.lock().unwrap().push(note);
-                    PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
-                }
-            });
-        }
+    if let Some(note) = said {
+        shared::spawn(move || {
+            if notif::welcome() {
+                notif::FRESH.lock().unwrap().push(note);
+                PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
+            }
+        });
     }
     // Some owners add the row first and supply its image in a later MODIFY.
     // Keep ordinary animation frames on the cheap bar-only repaint path.

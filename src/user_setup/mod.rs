@@ -11,8 +11,6 @@ mod owned;
 #[path = "../install/put.rs"]
 mod put;
 mod policy;
-use put::live;
-mod hot;
 pub(crate) use desktop::*;
 use policy::{Before, COMPONENTS, MARKER, OWNER, Startup, Tasks, create_file, invalid, startup_command, startup_owned};
 use i18n::task::UserLogon;
@@ -67,20 +65,36 @@ fn machine_conflict() -> String {
     t!("Remove the machine installation with its original installer first.", "检测到机器版或旧版启动项。请先使用原安装器完成恢复或卸载。").into()
 }
 
-pub(crate) fn begin_operation() -> Result<Operation, String> {
+// Read-only compatibility check. Never create or take ownership of a mutex.
+fn previous_owner(name: &str) -> Result<bool, String> {
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = wide(name);
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        let rc = unsafe { GetLastError() };
+        return if rc == ERROR_FILE_NOT_FOUND { Ok(false) } else { Err(reg_error(rc)) };
+    }
+    unsafe { CloseHandle(handle); }
+    Ok(true)
+}
+
+fn acquire_operation() -> Result<Operation, String> {
     let lock = Operation::acquire()?;
-    i18n::shell_mode::maintenance_guard()?;
-    check_operation()?;
+    let key = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+    let read = |name| reg::query_typed(key, name).map(|v| v.map(|(_, value)| value)).map_err(reg_error);
+    let command = read("Shell")?.unwrap_or_default();
+    policy::check_previous_version(&bar_dir(), &command, read("NativeBar.PreviousShell")?.as_deref(), previous_owner)?;
     Ok(lock)
 }
 
-fn check_operation() -> Result<(), String> {
+pub(crate) fn begin_operation() -> Result<Operation, String> {
+    let lock = acquire_operation()?;
     if recovery_pending() { return Err(invalid()); }
     check_location(&bar_dir())?;
     if i18n::install::recovery_pending() || i18n::install::component_exe_paths("nativebar").iter().any(|p| p.try_exists().unwrap_or(true)) {
         return Err(machine_conflict());
     }
-    Ok(())
+    Ok(lock)
 }
 
 fn check_machine_startup(scheduler: Option<&UserLogon>) -> Result<(), String> {
@@ -241,9 +255,6 @@ impl Desktop for UserDesktop {
 }
 
 fn user_files<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    if i18n::shell_mode::active() || i18n::shell_mode::surfaces_running() {
-        return launch::as_standard_user(f).ok_or_else(invalid)?;
-    }
     launch::as_user(f).ok_or_else(invalid)?
 }
 
@@ -257,7 +268,6 @@ fn deploy(intent: Intent, preset: Option<WorkspacePreset>, stale: Option<bool>) 
     check_machine_startup(desktop.scheduler.as_ref())?;
     if intent != Intent::Update { desktop.profile = Some(InstallProfile::prepare(preset)?); }
     user_files(|| {
-        if intent == Intent::Update { live::sweep(&dir); }
         if !existing {
             fs::create_dir_all(&dir).map_err(io_error)?;
             create_file(&dir.join(MARKER), OWNER)?;
@@ -291,12 +301,7 @@ pub(crate) fn install_profile(_operation: &Operation, preset: Option<WorkspacePr
 }
 
 pub(crate) fn update_plugin(_: usize, stale: Option<bool>) -> Result<String, String> {
-    let lock = Operation::acquire()?;
-    check_operation()?;
-    if i18n::shell_mode::active() {
-        return hot::update(lock, stale);
-    }
-    i18n::shell_mode::maintenance_guard()?;
+    let _lock = begin_operation()?;
     deploy(Intent::Update, None, stale)
 }
 
@@ -362,16 +367,11 @@ pub(crate) fn uninstall_from_hub(_keep: bool) -> Result<String, String> {
 }
 
 pub(crate) fn recover_install() -> Result<(), String> {
-    let _lock = Operation::acquire()?;
-    let _refresh = hot::exclusive()?;
+    let _lock = acquire_operation()?;
     let dir = bar_dir();
     if !managed(&dir)? { return Err(invalid()); }
     user_files(|| {
-        let record = Journal::load(&dir)?;
-        if let Some(record) = &record && live::matches(record, &sid()?) {
-            live::finish(&dir, record, &sid()?)?;
-        } else if let Some(record) = record {
-            i18n::shell_mode::maintenance_guard()?;
+        if let Some(record) = Journal::load(&dir)? {
             let (before, settings) = Before::decode(&record.desktop, &sid()?)?;
             if record.committed {
                 record.cleanup(&dir, &dir)?;

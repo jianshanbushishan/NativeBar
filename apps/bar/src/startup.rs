@@ -4,13 +4,6 @@
 use super::*;
 pub(crate) mod privilege;
 
-// Set after validating the session mutex, command and token. Hooks consult
-// this process role, never the registry preference for the next sign-in.
-pub(super) fn enter_standalone() {
-    if !i18n::shell_mode::enter_surface() { std::process::exit(1) }
-}
-pub(crate) fn standalone() -> bool { i18n::shell_mode::is_surface() }
-
 unsafe fn init_dpi_awareness() {
     let _ = nativebar_common::dpi::per_monitor_aware_v2();
 }
@@ -57,18 +50,18 @@ pub(crate) unsafe fn apply_main_scale(s: f32) -> bool {
     changed
 }
 
-pub(super) fn run() {
+pub(super) fn run(argv: &[String]) {
     unsafe {
         // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
-        let argv: Vec<String> = nativebar_common::launch::args().collect();
-        if let Some(code) = privilege::handle_request(&argv) {
+        if let Some(code) = privilege::handle_request(argv) {
             std::process::exit(code);
         }
-        if let Some(id) = activate_request(&argv) {
+        if let Some(id) = activate_request(argv) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             std::process::exit(if activate_here(id) { 0 } else { 1 });
         }
-        if nativebar_common::launch::args().any(|a| a == "--restore") {
+        let args = &argv[1..];
+        if args.iter().any(|a| a == "--restore") {
             init_dpi_awareness();
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             system_theme::restore();
@@ -78,12 +71,12 @@ pub(super) fn run() {
             return;
         }
         // `topbar --end-app <window handle> [dry]`: end process helper
-        if let Some(h) = nativebar_common::launch::args().skip_while(|a| a != "--end-app").nth(1).and_then(|h| h.parse::<isize>().ok()) {
-            end_app(&[h as HWND], nativebar_common::launch::args().any(|a| a == "dry"));
+        if let Some(h) = args.iter().skip_while(|a| *a != "--end-app").nth(1).and_then(|h| h.parse::<isize>().ok()) {
+            end_app(&[h as HWND], args.iter().any(|a| a == "dry"));
             return;
         }
         // `topbar --preview quick|wifi|bt|volume|start|notes|menu|bar-menu|lang|settings`
-        if let Some(p) = nativebar_common::launch::args().skip_while(|a| a != "--preview").nth(1) {
+        if let Some(p) = args.iter().skip_while(|a| *a != "--preview").nth(1) {
             init_dpi_awareness();
             barmon::apply();
             let s = main_bar_scale();
@@ -143,18 +136,18 @@ pub(super) fn run() {
             }
             return;
         }
-        if nativebar_common::shell_mode::defer_logon_start(&argv[1..]) { return; }
+        let Ok(trial) = autodark_rt::parse_sandbox_minutes(args) else { std::process::exit(2) };
         init_dpi_awareness();
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\NativeBar-single").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("NativeBar").as_ptr(), null()).is_null() {
             return; // already running
         }
-        if let Some(mins) = autodark_rt::parse_sandbox_minutes(&argv) {
+        if let Some(mins) = trial {
             // Fail before reserving the screen or hiding Explorer if isolation or timeout is unavailable.
             if nativebar_common::ipc::sandbox_config_root().is_none()
                 || nativebar_common::ipc::write_sandbox_lease(mins * 60).is_err() { return; }
         }
-        if !standalone() { nativebar_common::settings::wait_for_explorer(std::time::Duration::from_secs(45)); }
+        nativebar_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
@@ -219,11 +212,10 @@ pub(super) fn run() {
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None);
         lang::poll_language(hwnd);
         publish_bar(&BAR, hwnd, notes::preload);
-        if standalone() { workspaces::start(); }
         bar_timer::start(hwnd);
         i18n::shortcuts::allow_broadcast(hwnd as _);
         shared::let_users_write();
-        if !standalone() { popups::start_desktop_watch(); }
+        popups::start_desktop_watch();
         bar_anim(hwnd);
         UpdateWindow(hwnd);
         pins::discover_startup(hwnd);

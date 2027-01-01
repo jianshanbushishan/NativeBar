@@ -28,7 +28,6 @@ pub(crate) fn refresh() {
 /// The buttons: on window events (win_event) and every few seconds as a safety net.
 pub(crate) fn refresh_windows() {
     refresh_buttons();
-    if startup::standalone() { unsafe { window_picker::refresh() }; }
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w) }));
 }
 

@@ -3,10 +3,8 @@ use std::collections::HashMap;
 
 pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
-    // A failed enumeration is not a snapshot. Retain the previous button and
-    // workspace membership until the next refresh.
+    // A failed enumeration is not a snapshot. Keep the previous buttons.
     if unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) } == 0 { return; }
-    if startup::standalone() { workspaces::project(&mut wins); }
     OVERLAYS.with_borrow_mut(|icons| icons.retain(|&(w, icon)| unsafe {
         if IsWindow(w) != 0 { return true; }
         DestroyIcon(icon);
@@ -52,22 +50,17 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     let mut claimed: Vec<(usize, String)> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
-    let browser = crate::file_browser::cached();
-    let redirected = browser.as_ref().and_then(|b| PINS.with_borrow(|p| b.pin(p, &explorer)));
     for w in ordered {
         let exe = unsafe { exe_of(w) };
-        let manager = browser.as_ref().is_some_and(|b| b.matches(&exe));
-        let pin_exe = as_pinned_exe(&exe, &explorer, explorer_pinned && !manager);
+        let pin_exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
         let id = unsafe { win_meta(w) };
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
         // stands for a single web app, never for all of them (#508)
         let pin = PINS.with_borrow(|p| {
             let keys = pinmatch::candidates(p.iter().enumerate().map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), pin_exe, &id);
             if keys.is_empty() {
-                return pin_for_other_exe(p, pin_exe, &id).or(if manager { redirected } else { None });
+                return pin_for_other_exe(p, pin_exe, &id);
             }
-            // An explicit AppUserModelID mismatch must not be undone by the
-            // Explorer fallback, even for a manager with several profiles.
             pinmatch::pick_pin(&keys, &mut claimed, &id)
         });
         match pin {

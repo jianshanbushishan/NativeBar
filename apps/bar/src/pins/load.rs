@@ -170,7 +170,6 @@ static STARTUP: Mutex<Option<(isize, Vec<Pin>)>> = Mutex::new(None);
 /// Start only after the first frame. All filesystem, registry and shortcut work
 /// stays on the STA. Return just owned metadata to the UI thread.
 pub(crate) fn discover_startup(hwnd: HWND) {
-    crate::file_browser::init();
     static SCAN: crate::shared::StaWorker<isize, ()> = crate::shared::StaWorker::new(
         std::time::Duration::ZERO, || (), |_, owner, _| unsafe {
             let pins = if can_edit_shortcuts() {

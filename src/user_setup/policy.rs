@@ -6,34 +6,31 @@ pub(crate) const MARKER: &str = ".nativebar-user";
 pub(crate) const OWNER: &[u8] = b"NativeBar-user-v1";
 pub(crate) const COMPONENTS: [&str; 2] = ["NativeBar", "NativeBarHost"];
 
-use nativebar_common::shell_mode::Restart;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Shell {
-    pub host: u32,
-    pub bar: u32,
-    pub desktop: u32,
+fn uses_installed_exe(dir: &Path, command: &str) -> bool {
+    let command = command.trim_start().trim_start_matches('"');
+    COMPONENTS.iter().any(|name| {
+        let exe = dir.join(format!("{name}.exe"));
+        let Some(path) = exe.to_str() else { return false };
+        command.split_at_checked(path.len()).is_some_and(|(prefix, rest)|
+            prefix.eq_ignore_ascii_case(path) && (rest.is_empty() || rest.starts_with('"') || rest.starts_with(char::is_whitespace)))
+    })
 }
 
-impl Shell {
-    pub fn replacement(self, next: Self, which: Restart) -> bool {
-        next.host == self.host && next.bar != next.desktop && match which {
-            Restart::Bar => next.bar != self.bar && next.desktop == self.desktop,
-            Restart::Desktop => next.desktop != self.desktop && next.bar == self.bar,
+// Previous releases could restore the sign-in choice while still running
+// the desktop. Check both owners even if just one process remains alive.
+pub(crate) fn check_previous_version(dir: &Path, command: &str, backup: Option<&str>,
+    in_use: impl Fn(&str) -> Result<bool, String>) -> Result<(), String> {
+    if uses_installed_exe(dir, command) || matches!(backup, Some("v1:absent" | "v1:absent:once")) {
+        return Err(t!("Restore Explorer with the previous version, then sign out and back in.",
+            "请先在旧版中还原资源管理器，注销并重新登录。").into());
+    }
+    for owner in [r"Local\NativeBar.Shell.Session.v1", r"Local\NativeBar.Shell.Surfaces.v1"] {
+        if in_use(owner)? {
+            return Err(t!("The previous desktop is still running. Sign out and back in before continuing.",
+                "旧版桌面仍在运行，请注销并重新登录后再继续。").into());
         }
     }
-
-    pub fn refresh(self, mut restart: impl FnMut(Self, Restart) -> Option<Self>) -> Result<Self, Restart> {
-        let mut current = self;
-        for which in [Restart::Bar, Restart::Desktop] {
-            current = restart(current, which).filter(|&next| current.replacement(next, which)).ok_or(which)?;
-        }
-        Ok(current)
-    }
-
-    pub fn taken_over(self, next: Self, expected_host: u32) -> bool {
-        expected_host != 0 && expected_host != self.host && next == Self { host: expected_host, ..self }
-    }
+    Ok(())
 }
 
 pub(crate) fn invalid() -> String {
@@ -154,6 +151,11 @@ impl Before {
     }
 
     pub fn decode<'a>(input: &'a [u8], sid: &str) -> Result<(Self, &'a [u8]), String> {
+        // Its file links cannot be rolled back with the normal rename journal.
+        if input.strip_prefix(b"shell-update-v1\0") == Some(sid.as_bytes()) {
+            return Err(t!("Finish the interrupted update with the original installer first.",
+                "请先用当时的安装器恢复中断的更新。").into());
+        }
         let data = input.strip_prefix(sid.as_bytes()).and_then(|s| s.strip_prefix(&[0])).ok_or_else(invalid)?;
         let (flags, settings) = data.split_at_checked(4).ok_or_else(invalid)?;
         if flags[..2].iter().any(|&flag| flag > 1) { return Err(invalid()); }
@@ -169,26 +171,39 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn shell_refresh_targets_the_new_bar_and_never_continues_after_a_veto() {
-        let old = Shell { host: 1, bar: 2, desktop: 3 };
-        let bar = Shell { bar: 4, ..old };
-        let both = Shell { desktop: 5, ..bar };
-        let mut calls = Vec::new();
-        assert_eq!(old.refresh(|s, which| {
-            calls.push((s.bar, which));
-            Some(if which == Restart::Bar { bar } else { both })
-        }), Ok(both));
-        assert_eq!(calls, [(2, Restart::Bar), (4, Restart::Desktop)]);
-        for result in [None, Some(old), Some(both), Some(Shell { host: 9, ..bar })] {
-            assert_eq!(old.refresh(|_, which| { assert_eq!(which, Restart::Bar); result }), Err(Restart::Bar));
+    fn old_desktop_must_exit_even_after_the_sign_in_choice_was_restored() {
+        let dir = Path::new(r"C:\Apps");
+        for owner in [r"Local\NativeBar.Shell.Session.v1", r"Local\NativeBar.Shell.Surfaces.v1"] {
+            assert!(check_previous_version(dir, "", None, |name| Ok(name == owner)).is_err());
         }
-        assert_eq!(old.refresh(|_, _| Some(bar)), Err(Restart::Desktop));
-        let next = Shell { host: 6, ..both };
-        assert!(both.taken_over(next, 6));
-        assert!(!both.taken_over(next, 7));
-        assert!(!both.taken_over(both, both.host));
-        assert!(!bar.taken_over(next, 6));
-        assert!(!both.taken_over(Shell { bar: old.bar, ..next }, 6));
+        assert!(check_previous_version(dir, "", None, |_| Err("denied".into())).is_err());
+        for backup in ["v1:absent", "v1:absent:once"] {
+            assert!(check_previous_version(dir, "explorer.exe", Some(backup), |_| Ok(false)).is_err());
+        }
+        for command in ["", "explorer.exe", r"C:\Other\NativeBarHost.exe"] {
+            assert_eq!(check_previous_version(dir, command, None, |_| Ok(false)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn incompatible_update_requires_the_original_installer_for_its_owner() {
+        let old = b"shell-update-v1\0S-1-5-21";
+        assert!(Before::decode(old, "S-1-5-21").unwrap_err().contains("original installer"));
+        assert_eq!(Before::decode(old, "S-1-5-2").unwrap_err(), invalid());
+    }
+
+    #[test]
+    fn protect_only_the_installed_sign_in_executable() {
+        let dir = Path::new(r"C:\Users\张 三\Programs\NativeBar");
+        for name in COMPONENTS {
+            let command = startup_command(dir, name).unwrap();
+            assert!(uses_installed_exe(dir, &format!("  {} --option", command.to_uppercase())));
+            assert!(uses_installed_exe(dir, command.trim_matches('"')));
+            assert!(!uses_installed_exe(dir, &format!("other.exe {command}")));
+            assert!(!uses_installed_exe(dir, &command.replace(".exe", ".exe.old")));
+        }
+        assert!(uses_installed_exe(Path::new(r"C:\Apps"), r"C:\Apps\NativeBar.exe"));
+        assert!(!uses_installed_exe(dir, "explorer.exe"));
     }
 
     #[derive(Default)]

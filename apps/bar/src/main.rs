@@ -41,14 +41,11 @@ mod lang;
 mod settings;
 mod lite_admin;
 mod modes;
-mod file_browser;
-mod shell_desktop;
 mod residency;
 mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
 mod drop_target; // files dropped on the bar as an OLE drop target: a file opens with the app under the button
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
-mod workspaces;
 mod barmon; // which monitor hosts the main bar (nativebar-bar-monitor.txt)
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testable on the host
@@ -94,7 +91,6 @@ mod clock_width;
 mod appmenu;
 mod launch;
 mod snap;
-mod window_picker;
 mod jump; // the apps' own jump lists in the right-click menu
 mod bar_state;
 mod layout_state;
@@ -203,22 +199,14 @@ const WINX_KEYS: [&str; 23] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i",
 
 fn main() {
     nativebar_common::launch::trust_env();
-    let args: Vec<_> = nativebar_common::launch::args().skip(1).collect();
-    if let Some(code) = lite_admin::handle_request(&args) {
+    let argv: Vec<_> = nativebar_common::launch::args().collect();
+    let args = &argv[1..];
+    if let Some(code) = lite_admin::handle_request(args) {
         std::process::exit(code);
     }
     nativebar_common::crash::log_panics("NativeBar");
-    if let Some(mode @ ("--shell-desktop" | "--shell-bar")) = args.first().map(String::as_str) {
-        if args.len() != 1 || !i18n::shell_mode::active() || i18n::proc::elevated() {
-            std::process::exit(1);
-        }
-        startup::enter_standalone();
-        if mode == "--shell-desktop" {
-            std::process::exit(if shell_desktop::run() { 0 } else { 1 });
-        }
-    }
     if args.is_empty() && nativebar_common::launch::leave_job() {
         return; // the bar of an account without admin rights, from its logon task
     }
-    startup::run();
+    startup::run(&argv);
 }

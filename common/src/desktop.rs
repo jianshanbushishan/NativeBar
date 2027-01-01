@@ -1,6 +1,6 @@
-//! Win+D without Explorer: minimize every app window, press again to bring the same windows back. `toggle_primary` does
+//! Win+D minimizes every app window. Press again to bring the same windows back. `toggle_primary` does
 //! the same for the primary monitor's windows only; `toggle_shortcut` is what the Show desktop shortcut runs, one or the
-//! other by the user's choice. Used by NativeBarHost and NativeBar (keyboard hook) and rs-shell (when it is the shell).
+//! other by the user's choice.
 use std::{path::{Path, PathBuf}, sync::Mutex, thread, time::{Duration, Instant}};
 use crate::window_list;
 use windows_sys::{
@@ -15,24 +15,10 @@ static PRIMARY: Mutex<Toggle> = Mutex::new(Toggle::EMPTY);
 struct Toggle {
     last: Option<Shown>,
     pending: usize,
-    generation: u64,
 }
 
 impl Toggle {
-    const EMPTY: Self = Self { last: Some(Shown { hidden: Vec::new(), stayed: Vec::new() }), pending: 0, generation: 0 };
-
-    fn reset(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.pending = 0;
-        if self.last.is_some() { self.last = Some(Shown::default()); }
-    }
-}
-
-/// A second Win+D in another workspace must never restore windows from the old one.
-pub fn reset_workspace() {
-    for state in [&HIDDEN, &PRIMARY] {
-        state.lock().unwrap().reset();
-    }
+    const EMPTY: Self = Self { last: Some(Shown { hidden: Vec::new(), stayed: Vec::new() }), pending: 0 };
 }
 
 /// Never hold the list lock across a window call or the wait. Replay overlapping presses on the updated list.
@@ -42,11 +28,10 @@ fn press(state: &Mutex<Toggle>, act: impl FnOnce(&mut Shown) -> (usize, usize), 
         st.pending += 1;
         return (0, 0);
     };
-    let generation = st.generation;
     drop(st);
     let report = act(&mut shown);
     let mut st = state.lock().unwrap();
-    st.last = Some(if generation == st.generation { shown } else { Shown::default() });
+    st.last = Some(shown);
     if st.pending != 0 {
         st.pending -= 1;
         drop(st);
@@ -293,7 +278,7 @@ fn is_desktop(h: HWND) -> bool {
 }
 
 fn is_desktop_class(c: &str) -> bool {
-    matches!(c, "Progman" | "WorkerW" | "NativeBarShellDesktop")
+    matches!(c, "Progman" | "WorkerW")
 }
 
 #[cfg(test)]
@@ -301,23 +286,9 @@ mod tests {
     use super::{Desk, Duration, Instant, Mutex, Place, Shown, Toggle, all_press, press, primary_press};
 
     #[test]
-    fn workspace_switch_discards_completed_and_in_flight_show_desktop_history() {
-        let state = Mutex::new(Toggle::EMPTY);
-        press(&state, |s| { s.hidden.push(9); (1, 0) }, || unreachable!());
-        state.lock().unwrap().reset();
-        press(&state, |s| {
-            assert!(s.hidden.is_empty());
-            s.hidden.push(10);
-            state.lock().unwrap().reset();
-            (1, 0)
-        }, || unreachable!());
-        assert!(state.lock().unwrap().last.as_ref().unwrap().hidden.is_empty());
-    }
-
-    #[test]
     fn desktop_classes() {
         assert!(super::is_desktop_class("Progman"));
-        assert!(super::is_desktop_class("NativeBarShellDesktop"));
+        assert!(super::is_desktop_class("WorkerW"));
         assert!(!super::is_desktop_class("Notepad"));
     }
 

@@ -88,7 +88,6 @@ pub(crate) unsafe fn apply_pending(hwnd: HWND) -> bool {
             if !target.is_null() { changes.updates.insert(target); }
         }
         if let Some(dirty) = buttons::update_known(&changes.updates, changes.focus) {
-            window_picker::titles(&changes.updates);
             paint::invalidate_apps(hwnd, &dirty);
             return false;
         }
@@ -267,11 +266,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return; // only whole windows (not carets, cursors, parts of controls)
     }
     center_open_with_once(ev, w);
-    if ev == 0x8001 && startup::standalone() {
-        workspaces::forget(w);
-        snap::forget(w);
-        window_picker::removed(w);
-    }
     let bar = BAR.load(Relaxed) as HWND;
     let known = buttons::model::target(w).is_some();
     if ev == 0x8001 && (!known || bar.is_null()) {
@@ -291,7 +285,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             let mut pid = 0;
             GetWindowThreadProcessId(w, &mut pid);
             if w == GetForegroundWindow() {
-                if startup::standalone() { workspaces::foreground(w, pid); }
                 tray_foreground_changed(w, pid);
                 update_remote_fg(w);
                 drop_target::note_window(w, true); // the activation history a drag's bring picks from
@@ -330,9 +323,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             true
         }
         _ if PENDING.with_borrow(|pending| pending.full) => return,
-        // A parked browser or terminal may update its title several times a
-        // second. Only a restore or a real membership change needs a rescan.
-        0x800C if !known && startup::standalone() && workspaces::inactive_minimized(w) => return,
         _ => {
             let top = if known { false } else { top() };
             let visible = if top { IsWindowVisible(w) != 0 } else { false };
@@ -342,8 +332,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             } else {
                 false
             };
-            let titles = uncombine() || (ev == 0x800C && known && window_picker::shows(w));
-            win_event_relevant(ev, known, top, visible, tool_only, titles)
+            win_event_relevant(ev, known, top, visible, tool_only, uncombine())
         }
     };
     // A taskbar can be a tool window with no button. Timer 8 also re-hides the bars we replace.
@@ -365,7 +354,6 @@ pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     buttons::model::revision().hash(&mut h);
-    if startup::standalone() { workspaces::active_index().hash(&mut h); }
     let p = pal();
     (uncombine(), EXPLORER_UP.load(Relaxed)).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);

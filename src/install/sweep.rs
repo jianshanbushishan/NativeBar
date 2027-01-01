@@ -16,7 +16,7 @@ const KEEP: [&str; 5] = ["notepad-session", "regedit-backups", "registry-backups
 pub(crate) fn traces(d: &Folders) -> Vec<PathBuf> {
     let mut v = children(&d.local.join("NativeBar"), |n| n.ends_with(".log"));
     v.extend(children(&d.local.join("rs-search"), |n| n.ends_with(".bin")));
-    v.extend([d.local.join(r"rs-shell\wallpaper.bmp"), d.local.join(r"rs-shell\log.txt"), d.local.join(r"NativeBar\log.txt"), d.temp.join("NativeBar-zip")]);
+    v.extend([d.local.join(r"NativeBar\log.txt"), d.temp.join("NativeBar-zip")]);
     v
 }
 
@@ -27,14 +27,13 @@ pub(crate) fn settings(d: &Folders) -> Vec<PathBuf> {
     for dir in [d.roaming.join("NativeBar"), d.local.join("NativeBar")] {
         v.extend(children(&dir, |n| !KEEP.contains(&n)));
     }
-    v.extend([d.roaming.join("rust-explorer"), d.local.join("rs-shell")]);
     v
 }
 
 /// Deletes them, then our own folders if nothing is left in them. Returns what could not be deleted.
 pub(crate) fn delete(d: &Folders, paths: &[PathBuf]) -> Vec<String> {
     let failed = paths.iter().filter_map(|p| remove(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
-    for dir in [d.roaming.join("NativeBar"), d.local.join("NativeBar"), d.local.join("rs-search"), d.local.join("rs-shell")] {
+    for dir in [d.roaming.join("NativeBar"), d.local.join("NativeBar"), d.local.join("rs-search")] {
         let _ = fs::remove_dir(dir); // fails when something is in it
     }
     failed
@@ -59,15 +58,16 @@ pub(crate) fn remove(p: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const TRACES: [&str; 7] = [
-        r"local\NativeBar\nativebar-crash.log", r"local\rs-search\content.bin", r"local\rs-search\index-C.bin", r"local\rs-shell\wallpaper.bmp", r"local\rs-shell\log.txt",
+    const TRACES: [&str; 5] = [
+        r"local\NativeBar\nativebar-crash.log", r"local\rs-search\content.bin", r"local\rs-search\index-C.bin",
         r"local\NativeBar\log.txt", r"temp\NativeBar-zip\1-0.done",
     ];
-    const SET: [&str; 7] = [
-        r"roaming\nativebar-island.txt", r"roaming\launcher-hotkey.txt", r"roaming\NativeBar\shortcuts.txt", r"roaming\rust-explorer\window.txt", r"local\NativeBar\search-history.tsv",
+    const SET: [&str; 6] = [
+        r"roaming\nativebar-island.txt", r"roaming\launcher-hotkey.txt", r"roaming\NativeBar\shortcuts.txt", r"local\NativeBar\search-history.tsv",
         r"local\NativeBar\widgets.txt", r"local\NativeBar\saver_hz.txt",
     ];
-    const OTHERS: [&str; 10] = [
+    const OTHERS: [&str; 13] = [
+        r"local\rs-shell\wallpaper.bmp", r"local\rs-shell\log.txt", r"roaming\rust-explorer\window.txt",
         r"temp\NativeBar-Trial\profile\save-failed",
         r"local\Other\x.log", r"local\NativeBar\notepad-session\1.txt", r"local\NativeBar\regedit-backups\a.reg", r"local\NativeBar\store\app\a.exe", r"local\rs-search\registry-backups\a.reg",
         r"roaming\Other\nativebar-island.txt", r"roaming\NativeBar\mods\own.rhai", r"roaming\notes.txt", r"temp\x.log",
@@ -94,14 +94,14 @@ mod tests {
     fn traces_go_and_settings_stay() {
         let (failed, left, dirs) = after("traces", |d| delete(d, &traces(d)));
         assert_eq!((failed, left), (vec![], SET.into_iter().chain(OTHERS).collect()));
-        assert_eq!(dirs, [false, false, true]);
+        assert_eq!(dirs, [false, true, true]);
     }
 
     #[test]
     fn what_the_user_made_and_what_others_made_stays() {
         let (failed, left, dirs) = after("settings", |d| [delete(d, &traces(d)), delete(d, &settings(d))].concat());
         assert_eq!((failed, left), (vec![], OTHERS.to_vec()));
-        assert_eq!(dirs, [false; 3]);
+        assert_eq!(dirs, [false, true, true]);
     }
 
     #[test]

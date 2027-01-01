@@ -89,7 +89,6 @@ const ADMIN_SWITCH: u32 = 5181;
 
 pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexCol) {
     windows_modes::draw(state, ctx, col);
-    shell_center::draw(state, ctx, col);
     draw_habits_card(state, ctx, col);
     draw_system_card(state, ctx, col);
 }

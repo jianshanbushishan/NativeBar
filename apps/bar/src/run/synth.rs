@@ -143,10 +143,7 @@ pub(super) unsafe fn dispatch_touchpad_gesture(g: super::hook_match::TouchpadGes
     note_suppress(queue_mask(0));
     match g {
         super::hook_match::TouchpadGesture::Search => {
-            PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, startup::standalone() as usize, 0);
-        }
-        super::hook_match::TouchpadGesture::Workspace(id) => {
-            PostMessageW(BAR.load(Relaxed) as HWND, workspaces::COMMAND, id, 0);
+            PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
         }
         super::hook_match::TouchpadGesture::ShowDesktop => { crate::shared::spawn(nativebar_common::desktop::toggle_shortcut); }
         super::hook_match::TouchpadGesture::TaskView => { PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0); }

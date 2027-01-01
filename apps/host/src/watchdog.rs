@@ -184,7 +184,7 @@ pub fn run(target: Target) {
 
 /// Only a transient helper is owned here. Never wait indefinitely or terminate
 /// a detached bar, even if the scheduler accepted a request but stopped replying.
-pub(crate) fn run_helper(command: &mut Command, timeout_ms: u32) -> io::Result<ExitStatus> {
+fn run_helper(command: &mut Command, timeout_ms: u32) -> io::Result<ExitStatus> {
     let mut child = command.creation_flags(NO_WINDOW).spawn()?;
     let handle = child.as_raw_handle();
     match unsafe { WaitForSingleObject(handle, timeout_ms) } {
@@ -256,7 +256,7 @@ fn shown(r: &io::Result<ExitStatus>) -> String {
     r.as_ref().map_or_else(|e| e.to_string(), |s| s.to_string())
 }
 
-pub(crate) fn log(line: &str) {
+fn log(line: &str) {
     let mut t = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(crate::data_dir().join("log.txt")) {

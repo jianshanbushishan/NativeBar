@@ -1,7 +1,7 @@
 //! One-shot UAC helper for fixed Lite and ShellAppRuntime settings. No logon task,
 //! command line supplied by Studio, network path or profile backup is accepted.
 use std::{os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}};
-use nativebar_common::{install, launch, lite, proc, shell_mode};
+use nativebar_common::{install, launch, lite, proc};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_BAD_PATHNAME, ERROR_BUSY,
@@ -50,9 +50,9 @@ fn installed_exe() -> Option<PathBuf> {
     if matches(&machine) { return Some(machine); }
     // Resolve LocalAppData independently in each process. A different UAC account
     // cannot approve another user's per-user installation.
-    let dir = shell_mode::user_dir()?;
+    let dir = install::user_dir()?;
     let exe = dir.join("NativeBar.exe");
-    (matches(&exe) && shell_mode::installed(&dir)).then_some(exe)
+    (matches(&exe) && install::installed(&dir)).then_some(exe)
 }
 
 pub(crate) fn available() -> bool {

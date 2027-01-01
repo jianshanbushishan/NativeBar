@@ -1,7 +1,8 @@
 //! Scheduled tasks through the Task Scheduler COM API (ITaskService): no hidden PowerShell or schtasks.exe children,
 //! which antivirus heuristics read as malware persistence (#519, #546, #603).
+mod identity;
 mod user;
-pub use crate::identity::{name_sid, process_sid};
+pub use identity::{name_sid, process_sid};
 pub use user::UserLogon;
 
 use std::path::Path;
@@ -261,7 +262,7 @@ mod tests {
     #[test]
     #[ignore = "requires an installed NativeBar logon task"]
     fn read_installed_task() {
-        let dir = crate::shell_mode::user_dir().expect("local user installation directory");
+        let dir = crate::install::user_dir().expect("local user installation directory");
         let tasks = UserLogon::connect(&dir).unwrap().expect("Task Scheduler connection");
         if !tasks.machine_task_exists("NativeBar").unwrap() {
             // Per-user installers use SID-scoped names and limited rights.

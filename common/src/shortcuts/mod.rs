@@ -9,7 +9,7 @@
 //! - Standard Windows clipboard, selection, and dialog keys (`Ctrl+C`/`X`/`V`/`A`, `Ctrl+Insert`/`Shift+Insert`, `Esc`,
 //!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
-//!   `Win+1..9` bar apps and `Win+0` for the tenth in standalone mode, `CapsLock`/volume OSD).
+//!   `Win+1..9` bar apps, `CapsLock`/volume OSD).
 //! - Non-interactive recovery utility (`NativeBarHost`).
 use crate::t;
 

@@ -8,7 +8,7 @@ pub(super) fn touchpad_search_tap(mods: u32) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TouchpadGesture { Search, ShowDesktop, TaskView, Workspace(usize) }
+pub(super) enum TouchpadGesture { Search, ShowDesktop, TaskView }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InjectedAction { Pass, Swallow, Trigger(TouchpadGesture), MaskWinRelease }
@@ -105,9 +105,9 @@ pub(super) fn match_shell_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32
     .find_map(|(act, hook)| table[act as usize].matches(cur, vk).then_some(hook))
 }
 
-/// Only NativeBarHost's bar owns default Win+E. A user's own remap is always ours.
-pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool, standalone: bool) -> bool {
-    act != ShellHook::Files || !files_default || standalone
+/// Leave default Win+E to Windows or the user’s file manager.
+pub(super) fn owns_shell_hook(act: ShellHook, files_default: bool) -> bool {
+    act != ShellHook::Files || !files_default
 }
 
 /// The app button (`WIN_NUM`'s wParam) that Win and a digit alone stand for; None leaves the key to other programs.
@@ -126,21 +126,13 @@ pub(super) fn matches_bar_toggle(table: &i18n::shortcuts::Table, cur: u32, vk: u
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SystemKey { Panel(usize), Search, Settings(&'static str), TenthButton }
+pub(super) enum SystemKey { Panel(usize), Search, Settings(&'static str) }
 
-/// Explorer may appear temporarily in a standalone session. A panel remap must
-/// still send the original WIN_PANEL command, never the newly assigned key.
-pub(super) fn system_key(table: &sc::Table, mods: u32, vk: u32, standalone: bool, shell_sees_win: bool) -> Option<SystemKey> {
+/// A remapped panel shortcut still sends the original WIN_PANEL command.
+pub(super) fn system_key(table: &sc::Table, mods: u32, vk: u32, shell_sees_win: bool) -> Option<SystemKey> {
     use Action::{ShellAbout, ShellAccessibility, ShellNotifications, ShellProject, ShellQuick, ShellSearch};
     if sc::is_modifier_vk(vk) { return None; }
     let bound = |action: Action| table[action as usize];
-    let taken = || sc::ALL.iter().any(|&a| a.global() && bound(a).matches(mods, vk));
-    if standalone && mods == sc::MOD_WIN {
-        if vk == b'0' as u32 && !taken() { return Some(SystemKey::TenthButton); }
-        if vk == b'Q' as u32 && bound(ShellSearch) == ShellSearch.default() && !taken() {
-            return Some(SystemKey::Search);
-        }
-    }
     [ShellQuick, ShellNotifications, ShellProject, ShellSearch, ShellAbout, ShellAccessibility]
         .into_iter().find_map(|a| {
             let key = bound(a);
@@ -152,7 +144,7 @@ pub(super) fn system_key(table: &sc::Table, mods: u32, vk: u32, standalone: bool
                 _ => SystemKey::Panel(a.default().vk as usize),
             };
             if key == a.default() {
-                if !standalone && (shell_sees_win || !matches!(effect, SystemKey::Panel(_))) { return None; }
+                if shell_sees_win || !matches!(effect, SystemKey::Panel(_)) { return None; }
                 // A pre-existing custom binding wins over a newly introduced default.
                 if sc::ALL.iter().any(|&other| other != a && other.global() && bound(other) == key) { return None; }
             }

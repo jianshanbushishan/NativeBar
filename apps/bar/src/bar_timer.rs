@@ -226,19 +226,11 @@ pub(crate) fn clock_visible() -> bool {
     opt(Opt::NoClock) == 0 || (opt(Opt::SecondNoClock) == 0 && second::any_bar())
 }
 
-fn status_interval(busy: bool, standalone: bool, explorer: bool, empty_tray: bool) -> u32 {
-    if busy { return 1000; }
-    // No Explorer (or no third-party tray icons) is normal for the standalone
-    // shell. Align its sweeps with the 4 s notification and 6 s network checks.
-    if standalone && !explorer { return 2000; }
-    if !explorer || empty_tray { 1000 } else { 3000 }
-}
-
 fn demand() -> Demand {
-    let busy = TICK.get() < 60 || fly::any_open() || bar_sliding();
+    let interactive = TICK.get() < 60 || fly::any_open() || !EXPLORER_UP.load(Relaxed)
+        || TAPPS.with_borrow(|icons| icons.is_empty()) || bar_sliding();
     Demand {
-        status_ms: status_interval(busy, startup::standalone(), EXPLORER_UP.load(Relaxed),
-            TAPPS.with_borrow(|icons| icons.is_empty())),
+        status_ms: if interactive { 1000 } else { 3000 },
         seconds: clock_visible() && settings::clock_format::seconds(),
         trial: nativebar_common::ipc::sandbox_remaining_secs().is_some(),
     }
@@ -281,10 +273,8 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
     // watcher on this sweep. Slides must not stall language recovery.
     if work.status { lang::poll_parked(hwnd); }
     // Reconciliation deadlines must survive slides even when the animation defers painting.
-    if work.reconcile || (work.status && startup::standalone() && workspaces::verification_due(now_ms())) {
-        refresh_windows();
-    }
     if work.reconcile {
+        refresh_windows();
         i18n::shortcuts::reload();
         quiet::reload();
     }
@@ -301,17 +291,6 @@ pub(super) unsafe fn pulse(hwnd: HWND, changed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn explorer_absence_is_expected_only_in_the_standalone_shell() {
-        for empty in [false, true] {
-            assert_eq!(status_interval(true, true, false, empty), 1000);
-            assert_eq!(status_interval(false, true, false, empty), 2000);
-            assert_eq!(status_interval(false, false, false, empty), 1000);
-        }
-        assert_eq!(status_interval(false, false, true, true), 1000);
-        assert_eq!(status_interval(false, false, true, false), 3000);
-    }
 
     #[test]
     fn overdue_slide_does_not_defer_status_or_window_ticks() {

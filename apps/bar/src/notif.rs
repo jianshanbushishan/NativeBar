@@ -1,4 +1,4 @@
-//! Calendar notifications (#126): local reminders, standalone tray balloons and Windows toasts.
+//! Calendar notifications (#126): local reminders and Windows toasts.
 //! The calls wait, so they run in a thread; the flyout paints the last answer.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}};
@@ -52,95 +52,9 @@ pub fn push_local(app: String, text: String) {
     }
 }
 
-// Classic NIF_INFO messages are addressed directly to this tray. They need no
-// Windows toast access. Keep a separate quota so bursts cannot evict reminders.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BalloonSource {
-    FileBrowser,
-    Guid([u8; 16]),
-    Icon { pid: u32, hwnd: usize, uid: u32 },
-}
-
-struct Balloon {
-    source: BalloonSource,
-    at: Instant,
-    note: Note,
-    pending: bool,
-}
-
-struct Balloons {
-    rows: Vec<Balloon>,
-    checking: bool,
-}
-
-static BALLOONS: Mutex<Balloons> = Mutex::new(Balloons { rows: Vec::new(), checking: false });
-
-impl Balloons {
-    fn record(&mut self, source: BalloonSource, mut note: Note, at: Instant, pending: bool) -> bool {
-        // Repeated NIM_MODIFY frames sometimes resend the same balloon.
-        if self.rows.iter().any(|b| b.source == source && b.note.app == note.app && b.note.text == note.text
-            && at.saturating_duration_since(b.at) < Duration::from_secs(6)) {
-            return false;
-        }
-        note.id = LOCAL_NEXT_ID.fetch_add(1, Relaxed) | LOCAL_ID_BASE;
-        self.rows.insert(0, Balloon { source, at, note, pending });
-        self.rows.truncate(LOCAL_MAX);
-        true
-    }
-
-    fn publish(&mut self, allowed: bool, fresh: &mut Vec<Note>) -> bool {
-        self.checking = false;
-        let before = fresh.len();
-        for b in &mut self.rows {
-            if std::mem::take(&mut b.pending) && allowed && fresh.len() < ROWS {
-                fresh.push(b.note.clone());
-            }
-        }
-        fresh.len() != before
-    }
-
-    // Empty NIF_INFO withdraws the pop-up, including one waiting on a Shell
-    // query or the bar's TOAST message. Keep the received message in history.
-    fn withdraw(&mut self, source: BalloonSource, fresh: &mut Vec<Note>) {
-        for b in self.rows.iter_mut().filter(|b| b.source == source) {
-            b.pending = false;
-            fresh.retain(|n| n.id != b.note.id);
-        }
-    }
-
-    fn remove(&mut self, id: Option<u32>, fresh: &mut Vec<Note>) {
-        let keep = |n: &Note| n.id < LOCAL_ID_BASE || id.is_some_and(|id| id != n.id);
-        self.rows.retain(|b| keep(&b.note));
-        fresh.retain(keep);
-    }
-}
-
-/// Save synchronously in arrival order. Only the pop-up needs the Shell state
-/// query, which can call back into our tray window. Never wait for it here.
-pub(crate) fn push_balloon(source: BalloonSource, note: Option<Note>) {
-    let Some(note) = note else {
-        BALLOONS.lock().unwrap().withdraw(source, &mut FRESH.lock().unwrap());
-        return;
-    };
-    let pop = !crate::fly::any_open() && !crate::FULLSCREEN.load(Relaxed) && !crate::quiet::on();
-    let mut history = BALLOONS.lock().unwrap();
-    if !history.record(source, note, Instant::now(), pop) { return; }
-    LOCAL_GEN.fetch_add(1, Relaxed);
-    if !pop || history.checking { return; }
-    history.checking = crate::shared::spawn(|| {
-        let allowed = welcome();
-        let mut history = BALLOONS.lock().unwrap();
-        if history.publish(allowed, &mut FRESH.lock().unwrap()) {
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
-        }
-    });
-    if !history.checking { history.rows[0].pending = false; }
-}
-
 /// Local rows stay available even when Windows denies notification access.
 pub fn merged_snapshot() -> Option<Vec<Note>> {
-    let mut local = LOCAL.lock().unwrap().clone();
-    local.extend(BALLOONS.lock().unwrap().rows.iter().map(|b| b.note.clone()));
+    let local = LOCAL.lock().unwrap().clone();
     let win = LIST.lock().unwrap().clone();
     match (local.is_empty(), win) {
         (true, None) => None,
@@ -513,7 +427,6 @@ pub fn activate(id: u32) -> bool {
 pub fn dismiss(id: u32) {
     if id >= LOCAL_ID_BASE {
         LOCAL.lock().unwrap().retain(|n| n.id != id);
-        BALLOONS.lock().unwrap().remove(Some(id), &mut FRESH.lock().unwrap());
         LOCAL_GEN.fetch_add(1, Relaxed);
         return;
     }
@@ -529,11 +442,6 @@ pub fn dismiss(id: u32) {
 }
 
 pub fn clear() {
-    {
-        let mut history = BALLOONS.lock().unwrap();
-        if !history.rows.is_empty() { LOCAL_GEN.fetch_add(1, Relaxed); }
-        history.remove(None, &mut FRESH.lock().unwrap());
-    }
     {
         let mut local = LOCAL.lock().unwrap();
         if !local.is_empty() {
@@ -559,75 +467,6 @@ pub fn clear() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn tray_balloons_deduplicate_retries_per_source_and_go_silent_without_replaying() {
-        use super::*;
-        let mut history = Balloons { rows: vec![], checking: false };
-        let at = Instant::now();
-        let note = || Note { id: 0, aumid: String::new(), app: "Sync".into(), text: "Ready".into() };
-        let one = BalloonSource::Icon { pid: 1, hwnd: 2, uid: 3 };
-        let two = BalloonSource::Icon { pid: 1, hwnd: 4, uid: 3 };
-        assert!(history.record(one, note(), at, false)); // DND or a panel is open
-        assert!(!history.record(one, note(), at + Duration::from_secs(1), true));
-        assert!(history.record(two, note(), at + Duration::from_secs(2), true));
-        let mut fresh = Vec::new();
-        assert!(!history.publish(false, &mut fresh)); // fullscreen
-        assert!(!history.publish(true, &mut fresh));
-        assert!(history.record(one, note(), at + Duration::from_secs(6), true));
-        assert!(history.publish(true, &mut fresh));
-        assert_eq!(fresh.len(), 1);
-        assert_eq!(history.rows.len(), 3);
-        let id = fresh[0].id;
-        assert!(id >= LOCAL_ID_BASE && !activate(id));
-        history.remove(Some(id), &mut fresh);
-        assert!(fresh.is_empty());
-        assert_eq!(history.rows.len(), 2);
-    }
-
-    #[test]
-    fn withdrawing_a_balloon_cancels_only_that_sources_queued_popups() {
-        use super::*;
-        let mut history = Balloons { rows: vec![], checking: true };
-        let mut fresh = Vec::new();
-        let at = Instant::now();
-        let note = |text: &str| Note { id: 0, aumid: String::new(), app: "Sync".into(), text: text.into() };
-        let one = BalloonSource::Guid([1; 16]);
-        let two = BalloonSource::Guid([2; 16]);
-        assert!(history.record(one, note("Ready"), at, true));
-        assert!(history.record(two, note("Other"), at, true));
-        assert!(history.publish(true, &mut fresh));
-        assert!(history.record(one, note("Again"), at, true));
-        history.withdraw(one, &mut fresh);
-        assert!(!history.publish(true, &mut fresh));
-        assert_eq!(history.rows.len(), 3);
-        assert_eq!(fresh.len(), 1);
-        assert_eq!(fresh[0].text, "Other");
-    }
-
-    #[test]
-    fn balloon_history_and_popup_batch_are_bounded_and_clear_cancels_pending_alerts() {
-        use super::*;
-        let mut history = Balloons { rows: vec![], checking: false };
-        let at = Instant::now();
-        let note = |id: u32| Note { id, aumid: String::new(), app: "Test".into(), text: id.to_string() };
-        let source = BalloonSource::Guid([1; 16]);
-        for i in 0..=LOCAL_MAX as u32 {
-            assert!(history.record(source, note(i), at, true));
-        }
-        assert_eq!(history.rows.len(), LOCAL_MAX);
-        assert_eq!(history.rows.last().unwrap().note.text, "1");
-        let mut fresh = vec![note(7)];
-        assert!(history.publish(true, &mut fresh));
-        assert_eq!(fresh.len(), ROWS);
-        assert_eq!(fresh[1].text, LOCAL_MAX.to_string());
-        assert!(history.record(source, note(100), at, true));
-        history.remove(None, &mut fresh);
-        assert!(history.rows.is_empty());
-        assert!(!history.publish(true, &mut fresh));
-        assert_eq!(fresh.len(), 1);
-        assert_eq!(fresh[0].id, 7);
-    }
-
     #[test]
     fn only_an_exact_nonempty_app_id_can_route_a_toast() {
         assert!(super::same_app("Mail!App", "mail!app"));
@@ -819,16 +658,6 @@ mod tests {
         let after = merged_snapshot().unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, 7);
-        // Only a local balloon remains when Windows does not share toasts.
-        *LIST.lock().unwrap() = None;
-        let balloon = Note { id: 0, aumid: String::new(), app: "Sync".into(), text: "Ready".into() };
-        assert!(BALLOONS.lock().unwrap().record(BalloonSource::Guid([1; 16]), balloon, Instant::now(), false));
-        let only = merged_snapshot().unwrap();
-        assert_eq!(only.len(), 1);
-        assert_ne!(only[0].id, id);
-        assert_eq!(only[0].text, "Ready");
-        clear();
-        assert!(merged_snapshot().is_none());
         *LIST.lock().unwrap() = prev_win;
     }
 

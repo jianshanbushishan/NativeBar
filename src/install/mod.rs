@@ -266,7 +266,6 @@ fn sweep(what: Settings) {
     // preflight. Keep the user's Lite snapshots in that case too.
     let key = r"HKCU\Software\NativeBar";
     soft(key, i18n::lite::native_removal_guard().and_then(|()| reg_del_tree(key)));
-    let _ = reg_del_tree(r"HKCU\Software\rs-shell");
     let shared = program_data().join("NativeBar");
     soft(&shared.display().to_string(), sweep::remove(&shared).map_err(|e| e.to_string()));
 }

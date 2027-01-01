@@ -42,9 +42,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let mods = held_mods(k);
             let remote = REMOTE_FG.load(Relaxed);
             let probe = k.dwExtraInfo == PROBE_TAG;
-            let g = match_touchpad_gesture(k.vkCode, mods, remote, system_task_view(), probe)
-                .or_else(|| workspaces::swipe(mods, k.vkCode, startup::standalone(), remote, probe)
-                    .map(super::hook_match::TouchpadGesture::Workspace));
+            let g = match_touchpad_gesture(k.vkCode, mods, remote, EXPLORER_UP.load(Relaxed), probe);
             match step_injected_gesture(&SWALLOWED, &MASK_WIN, k.vkCode, down0, g) {
                 InjectedAction::Trigger(g) => { dispatch_touchpad_gesture(g); return 1; }
                 InjectedAction::Swallow => return 1,

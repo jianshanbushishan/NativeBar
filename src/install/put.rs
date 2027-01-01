@@ -33,10 +33,6 @@ pub(crate) use journal::{Journal, snapshot};
 pub(crate) use journal::Pair;
 use journal::{NAMES, identity};
 
-#[allow(dead_code)] // The machine installer shares this module but never updates a live shell.
-#[path = "put/live.rs"]
-pub(crate) mod live;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Intent { Install, Promote, Update, Remove }
 
@@ -331,7 +327,7 @@ mod tests {
         fn cleanup_warning(&self, e: String) { panic!("{e}"); }
     }
 
-    pub(super) fn pair(test: &str, existing: bool) -> (PathBuf, PathBuf) {
+    fn pair(test: &str, existing: bool) -> (PathBuf, PathBuf) {
         let live = dir(test);
         let stage = live.join("payload");
         fs::create_dir(&stage).unwrap();

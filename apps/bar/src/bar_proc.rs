@@ -18,9 +18,8 @@ fn can_exit(saving: bool, notes_flushed: bool, pins_flushed: bool, launches_done
 }
 
 unsafe fn close_if_saved(hwnd: HWND) -> bool {
-    let desks_ready = !startup::standalone() || workspaces::flush_ready(hwnd);
     if !can_exit(settings::saving(), crate::notes::flush_ready(), fly::pin_writes_ready(),
-        activate::launches_done(), nativebar_common::usage::flush_ready()) || !desks_ready { return false; }
+        activate::launches_done(), nativebar_common::usage::flush_ready()) { return false; }
     crate::notes::close_if_idle(|| DestroyWindow(hwnd) != 0)
 }
 
@@ -166,18 +165,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             nativebar_common::fg::take_foreground(hwnd);
             return 0;
         }
-        WM_CLOSE => {
-            if startup::standalone() { CLOSING.store(true, Relaxed); }
-            request_close(hwnd);
-        }
-        WM_ENDSESSION if wp != 0 => {
-            i18n::shell_mode::notify_logoff();
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        }
+        WM_CLOSE => request_close(hwnd),
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         pins::STARTUP_READY => pins::publish_startup(hwnd),
-        file_browser::MESSAGE if startup::standalone() => file_browser::on_message(hwnd, wp),
         activate::LAUNCH_READY => activate::finish_launch(hwnd),
         bar_timer::RESCHEDULE => bar_timer::pulse(hwnd, true),
         WM_TIMER if wp == icon_service::TIMER => icon_service::drain(hwnd),
@@ -199,12 +190,6 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             fly::toggle(fly::Kind::Start);
         }
         WIN_TAB => task_picker(),
-        workspaces::COMMAND if startup::standalone() => workspaces::dispatch(wp),
-        workspaces::READY if startup::standalone() => {
-            workspaces::ready(hwnd);
-            window_picker::refresh();
-        }
-        snap::WINDOW_COMMAND if startup::standalone() => snap::dispatch(wp, lp),
         BAR_TOGGLE => toggle_bar_reveal(hwnd),
         BAR_NOTES => fly::toggle(fly::Kind::Notes),
         NOTES_READY => {
@@ -285,10 +270,6 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_WTSSESSION_CHANGE => session_changed(hwnd, wp as u32),
         0x0218 if on_power_broadcast(hwnd, wp) => { bar_timer::wake(); return 1; }
         WM_DESTROY => {
-            if startup::standalone() {
-                window_picker::close();
-                workspaces::release();
-            }
             notes::close_all_desktop();
             icon_service::shutdown();
             KillTimer(hwnd, 1);

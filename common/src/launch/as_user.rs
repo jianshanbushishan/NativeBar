@@ -21,9 +21,6 @@ impl Drop for Token {
 /// The desktop's token of this session, one that is not elevated first. The update task (SYSTEM) has no desktop: there it is
 /// the user at the console.
 fn user_token() -> Option<Token> {
-    // The standalone bar may have neither sihost nor Explorer. This applies
-    // to all its profile data, including usage counters flushed on shutdown.
-    if crate::shell_mode::is_surface() { return standard_token(TOKEN_DUPLICATE); }
     let open = |pid| unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if p.is_null() {
@@ -60,29 +57,7 @@ pub fn user_profile() -> Option<PathBuf> {
 /// leads to a system folder: done with the installer's rights, the write or the delete would go through it. `f` starts no
 /// threads (they would have the full rights again). None: nobody is signed in, `f` was not run.
 pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
-    impersonate(user_token()?, f)
-}
-
-/// Standalone Shell may be the only desktop process. Use its own verified
-/// standard-user token, never an elevated fallback or another session.
-pub fn as_standard_user<T>(f: impl FnOnce() -> T) -> Option<T> {
-    impersonate(standard_token(TOKEN_DUPLICATE)?, f)
-}
-
-/// Require a verified non-elevated token for standalone Shell operations.
-/// A failed token query is not evidence that the process is unelevated.
-pub fn standard_user() -> bool { standard_token(0).is_some() }
-
-fn standard_token(extra_access: u32) -> Option<Token> {
-    let mut raw = std::ptr::null_mut();
-    let current = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-    if unsafe { OpenProcessToken(current, extra_access | TOKEN_QUERY, &mut raw) } == 0 { return None; }
-    let token = Token(raw);
-    if token_elevation(token.0) != Some(false) { return None; }
-    Some(token)
-}
-
-fn impersonate<T>(tok: Token, f: impl FnOnce() -> T) -> Option<T> {
+    let tok = user_token()?;
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -96,6 +71,15 @@ fn impersonate<T>(tok: Token, f: impl FnOnce() -> T) -> Option<T> {
     }
     let _back = Back;
     Some(f())
+}
+
+/// A per-user watchdog requires a verified non-elevated process token.
+pub fn standard_user() -> bool {
+    let mut raw = std::ptr::null_mut();
+    let current = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+    if unsafe { OpenProcessToken(current, TOKEN_QUERY, &mut raw) } == 0 { return false; }
+    let token = Token(raw);
+    token_elevation(token.0) == Some(false)
 }
 
 #[cfg(test)]

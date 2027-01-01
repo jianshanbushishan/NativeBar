@@ -262,10 +262,6 @@ unsafe fn with_desk_font<T>(dc: HDC, op: impl FnOnce() -> T) -> T {
 /// Shows the bottom-center OSD pill with the active virtual desktop's name.
 pub(crate) unsafe fn show_desktop_osd(bar: HWND) {
     let Some(name) = PENDING_NAME.lock().ok().and_then(|mut s| s.take()) else { return };
-    show_workspace_name(bar, name);
-}
-
-pub(crate) unsafe fn show_workspace_name(bar: HWND, name: String) {
     let tw = TIPWND.get();
     if tw.is_null() || name.is_empty() || osd_suppressed() {
         return;

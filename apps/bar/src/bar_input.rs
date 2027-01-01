@@ -71,7 +71,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         }
         // the wheel on the Task View button goes through the virtual desktops (#367), with Explorer's own shortcuts
         WM_MOUSEWHEEL => {
-            let desktops = HOT.get() == TASKVIEW && (startup::standalone() || !find_other("Shell_TrayWnd").is_null());
+            let desktops = HOT.get() == TASKVIEW && !find_other("Shell_TrayWnd").is_null();
             let mut bar_rect: RECT = zeroed();
             GetWindowRect(hwnd, &mut bar_rect);
             let (wx, wy) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);

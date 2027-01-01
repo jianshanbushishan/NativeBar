@@ -57,7 +57,7 @@ unsafe fn ask_state(hwnd: HWND, want: usize) {
 pub(super) unsafe fn hide_taskbar() {
     if CLOSING.load(Relaxed) { return; }
     let targets = ours_to_hide();
-    // With NativeBarHost there may be no Explorer at startup. Capture its actual
+    // Explorer may still be starting at sign-in. Capture its actual
     // mode before the first later ABM_SETSTATE, including TaskbarCreated.
     if OLD_STATE.get().is_none() && !targets.is_empty() {
         OLD_STATE.set(remember_taskbar_state());
@@ -66,9 +66,7 @@ pub(super) unsafe fn hide_taskbar() {
     for t in targets {
         ask_state(t, ABS_AUTOHIDE as usize);
         if IsWindowVisible(t) != 0 {
-            // Never let a stalled Explorer hang our own message loop.
-            if startup::standalone() { ShowWindowAsync(t, SW_HIDE); }
-            else { ShowWindow(t, SW_HIDE); }
+            ShowWindow(t, SW_HIDE);
         }
     }
 }
@@ -77,8 +75,7 @@ pub(super) unsafe fn hide_taskbar() {
 /// bar (that monitor's Explorer taskbar was in auto-hide while we covered it).
 pub(super) unsafe fn give_back(hwnd: HWND, state: Option<usize>) {
     if let Some(s) = state { ask_state(hwnd, s); }
-    if startup::standalone() { ShowWindowAsync(hwnd, SW_SHOWNA); }
-    else { ShowWindow(hwnd, SW_SHOWNA); }
+    ShowWindow(hwnd, SW_SHOWNA);
 }
 
 /// Explorer's taskbars the bar replaces: the other monitors' ones while it has bars there (a display without a taskbar
@@ -123,8 +120,7 @@ pub(super) unsafe fn remember_taskbar_state() -> Option<usize> {
 pub(super) unsafe fn show_taskbar(state: Option<usize>) {
     let tb = tray()[0];
     if tb.is_null() {
-        if nativebar_common::shell_mode::active() { return; } // NativeBarHost verifies the hand-off before closing its desktop.
-        // No explorer taskbar (rs-shell): start explorer to bring back the native taskbar (#302).
+        // No Explorer taskbar: start explorer to bring back the native taskbar (#302).
         let _ = nativebar_common::proc::start_shell_explorer();
         return;
     }
@@ -143,13 +139,8 @@ pub(super) unsafe fn restore_taskbar() {
         set_work_area(RECT { left: l, top: t, right: r, bottom: b });
         second::restore_work_areas();
     }
-    // A late Explorer that NativeBar never hid owns its own auto-hide mode.
-    show_taskbar(recovery_mode(saved, nativebar_common::shell_mode::active()));
+    show_taskbar(saved.or(Some(ABS_ALWAYSONTOP as usize)));
     forget_taskbar_state();
-}
-
-fn recovery_mode(saved: Option<usize>, standalone: bool) -> Option<usize> {
-    saved.or((!standalone).then_some(ABS_ALWAYSONTOP as usize))
 }
 
 // explorer re-shows its taskbar on hover / restart; hide it again
@@ -168,16 +159,6 @@ mod tests {
 
     const AUTOHIDE: usize = ABS_AUTOHIDE as usize;
     const ALWAYS: usize = ABS_ALWAYSONTOP as usize;
-
-    #[test]
-    fn standalone_handoff_never_invents_a_mode_for_a_late_explorer() {
-        assert_eq!(recovery_mode(None, true), None);
-        assert_eq!(recovery_mode(None, false), Some(ALWAYS));
-        for mode in [0, AUTOHIDE, ALWAYS, ALWAYS | AUTOHIDE] {
-            assert_eq!(recovery_mode(Some(mode), true), Some(mode));
-            assert_eq!(recovery_mode(Some(mode), false), Some(mode));
-        }
-    }
 
     #[test]
     fn only_the_mode_bits_of_a_taskbar_state_count() {

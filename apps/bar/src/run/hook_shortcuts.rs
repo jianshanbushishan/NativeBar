@@ -15,11 +15,10 @@ pub(crate) fn set_recorder(owner: HWND) {
     RECORDER.store(owner as usize, Relaxed);
 }
 
-pub(super) fn recorded_chord(table: &sc::Table, mods: u32, vk: u32, standalone: bool) -> Option<sc::Shortcut> {
+pub(super) fn recorded_chord(table: &sc::Table, mods: u32, vk: u32) -> Option<sc::Shortcut> {
     if sc::is_modifier_vk(vk) { return None; }
-    let assigned = sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(mods, vk));
-    // Reuse the normal fallback guards for Win+Q and Win+0.
-    (assigned || system_key(table, mods, vk, standalone, false).is_some()).then_some(sc::Shortcut::new(mods, vk))
+    sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(mods, vk))
+        .then_some(sc::Shortcut::new(mods, vk))
 }
 
 pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool {
@@ -55,7 +54,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     };
     let recorder = RECORDER.load(Relaxed) as HWND;
     if down0 && !recorder.is_null() && GetForegroundWindow() == recorder
-        && let Some(chord) = recorded_chord(&table, cur, k.vkCode, startup::standalone())
+        && let Some(chord) = recorded_chord(&table, cur, k.vkCode)
     {
         eat_win();
         SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
@@ -87,32 +86,12 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
         return true;
     }
     // Virtual desktop hotkeys (default Win+Ctrl+1..3 -> desktop 1..3, Win+` -> previous desktop)
-    if startup::standalone() && let Some(id) = workspaces::shortcut(&table, cur, k.vkCode) {
-        if first_press(&WIN_HELD, k.vkCode, down0) {
-            eat_win();
-            SWALLOWED_KEYS.with_borrow_mut(|keys| if !keys.contains(&k.vkCode) { keys.push(k.vkCode); });
-            PostMessageW(BAR.load(Relaxed) as HWND, workspaces::COMMAND, id, 0);
-        }
-        return true;
-    }
-    // Keep the identity from key-down. The foreground may have changed by
-    // the time the bar receives the command or opens the layout picker.
-    if let Some(id) = snap::shortcut(&table, cur, k.vkCode, startup::standalone()) {
-        if first_press(&WIN_HELD, k.vkCode, down0) {
-            eat_win();
-            SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
-            let w = GetForegroundWindow();
-            let command = ((pid_of(w) as usize) << 32) | id;
-            PostMessageW(BAR.load(Relaxed) as HWND, snap::WINDOW_COMMAND, command, w as LPARAM);
-        }
-        return true;
-    }
     let desktop_id = [Action::Desktop1, Action::Desktop2, Action::Desktop3]
         .into_iter()
         .enumerate()
         .find_map(|(i, a)| is(a).then_some(i))
         .or_else(|| is(Action::DesktopPrev).then_some(usize::MAX));
-    if !startup::standalone() && let Some(id) = desktop_id {
+    if let Some(id) = desktop_id {
         if !sc::is_modifier_vk(k.vkCode) {
             if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                 eat_win();
@@ -140,7 +119,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     if let Some(act) = match_shell_hook(&table, cur, k.vkCode) {
         if !sc::is_modifier_vk(k.vkCode) {
             let files_default = table[Action::ShellOpenFiles as usize] == Action::ShellOpenFiles.default();
-            if owns_shell_hook(act, files_default, startup::standalone()) {
+            if owns_shell_hook(act, files_default) {
                 if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                     eat_win();
                     match act {
@@ -164,7 +143,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
         return true;
     }
     // Without Explorer, open the same window picker as the Task View button.
-    if !system_task_view() && k.vkCode == VK_TAB as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU) {
+    if !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_TAB as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU) {
         if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
             eat_win();
             PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0);
@@ -186,7 +165,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     }
     // Send UI commands to the bar and keep all URI handling off the hook thread.
     let shell_sees_win = EXPLORER_UP.load(Relaxed) && SWALLOWED_WIN.load(Relaxed) == 0;
-    if let Some(key) = system_key(&table, cur, k.vkCode, startup::standalone(), shell_sees_win) {
+    if let Some(key) = system_key(&table, cur, k.vkCode, shell_sees_win) {
         if first_press(&WIN_HELD, k.vkCode, down0) {
             eat_win();
             SWALLOWED_KEYS.with_borrow_mut(|keys| if !keys.contains(&k.vkCode) { keys.push(k.vkCode); });
@@ -195,7 +174,6 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
                 SystemKey::Panel(command) => { PostMessageW(bar, WIN_PANEL, command, 0); }
                 SystemKey::Search => { PostMessageW(bar, WIN_START, 1, 0); }
                 SystemKey::Settings(uri) => { crate::shared::spawn(move || unsafe { open(&wide(uri)); }); }
-                SystemKey::TenthButton => { PostMessageW(bar, WIN_NUM, 9, 0); }
             }
         }
         return true;

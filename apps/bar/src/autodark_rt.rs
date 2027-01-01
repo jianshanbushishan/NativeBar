@@ -48,11 +48,16 @@ thread_local! {
     static TRACKER: RefCell<ScheduleTracker> = RefCell::new(ScheduleTracker::default());
 }
 
-/// Parses `--sandbox [minutes]` from process arguments, clamping duration to `1..=60` minutes.
-pub(crate) fn parse_sandbox_minutes(argv: &[String]) -> Option<u64> {
-    let idx = argv.iter().position(|a| a == "--sandbox")?;
-    let mins = argv.get(idx + 1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(15);
-    Some(mins.clamp(1, 60))
+/// After the helper commands, only a normal launch or a trial may hide the
+/// Windows taskbar. Reject stale launcher arguments before creating the bar.
+pub(crate) fn parse_sandbox_minutes(args: &[String]) -> Result<Option<u64>, ()> {
+    match args {
+        [] => Ok(None),
+        [flag] if flag == "--sandbox" => Ok(Some(15)),
+        [flag, minutes] if flag == "--sandbox" => minutes.parse::<u64>()
+            .map(|n| Some(n.clamp(1, 60))).map_err(|_| ()),
+        _ => Err(()),
+    }
 }
 
 /// Safely checks whether a `WM_SETTINGCHANGE` `lparam` points to `"ImmersiveColorSet"`.
@@ -175,12 +180,21 @@ mod tests {
 
     #[test]
     fn sandbox_cli_parser_defaults_and_clamps() {
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_sandbox_minutes(&s(&["NativeBar.exe"])), None);
-        assert_eq!(parse_sandbox_minutes(&s(&["NativeBar.exe", "--sandbox"])), Some(15));
-        assert_eq!(parse_sandbox_minutes(&s(&["NativeBar.exe", "--sandbox", "20"])), Some(20));
-        assert_eq!(parse_sandbox_minutes(&s(&["NativeBar.exe", "--sandbox", "0"])), Some(1));
-        assert_eq!(parse_sandbox_minutes(&s(&["NativeBar.exe", "--sandbox", "999"])), Some(60));
+        let parse = |args: &[&str]| parse_sandbox_minutes(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(parse(&["--sandbox"]), Ok(Some(15)));
+        assert_eq!(parse(&["--sandbox", "20"]), Ok(Some(20)));
+        assert_eq!(parse(&["--sandbox", "0"]), Ok(Some(1)));
+        assert_eq!(parse(&["--sandbox", "999"]), Ok(Some(60)));
+    }
+
+    #[test]
+    fn unknown_launch_requests_cannot_start_a_taskbar() {
+        for flag in ["--shell-bar", "--shell-desktop", "--activate", "--unknown"] {
+            for args in [vec![flag], vec![flag, "--sandbox"], vec!["--sandbox", flag], vec!["--sandbox", "15", flag]] {
+                assert!(parse_sandbox_minutes(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+            }
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
     }
     match h {
         TASKVIEW if left => task_view(),
-        TASKVIEW if !left && !mid && (startup::standalone() || !find_other("Shell_TrayWnd").is_null()) => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
+        TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I if left => if let Some(k) = tray_click_kind(h) { fly::toggle_click(k); },
@@ -186,7 +186,7 @@ unsafe fn is_desktop_window(h: HWND) -> bool {
     let mut buf = [0u16; 32];
     let n = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
     let cls = String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_owned();
-    matches!(cls.as_str(), "Progman" | "WorkerW" | "NativeBarShellDesktop")
+    matches!(cls.as_str(), "Progman" | "WorkerW")
 }
 
 /// Which flyout a click on a system-tray icon opens.

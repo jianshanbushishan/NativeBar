@@ -16,10 +16,6 @@ pub(super) const NAMES: [&str; 2] = ["NativeBar.exe", "NativeBarHost.exe"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Identity([u64; 3]);
 
-impl Identity {
-    pub(super) fn file_index(self) -> u64 { self.0[0] }
-}
-
 /// File ID survives renames. Never mistake an unrelated replacement for our backup.
 pub(super) fn identity(path: &Path) -> Result<Option<Identity>, String> {
     fn read(path: &Path) -> io::Result<Identity> {

@@ -18,17 +18,7 @@ unsafe fn preview_allowed(w: HWND) -> bool {
     GetWindowDisplayAffinity(w, &mut affinity) == 0 || affinity == WDA_NONE
 }
 
-impl Thumbnail {
-    pub(crate) unsafe fn fits(&self, w: HWND, area: RECT) -> bool {
-        let mut src = SIZE::default();
-        let r = self.destination;
-        preview_allowed(w) && DwmQueryThumbnailSourceSize(self.id, &mut src) >= 0
-            && fit_thumbnail(area, src).is_some_and(|d|
-                (d.left, d.top, d.right, d.bottom) == (r.left, r.top, r.right, r.bottom))
-    }
-}
-
-pub(crate) unsafe fn register_one_thumb(host: HWND, w: HWND, area: RECT) -> Option<Thumbnail> {
+unsafe fn register_one_thumb(host: HWND, w: HWND, area: RECT) -> Option<Thumbnail> {
     if !preview_allowed(w) { return None; }
     let mut id = 0isize;
     if DwmRegisterThumbnail(host, w, &mut id) != 0 {

@@ -51,7 +51,6 @@ pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
             | "DummyDWMListenerWindow"
             | "WorkerW"
             | "Progman"
-            | "NativeBarShellDesktop"
             | "Dwm"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
@@ -207,7 +206,6 @@ mod tests {
         assert!(is_helper_window("DummyDWMListenerWindow", ""));
         assert!(is_helper_window("WorkerW", ""));
         assert!(is_helper_window("Progman", ""));
-        assert!(is_helper_window("NativeBarShellDesktop", ""));
         assert!(is_helper_window("NativeBar", ""));
         assert!(is_helper_window("OleMainThreadWndClass", ""));
         assert!(is_helper_window("CicMarshalWndClass", ""));

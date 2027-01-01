@@ -1,9 +1,4 @@
 use super::*;
-use std::{
-    os::windows::io::{FromRawHandle, OwnedHandle},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    time::Duration,
-};
 
 pub(crate) unsafe fn close_window(w: HWND) {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
@@ -54,29 +49,14 @@ unsafe fn target_of(sl: &IShellLinkW) -> Option<String> {
 /// A queued drop may outlive the version of the shortcut cached by the UI.
 /// Read its target and arguments from the same link instance.
 pub(crate) unsafe fn direct_link_path(lnk: &[u16]) -> Option<(String, String)> {
-    if startup::standalone() {
-        return LaunchLink::read(lnk)?.drop_target();
-    }
     let sl = load_shell_link(lnk, None)?;
     Some((target_of(&sl)?, link_args(&sl)))
-}
-
-unsafe fn browser_namespace(sl: &IShellLinkW) -> Option<&'static str> {
-    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING}};
-    let pidl = sl.GetIDList().ok()?;
-    if pidl.is_null() { return None; }
-    let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
-    CoTaskMemFree(Some(pidl.cast()));
-    let name = name.ok()?;
-    let target = name.to_string().ok().and_then(|s| crate::file_browser::namespace(&s));
-    CoTaskMemFree(Some(name.0.cast()));
-    target
 }
 
 impl LaunchLink {
     unsafe fn read(path: &[u16]) -> Option<Self> {
         let sl = load_shell_link(path, None)?;
-        let mut target = target_of(&sl)?;
+        let target = target_of(&sl)?;
         let mut dir = [0u16; 520];
         let shell = sl.GetWorkingDirectory(&mut dir).is_err() || dir[0] != 0
             || !sl.GetShowCmd().is_ok_and(|cmd| cmd.0 == SW_SHOWNORMAL)
@@ -85,26 +65,10 @@ impl LaunchLink {
                 .is_none_or(|flags| flags & 0x0000_2000 != 0); // SLDF_RUNAS_USER
         let aumid = if target.is_empty() || msix_family(&target).is_some() { link_aumid(&sl) } else { String::new() };
         let args = link_args(&sl);
-        if crate::startup::standalone() && !shell && target.is_empty() && aumid.is_empty() && args.is_empty()
-            && let Some(folder) = browser_namespace(&sl)
-        { target = folder.into(); }
         Some(Self { target, args, aumid, shell })
     }
 
     fn direct(&self) -> bool { !self.shell && direct_app(&self.target) }
-
-    fn drop_target(self) -> Option<(String, String)> {
-        if self.target.is_empty() { return Some((self.browser_target()?.into(), String::new())); }
-        Some((self.target, self.args))
-    }
-
-    fn browser_target(&self) -> Option<&str> {
-        if self.shell || !self.args.is_empty() { return None; }
-        if self.target.is_empty() {
-            return self.aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer").then_some(i18n::THIS_PC);
-        }
-        Some(&self.target)
-    }
 
     unsafe fn app_id(&self) -> Option<String> {
         if self.target.is_empty() { return packaged(&self.aumid).then(|| self.aumid.clone()); }
@@ -209,9 +173,7 @@ unsafe fn instance_now(button: DragButton, pid: u32) {
         DragButton::Pin(lnk) => {
             let path = wstr_of(&lnk);
             if let Some(link) = LaunchLink::read(&lnk) {
-                if link.browser_target().and_then(|t| crate::file_browser::open(t, true)).is_some() { return; }
                 let id = link.app_id();
-                prepare_launch(&path, Some(&link), id.as_deref());
                 if link.direct() && i18n::launch::new_instance(&link.target, &link.args, "") { return; }
                 if id.is_some_and(|id| activate_app(&id)) { return; }
             }
@@ -221,18 +183,13 @@ unsafe fn instance_now(button: DragButton, pid: u32) {
             let w = w as HWND;
             if pid == 0 || pid_of(w) != pid { return; }
             let exe = exe_of(w);
-            if crate::file_browser::cached().is_some_and(|b| b.matches(&exe))
-                && crate::file_browser::open(&exe, true).is_some() { return; }
             if std::path::Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe")) {
-                if crate::file_browser::open(&exe, true).is_some() { return; }
                 i18n::launch::program("explorer.exe");
             } else if direct_app(&exe) && !is_host(&exe) {
-                prepare_direct(&exe, None);
                 i18n::launch::new_instance(&exe, "", "");
             } else {
                 let id = win_aumid(w);
                 if packaged(&id) {
-                    i18n::shell_mode::request_runtime();
                     activate_app(&id);
                 }
             }
@@ -284,73 +241,7 @@ pub(crate) fn packaged(aumid: &str) -> bool {
 /// Transfer foreground rights at the click, but never open a shortcut or
 /// create a process on the UI thread. Queue acceptance is not a launch result.
 pub(crate) unsafe fn open(path: &[u16]) {
-    if standalone_settings(startup::standalone(), path) {
-        AllowSetForegroundWindow(u32::MAX);
-        open_settings(wide(&wstr_of(path)));
-        return;
-    }
     dispatch(Request::Open(path.to_vec()));
-}
-
-fn standalone_settings(standalone: bool, path: &[u16]) -> bool {
-    const SCHEME: &str = "ms-settings:";
-    standalone && path.get(..SCHEME.len()).is_some_and(|s| wstr_of(s).eq_ignore_ascii_case(SCHEME))
-}
-
-// The desktop and bar are separate processes. Share the warning and
-// activation slots so a slow STA can neither starve retries nor pile up.
-fn settings_slot(name: &str) -> Option<OwnedHandle> {
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name = wide(name);
-    let raw = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-    if raw.is_null() { return None; }
-    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-    (!existed).then_some(handle)
-}
-
-fn settings_result(result: Receiver<bool>, timeout: Duration, warn: impl FnOnce(bool)) {
-    match result.recv_timeout(timeout) {
-        Ok(true) => {}
-        Err(RecvTimeoutError::Timeout) => warn(true),
-        _ => warn(false),
-    }
-}
-
-fn open_settings(uri: Vec<u16>) {
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    // COM activation can stall at sign-in. Never tie up the file or pin STA,
-    // the UI thread, or the bar's pending-launch drain while waiting for it.
-    type Task = (Vec<u16>, Sender<bool>, OwnedHandle);
-    static SETTINGS: [shared::StaWorker<Task, ()>; 2] = [const { shared::StaWorker::new(
-        Duration::ZERO, || (), |_, (uri, done, _lease), _| unsafe {
-            i18n::shell_mode::request_runtime();
-            let mut info = SHELLEXECUTEINFOW {
-                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, lpFile: uri.as_ptr(),
-                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, nShow: SW_SHOWNORMAL, ..zeroed()
-            };
-            let _ = done.send(ShellExecuteExW(&mut info) != 0);
-        }) }; 2];
-    shared::spawn_one(&BUSY, move || {
-        let Some(_slot) = settings_slot(r"Local\NativeBar.Shell.Settings") else { return };
-        let (done, result) = mpsc::channel();
-        if let Some((worker, lease)) = SETTINGS.iter().enumerate().find_map(|(i, worker)|
-            settings_slot(&format!(r"Local\NativeBar.Shell.Settings.{i}")).map(|lease| (worker, lease))) {
-            worker.submit((uri, done, lease));
-        } else {
-            drop(done);
-        }
-        settings_result(result, Duration::from_secs(4), |slow| {
-            let reason = if slow {
-                t!("Windows Settings is taking longer than expected.", "Windows 设置启动较慢。")
-            } else {
-                t!("Windows Settings could not open.", "无法打开 Windows 设置。")
-            };
-            let text = tf!("{}\nIf it stays closed, choose “Explorer this session” at the bottom of NativeBar Studio and try again.",
-                "{}\n若仍未打开，请在 NativeBar Studio 底栏选择“仅本次切回 Explorer”后重试。", reason);
-            unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("NativeBar").as_ptr(), MB_ICONWARNING | MB_SETFOREGROUND); }
-        });
-    });
 }
 
 unsafe fn open_now(path: &[u16]) {
@@ -372,58 +263,7 @@ unsafe fn open_now(path: &[u16]) {
     }
 }
 
-/// The desktop's own STA keeps the original UTF-16 path for ShellExecuteExW
-/// whenever this is a file or an unsupported shortcut.
-pub(crate) unsafe fn browse_desktop(path: &[u16]) -> bool {
-    let Ok(p) = String::from_utf16(path.strip_suffix(&[0]).unwrap_or(path)) else { return false };
-    let link = p.to_ascii_lowercase().ends_with(".lnk").then(|| LaunchLink::read(path)).flatten();
-    if browse(&p, link.as_ref()).is_some() { return true; }
-    prepare_direct(&p, link.as_ref());
-    false
-}
-
-// Prepare once before either launch path. A shortcut with arguments must
-// still try its original command line before falling back to the app ID.
-fn prepare_launch(path: &str, link: Option<&LaunchLink>, id: Option<&str>) {
-    if id.is_some_and(packaged) { i18n::shell_mode::request_runtime(); }
-    else { prepare_direct(path, link); }
-}
-
-// Called only on launch workers, after folder routing. Keep ShellExecute's
-// original link and arguments, including when there is no resolvable app ID.
-fn prepare_direct(path: &str, link: Option<&LaunchLink>) {
-    if startup::standalone() && needs_runtime(path, link, crate::launch::is_app_exec_alias) {
-        i18n::shell_mode::request_runtime();
-    }
-}
-
-fn needs_runtime(path: &str, link: Option<&LaunchLink>, alias: impl FnOnce(&std::path::Path) -> bool) -> bool {
-    let target = link.map_or(path, |l| l.target.as_str());
-    if let Some(link) = link {
-        if packaged(&link.aumid) { return true; }
-        if !link.args.is_empty() && (target.eq_ignore_ascii_case("explorer.exe")
-            || target.eq_ignore_ascii_case(&i18n::launch::system_program("explorer.exe"))) {
-            let args = link.args.trim().trim_matches('"').to_ascii_lowercase();
-            return args.starts_with("ms-settings:") || args.strip_prefix(r"shell:appsfolder\").is_some_and(packaged);
-        }
-    }
-    let lower = target.to_ascii_lowercase();
-    lower == "calc.exe" || (lower.ends_with(r"\calc.exe") && target.eq_ignore_ascii_case(&i18n::launch::system_program("calc.exe")))
-        || (lower.ends_with(".exe") && lower.contains(r"\windowsapps\")
-            && (msix_family(target).is_some() || alias(std::path::Path::new(target))))
-}
-
-fn browse(path: &str, link: Option<&LaunchLink>) -> Option<bool> {
-    let target = match link {
-        Some(link) => link.browser_target(),
-        None => Some(path),
-    };
-    crate::file_browser::open(target?, false)
-}
-
 unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>) -> bool {
-    if let Some(started) = browse(path, link) { return started; }
-    prepare_launch(path, link, id);
     if let Some(link) = link && link.direct()
         && i18n::launch::executable_cmdline(std::path::Path::new(&link.target), &link.args)
     {
@@ -441,94 +281,6 @@ unsafe fn launch_target(path: &str, link: Option<&LaunchLink>, id: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn direct_launch_only_prepares_identifiable_packaged_apps() {
-        let shortcut = |target: &str, args: &str, aumid: &str| {
-            let link = LaunchLink { target: target.into(), args: args.into(), aumid: aumid.into(), shell: true };
-            needs_runtime("desktop.lnk", Some(&link), |_| unreachable!())
-        };
-        assert!(shortcut("", "", "Store_family!App"));
-        assert!(shortcut(r"C:\Program Files\WindowsApps\Store_1.0_x64__family\App.exe", "", ""));
-        assert!(shortcut("explorer.exe", r#""shell:AppsFolder\Store_family!App""#, ""));
-        assert!(shortcut("explorer.exe", "ms-settings:display", ""));
-        assert!(!shortcut("explorer.exe", r"shell:AppsFolder\Microsoft.Windows.Explorer", ""));
-        assert!(!shortcut(r"C:\Tools\Arke.exe", "ms-settings:display", ""));
-        for path in ["calc.exe", &i18n::launch::system_program("calc.exe")] {
-            assert!(needs_runtime(path, None, |_| unreachable!()));
-        }
-        for path in [r"C:\Tools\calc.exe", "notes.txt", "shell:Desktop", r"C:\Docs\WindowsApps\doc.txt"] {
-            assert!(!needs_runtime(path, None, |_| unreachable!()));
-        }
-        for valid in [false, true] {
-            assert_eq!(needs_runtime(r"C:\User\Microsoft\WindowsApps\wt.exe", None, |_| valid), valid);
-        }
-    }
-
-    #[test]
-    fn settings_only_leave_the_normal_queue_in_a_standalone_session() {
-        for uri in ["ms-settings:", "ms-settings:display", "MS-Settings:personalization"] {
-            assert!(standalone_settings(true, &wide(uri)));
-            assert!(!standalone_settings(false, &wide(uri)));
-        }
-        for path in ["", "ms-settings", "ms-settingsx:display", "shell:Desktop", r"C:\ms-settings:display"] {
-            assert!(!standalone_settings(true, &wide(path)));
-        }
-    }
-
-    #[test]
-    fn desktop_and_bar_share_a_single_settings_request_until_release() {
-        let name = format!(r"Local\NativeBar.Test.Settings.{}", std::process::id());
-        let first = settings_slot(&name).unwrap();
-        assert!(settings_slot(&name).is_none());
-        drop(first);
-        assert!(settings_slot(&name).is_some());
-    }
-
-    #[test]
-    fn late_settings_failure_does_not_warn_twice() {
-        for ok in [true, false] {
-            let (done, result) = mpsc::channel();
-            done.send(ok).unwrap();
-            let mut warning = None;
-            settings_result(result, Duration::ZERO, |slow| warning = Some(slow));
-            assert_eq!(warning, (!ok).then_some(false));
-        }
-        let (done, result) = mpsc::channel();
-        settings_result(result, Duration::ZERO, |slow| {
-            assert!(slow);
-            done.send(false).unwrap();
-        });
-        let (late, result) = mpsc::channel();
-        settings_result(result, Duration::ZERO, |slow| assert!(slow));
-        assert!(late.send(false).is_err());
-    }
-
-    #[test]
-    fn dropped_files_use_the_resolved_links_arguments_or_a_plain_explorer_namespace() {
-        let link = |target: &str, args: &str| LaunchLink { target: target.into(), args: args.into(),
-            aumid: "Microsoft.Windows.Explorer".into(), shell: false };
-        let exe = r"C:\Tools\App.exe";
-        assert_eq!(link(exe, "--Profile=Work").drop_target(), Some((exe.into(), "--Profile=Work".into())));
-        assert_eq!(link("", "").drop_target(), Some((i18n::THIS_PC.into(), String::new())));
-        assert_eq!(link("", "/factory,special").drop_target(), None);
-    }
-
-    #[test]
-    fn browser_links_keep_special_arguments_and_shell_flags() {
-        let mut link = LaunchLink { target: String::new(), args: String::new(), aumid: "Microsoft.Windows.Explorer".into(), shell: false };
-        assert_eq!(link.browser_target(), Some(i18n::THIS_PC));
-        link.aumid.clear();
-        assert_eq!(link.browser_target(), None);
-        link.target = r"C:\Work".into();
-        assert_eq!(link.browser_target(), Some(r"C:\Work"));
-        link.shell = true;
-        assert_eq!(link.browser_target(), None);
-        link.shell = false;
-        link.target = r"C:\Windows\explorer.exe".into();
-        link.args = "/factory,example".into();
-        assert_eq!(link.browser_target(), None);
-    }
 
     #[test]
     fn shortcut_shell_flags_and_non_program_targets_keep_the_shell_path() {

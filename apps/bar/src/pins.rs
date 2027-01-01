@@ -24,7 +24,6 @@ pub(super) fn file_explorer_exe() -> String {
     expand_env(r"%windir%\explorer.exe").to_lowercase()
 }
 
-/// Keep the original pin matching for standalone installs that do not replace the Windows shell.
 pub(super) fn as_pinned_exe<'a>(exe: &'a str, explorer: &'a str, explorer_pinned: bool) -> &'a str {
     if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer } else { exe }
 }
@@ -225,19 +224,11 @@ fn open_drop(app: DropApp, files: Vec<String>) {
             (exe, String::new())
         }
     };
-    let selected = crate::file_browser::cached().is_some_and(|b| b.matches(&exe.to_lowercase()));
-    let manager = dropopen::manager(&exe, startup::standalone(), selected);
-    let namespace = startup::standalone() && (exe.eq_ignore_ascii_case(i18n::THIS_PC)
-        || exe.eq_ignore_ascii_case("shell:RecycleBinFolder"));
-    match dropopen::plan(&exe, manager || namespace) {
+    match dropopen::plan(&exe) {
         dropopen::Plan::Open => { nativebar_common::launch::open_files_with(&exe, &args, &files); }
         dropopen::Plan::Folders => {
             for path in files.iter().filter(|f| std::path::Path::new(f).is_dir()) {
-                if manager && (!selected || !args.is_empty()) {
-                    nativebar_common::launch::open_files_with(&exe, &args, std::slice::from_ref(path));
-                } else {
-                    unsafe { activate::open(&wide(path)); }
-                }
+                unsafe { activate::open(&wide(path)); }
             }
         }
         dropopen::Plan::Nothing => {}

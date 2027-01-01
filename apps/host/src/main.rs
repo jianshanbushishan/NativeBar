@@ -1,29 +1,12 @@
-mod autostart;
 mod watchdog;
-mod shell;
 
 fn main() {
     nativebar_common::launch::trust_env();
-    let a: Vec<String> = nativebar_common::launch::args().skip(1).collect();
-    let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["--takeover-shell", old, bar, desktop] => {
-            // A standby opens the existing session locks before its predecessor
-            // leaves. It never starts a fresh shell or an ordinary watchdog.
-            let Some(_) = watchdog::Target::current() else { std::process::exit(1) };
-            detach_console();
-            match (old.parse(), bar.parse(), desktop.parse()) {
-                (Ok(old), Ok(bar), Ok(desktop)) if shell::takeover(old, bar, desktop) => 0,
-                _ => 1,
-            }
-        }
-        ["--restore-shell"] => match nativebar_common::shell_mode::change(false) {
-            Ok(()) => 0,
-            Err(error) => { eprintln!("{error}"); 1 }
-        },
-        ["hotkeys"] | ["--shell"] | ["--resume-shell", _] | [] => {
+    let mut args = nativebar_common::launch::args().skip(1);
+    let code = match (args.next().as_deref(), args.next()) {
+        (None | Some("hotkeys"), None) => {
             // Reject an elevated per-user copy before it can claim the session's watchdog mutex.
             let Some(target) = watchdog::Target::current() else { std::process::exit(1) };
-            if nativebar_common::shell_mode::defer_logon_start(&a) { return; }
             // one watchdog per session: the copy in Program Files and the one in the user folder must not both run
             let _heartbeat = unsafe {
                 use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
@@ -38,13 +21,7 @@ fn main() {
                 (single, hb)
             };
             detach_console(); // console exe, but the watchdog needs no window
-            if a.first().is_some_and(|arg| arg == "--resume-shell") {
-                if let Ok(pid) = a[1].parse::<u32>() { shell::run(Some(pid)); }
-            } else if a.first().is_some_and(|arg| arg == "--shell") {
-                shell::run(None);
-            } else {
-                watchdog::run(target);
-            }
+            watchdog::run(target);
             unsafe {
                 use windows_sys::Win32::Foundation::CloseHandle;
                 if !_heartbeat.1.is_null() { CloseHandle(_heartbeat.1); }

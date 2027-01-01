@@ -11,17 +11,11 @@ pub(crate) enum Plan {
     Nothing,
 }
 
-/// A pinned Arke remains a file manager even when the shell sends Win+E
-/// elsewhere. A custom manager is identified by its full resolved path.
-pub(crate) fn manager(exe: &str, standalone: bool, selected: bool) -> bool {
-    standalone && (selected || exe.rsplit(['\\', '/']).next().is_some_and(|s| s.eq_ignore_ascii_case("arke.exe")))
-}
-
 /// `exe` is the button's program (a pin's target or the exe of its window, "" when unknown).
-pub(crate) fn plan(exe: &str, file_manager: bool) -> Plan {
+pub(crate) fn plan(exe: &str) -> Plan {
     let exe = exe.trim().to_lowercase();
     let name = exe.rsplit(['\\', '/']).next().unwrap_or("");
-    if file_manager || name == "rust-explorer.exe" || name == "explorer.exe" {
+    if name == "rust-explorer.exe" || name == "explorer.exe" {
         return Plan::Folders;
     }
     // a Store app's exe lives in the protected package folder and starts by its app id, not by a path; the frame host stands
@@ -61,28 +55,21 @@ mod tests {
 
     #[test]
     fn an_ordinary_program_opens_what_is_dropped_on_it() {
-        assert_eq!(plan(r"c:\program files\microsoft vs code\code.exe", false), Plan::Open);
-        assert_eq!(plan(r"c:\windows\system32\notepad.exe", false), Plan::Open);
+        assert_eq!(plan(r"c:\program files\microsoft vs code\code.exe"), Plan::Open);
+        assert_eq!(plan(r"c:\windows\system32\notepad.exe"), Plan::Open);
     }
 
     #[test]
     fn the_file_manager_only_takes_folders() {
-        assert_eq!(plan(r"c:\program files\rust-explorer\rust-explorer.exe", false), Plan::Folders);
-        assert_eq!(plan(r"c:\windows\explorer.exe", false), Plan::Folders);
-        assert_eq!(plan("", true), Plan::Folders);
-        let arke = r"C:\Arke\ARKE.EXE";
-        assert_eq!(plan(arke, manager(arke, false, false)), Plan::Open);
-        assert_eq!(plan(arke, manager(arke, true, false)), Plan::Folders);
-        assert_eq!(plan("files.exe", manager("files.exe", true, true)), Plan::Folders);
-        assert_eq!(plan("files.exe", manager("files.exe", false, true)), Plan::Open);
-        assert!(!manager("notarke.exe", true, false));
+        assert_eq!(plan(r"c:\program files\rust-explorer\rust-explorer.exe"), Plan::Folders);
+        assert_eq!(plan(r"c:\windows\explorer.exe"), Plan::Folders);
     }
 
     #[test]
     fn apps_without_a_startable_path_do_nothing() {
-        assert_eq!(plan("", false), Plan::Nothing);
-        assert_eq!(plan(r"c:\windows\system32\applicationframehost.exe", false), Plan::Nothing);
-        assert_eq!(plan(r"c:\program files\windowsapps\microsoft.windowsnotepad_11\notepad.exe", false), Plan::Nothing);
-        assert_eq!(plan(r"c:\users\me\shortcut.lnk", false), Plan::Nothing);
+        assert_eq!(plan(""), Plan::Nothing);
+        assert_eq!(plan(r"c:\windows\system32\applicationframehost.exe"), Plan::Nothing);
+        assert_eq!(plan(r"c:\program files\windowsapps\microsoft.windowsnotepad_11\notepad.exe"), Plan::Nothing);
+        assert_eq!(plan(r"c:\users\me\shortcut.lnk"), Plan::Nothing);
     }
 }

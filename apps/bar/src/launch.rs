@@ -5,7 +5,7 @@ use super::*;
 
 /// True only when `p` is an authentic Windows App Execution Alias (`IO_REPARSE_TAG_APPEXECLINK`),
 /// never a regular file or symlink planted inside the user-writable `%LOCALAPPDATA%\Microsoft\WindowsApps` folder.
-pub(crate) fn is_app_exec_alias(p: &std::path::Path) -> bool {
+fn is_app_exec_alias(p: &std::path::Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -26,7 +26,7 @@ pub(crate) fn is_app_exec_alias(p: &std::path::Path) -> bool {
         && fd.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK
 }
 
-pub(super) fn terminal_target() -> String {
+fn terminal_target() -> String {
     let wt = std::env::var_os("LOCALAPPDATA")
         .map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe"))
         .filter(|p| is_app_exec_alias(p));

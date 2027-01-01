@@ -46,11 +46,9 @@ pub(super) fn is_mutating(act: &StudioAction) -> bool {
             | StudioAction::RetrySave
             | StudioAction::DiscardSave
             | StudioAction::StartWatchdog
-            | StudioAction::ShellCenter(_)
             | StudioAction::LaunchInstaller
             | StudioAction::PauseAndRestore
             | StudioAction::SetWindowsMode(_, false)
-            | StudioAction::CancelConfirm
             | StudioAction::SetLang(_)
     )
 }
@@ -85,7 +83,7 @@ pub(super) fn opt_needs_relayout(o: Opt) -> bool {
 }
 
 pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h: HWND, id: u32, act: StudioAction) {
-    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll | StudioAction::SetWindowsMode(..) | StudioAction::ShellCenter(_)) {
+    if !matches!(act, StudioAction::PauseAndRestore | StudioAction::ResetAll) {
         studio.borrow_mut().armed_confirm = None;
     }
     if matches!(act, StudioAction::RetrySave) { return save::retry(studio); }
@@ -337,16 +335,19 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         }
         StudioAction::SetLang(l) => save::start(studio, save::Request::Language(l)),
         StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
-        StudioAction::CancelConfirm => {}
         StudioAction::SetWindowsMode(mode, enable) => {
-            if studio.borrow_mut().confirm_mode(id, mode, enable) {
+            if studio.borrow().allows_mode(id, mode, enable) {
                 crate::modes::request(mode, enable, h as usize);
                 studio.borrow_mut().modes = crate::modes::snapshot();
             }
         }
-        StudioAction::ShellCenter(command) => shell_center::dispatch(studio, h, id, command),
-        StudioAction::BrowserChoice(choice) => shell_center::run(&mut studio.borrow_mut(), crate::modes::Job::Browser(choice, h as usize)),
-        StudioAction::StartWatchdog => shell_center::run(&mut studio.borrow_mut(), crate::modes::Job::Protect),
+        StudioAction::StartWatchdog => {
+            let mut s = studio.borrow_mut();
+            if !s.modes.busy && s.view().live.remaining.is_none() {
+                crate::modes::start_watchdog();
+                s.modes = crate::modes::snapshot();
+            }
+        }
         StudioAction::LaunchInstaller => {
             let candidate = nativebar_common::install::self_exe();
             let fallback = std::env::current_exe()
@@ -364,10 +365,6 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
             }
         }
         StudioAction::PauseAndRestore => {
-            if crate::startup::standalone() && !crate::modes::protected() {
-                studio.borrow_mut().set_status(t!("Enable recovery before switching.", "请先开启保护，再切回 Explorer。"), false);
-                return;
-            }
             let armed = {
                 let mut s = studio.borrow_mut();
                 if s.armed_confirm == Some(id) {

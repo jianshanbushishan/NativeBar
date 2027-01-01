@@ -14,7 +14,7 @@ pub(crate) use close::{close_bar, close_bar_confirmed};
 pub(crate) use dialog::confirm;
 pub(crate) use paint::{symbol_font, lead_keys, paint_lead};
 #[cfg(test)]
-use close::{CloseEnv, CloseOutcome, SavedProc, close_bar_with};
+use close::{CloseEnv, CloseOutcome, close_bar_with};
 
 #[cfg(test)]
 mod tests {
@@ -24,8 +24,6 @@ mod tests {
         ready_seq: Vec<bool>,
         ready_i: usize,
         start_ok: bool,
-        overlay: Vec<SavedProc>,
-        desktop: Vec<SavedProc>,
         log: Vec<String>,
     }
 
@@ -35,8 +33,6 @@ mod tests {
                 ready_seq,
                 ready_i: 0,
                 start_ok,
-                overlay: vec![SavedProc { exe: PathBuf::from(r"C:\Program Files\rust-explorer\rs-shell.exe"), arg: "--overlay" }],
-                desktop: vec![SavedProc { exe: PathBuf::from(r"C:\Program Files\rust-explorer\rust-explorer.exe"), arg: "--desktop" }],
                 log: vec![],
             }
         }
@@ -48,16 +44,8 @@ mod tests {
             self.ready_i += 1;
             v
         }
-        fn stop_overlay(&mut self) -> Vec<SavedProc> {
-            self.log.push("stop_overlay".into());
-            self.overlay.clone()
-        }
         fn release_host(&mut self) {
             self.log.push("release_host".into());
-        }
-        fn stop_desktop(&mut self) -> Vec<SavedProc> {
-            self.log.push("stop_desktop".into());
-            self.desktop.clone()
         }
         fn start_explorer(&mut self) -> bool {
             self.log.push("start_explorer".into());
@@ -65,14 +53,6 @@ mod tests {
         }
         fn sleep_tick(&mut self) {
             self.log.push("sleep".into());
-        }
-        fn cleanup_failed_explorer(&mut self) {
-            self.log.push("cleanup_failed_explorer".into());
-        }
-        fn respawn(&mut self, procs: &[SavedProc]) {
-            for p in procs {
-                self.log.push(format!("respawn:{}", p.arg));
-            }
         }
         fn restore_host(&mut self) {
             self.log.push("restore_host".into());
@@ -95,7 +75,7 @@ mod tests {
     fn closes_directly_when_explorer_is_already_ready() {
         let mut env = FakeCloseEnv::new(vec![true], true);
         assert_eq!(close_bar_with(&mut env, 5), CloseOutcome::Closed);
-        assert_eq!(env.log, ["stop_overlay", "close_window"]);
+        assert_eq!(env.log, ["close_window"]);
     }
 
     #[test]
@@ -103,28 +83,28 @@ mod tests {
         // settings::explorer_ready() checks shell window + Shell_TrayWnd owner PID, not visibility.
         let mut env = FakeCloseEnv::new(vec![true], false);
         assert_eq!(close_bar_with(&mut env, 5), CloseOutcome::Closed);
-        assert_eq!(env.log, ["stop_overlay", "close_window"]);
+        assert_eq!(env.log, ["close_window"]);
     }
 
     #[test]
-    fn replace_explorer_releases_host_and_desktop_before_starting_explorer() {
+    fn releases_our_tray_host_before_starting_explorer() {
         let mut env = FakeCloseEnv::new(vec![false, false, true, true], true);
         assert_eq!(close_bar_with(&mut env, 10), CloseOutcome::Closed);
-        assert_eq!(env.log, ["stop_overlay", "release_host", "stop_desktop", "start_explorer", "sleep", "sleep", "close_window"]);
+        assert_eq!(env.log, ["release_host", "start_explorer", "sleep", "sleep", "close_window"]);
     }
 
     #[test]
     fn rolls_back_when_explorer_fails_to_start() {
         let mut env = FakeCloseEnv::new(vec![false], false);
         assert_eq!(close_bar_with(&mut env, 5), CloseOutcome::RolledBack);
-        assert_eq!(env.log, ["stop_overlay", "release_host", "stop_desktop", "start_explorer", "cleanup_failed_explorer", "respawn:--desktop", "respawn:--overlay", "restore_host"]);
+        assert_eq!(env.log, ["release_host", "start_explorer", "restore_host"]);
     }
 
     #[test]
     fn rolls_back_when_explorer_times_out() {
         let mut env = FakeCloseEnv::new(vec![false], true);
         assert_eq!(close_bar_with(&mut env, 3), CloseOutcome::RolledBack);
-        assert_eq!(env.log, ["stop_overlay", "release_host", "stop_desktop", "start_explorer", "sleep", "sleep", "cleanup_failed_explorer", "respawn:--desktop", "respawn:--overlay", "restore_host"]);
+        assert_eq!(env.log, ["release_host", "start_explorer", "sleep", "sleep", "restore_host"]);
     }
 
     #[test]

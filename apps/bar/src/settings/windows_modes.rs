@@ -7,14 +7,11 @@ use nativebar_common::{Lang, style::mix};
 use nativebar_ui::widgets::draw_named_button;
 
 const LITE: u32 = 5300;
-const SHELL: u32 = 5301;
-const CANCEL: u32 = 5302;
 const NATIVE_START: u32 = 5303;
 const NATIVE_EXPLORER: u32 = 5304;
 const RUNTIME: u32 = 5305;
-// One machine-wide switch, also accessible when Explorer is the shell.
-// Grouping it with Lite preferences does not make either mode a prerequisite.
-const MODES: [Mode; 5] = [Mode::Lite, Mode::NativeStart, Mode::NativeExplorer, Mode::Runtime, Mode::Shell];
+// The machine-wide runtime switch works independently of Lite mode.
+const MODES: [Mode; 4] = [Mode::Lite, Mode::NativeStart, Mode::NativeExplorer, Mode::Runtime];
 pub(super) const TIP_MS: u32 = 3_000;
 
 pub(super) struct Tip {
@@ -58,7 +55,6 @@ fn button_id(mode: Mode) -> u32 {
         Mode::Lite => LITE,
         Mode::NativeStart => NATIVE_START,
         Mode::NativeExplorer => NATIVE_EXPLORER,
-        Mode::Shell => SHELL,
         Mode::Runtime => RUNTIME,
     }
 }
@@ -84,16 +80,8 @@ impl StudioState {
         self.modes.action(mode).filter(|enable| !*enable || !self.locked)
     }
 
-    pub(super) fn confirm_mode(&mut self, id: u32, mode: Mode, enable: bool) -> bool {
-        let armed = self.armed_confirm.take();
-        if id != button_id(mode) || self.mode_action(mode) != Some(enable) { return false; }
-        // A queued second press before WM_PAINT must also wait for the
-        // confirmation frame, where Cancel is registered beside Confirm.
-        if mode == Mode::Shell && enable && (armed != Some(id) || !self.actions.contains_key(&CANCEL)) {
-            self.armed_confirm = Some(id);
-            return false;
-        }
-        true
+    pub(super) fn allows_mode(&self, id: u32, mode: Mode, enable: bool) -> bool {
+        id == button_id(mode) && self.mode_action(mode) == Some(enable)
     }
 }
 
@@ -111,14 +99,10 @@ fn copy(mode: Mode, lang: Lang) -> (&'static str, &'static str) {
             t!(@lang lang, "Native File Explorer", "原生资源管理器减负"),
             t!(@lang lang, "Your account only. Opens This PC and hides recent files, frequent folders, cloud suggestions and the Preview and Details panes.", "仅当前用户。默认打开“此电脑”，隐藏最近文件、常用文件夹和云端推荐，关闭预览与详细信息窗格。"),
         ),
-        Mode::Shell => (
-            t!(@lang lang, "Standalone Shell (experimental)", "独立 Shell（实验）"),
-            t!(@lang lang, "Per-user installs only. NativeBar replaces Explorer at next sign-in. Desktop features and startup apps may stop working.", "仅当前用户安装版。下次登录替换 Explorer，可能影响桌面和应用自启。"),
-        ),
         Mode::Runtime => (
             t!(@lang lang, "Suppress Windows Start and Search", "抑制原生开始菜单和搜索"),
-            t!(@lang lang, "Shared by Lite mode and Standalone Shell. All users (UAC). Only affects ShellAppRuntime. Explorer may still start both.",
-                "精简模式与独立 Shell 共用，影响所有用户，需管理员授权。仅针对 ShellAppRuntime，Explorer 仍可能启动这两项。"),
+            t!(@lang lang, "All users (UAC). Only affects ShellAppRuntime. Explorer may still start both.",
+                "所有用户 · 需 UAC。仅针对 ShellAppRuntime，Explorer 仍可能启动这两项。"),
         ),
     }
 }
@@ -177,12 +161,8 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let lang = state.view().lang;
     let trial = state.view().live.remaining.is_some();
     let enable = t!(@lang lang, "Enable", "启用");
-    let enable_shell = t!(@lang lang, "Enable…", "启用…");
     let restore = t!(@lang lang, "Restore", "还原");
-    let cancel = t!(@lang lang, "Cancel", "取消");
-    let confirm = t!(@lang lang, "Replace Explorer", "确认替换 Explorer");
-    // Reserve the same button column even while confirming a Shell change.
-    let button_w = [enable, enable_shell, restore, cancel].into_iter()
+    let button_w = [enable, restore].into_iter()
         .map(|label| ctx.cv.measure(label, m.font_caption, 600, 0, false).0 + m.px(24))
         .fold(m.px(72), i32::max);
     let mut probe = *col;
@@ -194,17 +174,14 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
         let action = state.mode_action(mode);
         if let Some(enable) = action { state.bind(button_id(mode), StudioAction::SetWindowsMode(mode, enable)); }
         let (name, description) = copy(mode, lang);
-        let tag = if mode == Mode::Shell && status == Status::On && state.modes.recovery.as_ref().is_some_and(|r| r.once) {
-            t!(@lang lang, "Once", "仅一次")
-        } else { status_label(mode, status, state.modes.lite, lang) };
+        let tag = status_label(mode, status, state.modes.lite, lang);
         let tag_w = ctx.cv.measure(tag, m.font_caption, 600, 0, false).0 + m.px(14);
-        let indent = if mode.requires_lite() || mode == Mode::Runtime { m.px(18) } else { 0 };
+        let indent = if mode.requires_lite() { m.px(18) } else { 0 };
         let body_w = (width - indent - button_w - m.pad_card).max(1);
         let name_w = ctx.cv.measure(name, m.font_body, 600, 0, false).0 + m.px(3);
         let name_h = ctx.cv.measure(name, m.font_body, 600, body_w, true).1 + m.px(2);
         let tag_h = m.font_caption + m.px(8);
-        let mut heading_h = if name_w + m.gap_row + tag_w <= body_w { name_h.max(tag_h) } else { name_h + tag_h };
-        if mode == Mode::Shell { heading_h = heading_h.max(m.ctrl_h); }
+        let heading_h = if name_w + m.gap_row + tag_w <= body_w { name_h.max(tag_h) } else { name_h + tag_h };
         heights.push(heading_h + m.px(2) + text_height(description, body_w));
         Row { mode, status, action, name, description, tag, tag_w, name_w, heading_h, indent }
     });
@@ -216,30 +193,22 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             let area = inner.next(heights[i]);
             if row.indent > 0 {
                 let line = RectI::from_xywh(area.left + m.px(5), area.top, m.px(2),
-                    area.h() + if row.mode.requires_lite() { m.gap_row } else { 0 });
+                    area.h() + if row.mode == Mode::NativeStart { m.gap_row } else { 0 });
                 ctx.cv.fill_rect(line, ctx.tok.border_subtle);
-            } else if row.mode == Mode::Shell {
+            } else if row.mode == Mode::Runtime {
                 ctx.cv.hline(area.left as f32, area.right as f32, (area.top - m.gap_row / 2) as f32, ctx.tok.border_subtle, m.scale);
             }
             let (_, content) = area.split_left(row.indent, 0);
             let (body, button) = content.split_right(button_w, m.pad_card);
             let button = RectI::from_xywh(button.left, button.top + (button.h() - m.ctrl_h) / 2, button.w(), m.ctrl_h);
             let (heading, desc) = body.split_top(row.heading_h, m.px(2));
-            if row.mode == Mode::Shell && state.armed_confirm == Some(SHELL) && row.action == Some(true) {
-                // Cancel stays under the original pointer so a double-click cannot approve.
-                state.bind(CANCEL, StudioAction::CancelConfirm);
-                draw_button(ctx, SHELL, heading, confirm, ButtonKind::ConfirmArmed, true);
-                draw_button(ctx, CANCEL, button, cancel, ButtonKind::Secondary, true);
-            } else {
-                row.heading(ctx, heading);
-                let (label, kind) = match (row.mode, row.status) {
-                    (_, Status::On | Status::Recovery | Status::Restricted) => (restore, ButtonKind::Secondary),
-                    (Mode::Lite, _) => (enable, ButtonKind::Primary),
-                    (Mode::Shell, _) => (enable_shell, ButtonKind::Secondary),
-                    _ => (enable, ButtonKind::Secondary),
-                };
-                draw_named_button(ctx, button_id(row.mode), button, label, format!("{} · {label}", row.name), kind, row.action.is_some());
-            }
+            row.heading(ctx, heading);
+            let (label, kind) = match (row.mode, row.status) {
+                (_, Status::On | Status::Recovery | Status::Restricted) => (restore, ButtonKind::Secondary),
+                (Mode::Lite, _) => (enable, ButtonKind::Primary),
+                _ => (enable, ButtonKind::Secondary),
+            };
+            draw_named_button(ctx, button_id(row.mode), button, label, format!("{} · {label}", row.name), kind, row.action.is_some());
             ctx.cv.text(row.description, desc, m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
         }
         if trial {
@@ -253,21 +222,20 @@ mod tests {
     use super::*;
     use nativebar_ui::{UiRole, headless::audit_scene};
 
-    fn scene(lite: Status, shell: Status) -> StudioState {
+    fn scene(lite: Status) -> StudioState {
         let mut state = StudioState { active_pillar: 5, ..StudioState::default() };
         state.model.as_mut().unwrap().live.remaining = None;
         state.modes.lite = lite;
         state.modes.native_supported = true;
         state.modes.native_start = Status::Off;
         state.modes.native_explorer = Status::Off;
-        state.modes.shell = shell;
         state.modes.runtime = Status::Off;
         state
     }
 
     #[test]
     fn result_expires_three_seconds_after_delivery_and_replaces_older_tips() {
-        let mut s = scene(Status::On, Status::Off);
+        let mut s = scene(Status::On);
         s.modes.outcome = Some(Ok(true));
         assert!(s.take_mode_result(100));
         assert!(!s.take_mode_result(200));
@@ -286,7 +254,7 @@ mod tests {
         for (lang, style, hc, scale) in [(Lang::Zh, Style::Win11Light, false, 1.0),
             (Lang::En, Style::Win11Dark, false, 1.25), (Lang::En, Style::Win11Dark, true, 1.5)] {
             let tok = Tokens::for_style(style, hc, scale, 125);
-            let mut s = scene(Status::On, Status::Off);
+            let mut s = scene(Status::On);
             s.model.as_mut().unwrap().lang = lang;
             s.dpi_scale = scale;
             let render = |s: &mut StudioState| {
@@ -323,7 +291,7 @@ mod tests {
     fn mode_search_opens_the_system_tab_without_changing_windows() {
         let mut state = StudioState::default();
         let tok = state.view().tokens;
-        for query in ["精简模式", "独立 shell", "explorer", "lite mode", "widgets", "原生开始菜单减负", "最近添加", "native start menu", "个性化提示",
+        for query in ["精简模式", "explorer", "lite mode", "widgets", "原生开始菜单减负", "最近添加", "native start menu", "个性化提示",
             "原生资源管理器减负", "此电脑", "最近文件", "常用文件夹", "云端推荐", "预览窗格", "详细信息窗格", "native file explorer", "frequent folders",
             "shellappruntime", "抑制原生开始菜单和搜索", "suppress windows start and search"] {
             state.search_query = query.into();
@@ -336,61 +304,32 @@ mod tests {
 
     #[test]
     fn native_options_require_lite_only_when_enabling_and_need_no_confirmation() {
-        let mut state = scene(Status::On, Status::Off);
-        assert!(state.confirm_mode(NATIVE_START, Mode::NativeStart, true));
-        assert!(state.confirm_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
-        assert!(!state.confirm_mode(NATIVE_START, Mode::NativeExplorer, true));
+        let mut state = scene(Status::On);
+        assert!(state.allows_mode(NATIVE_START, Mode::NativeStart, true));
+        assert!(state.allows_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
+        assert!(!state.allows_mode(NATIVE_START, Mode::NativeExplorer, true));
         assert_eq!(state.armed_confirm, None);
         for lite in [Status::Off, Status::Recovery, Status::Unavailable] {
             state.modes.lite = lite;
             state.modes.native_start = Status::Off;
             state.modes.native_explorer = Status::Off;
-            assert!(!state.confirm_mode(NATIVE_START, Mode::NativeStart, true));
-            assert!(!state.confirm_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
+            assert!(!state.allows_mode(NATIVE_START, Mode::NativeStart, true));
+            assert!(!state.allows_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
             for changed in [Status::On, Status::Recovery] {
                 state.modes.native_start = changed;
                 state.modes.native_explorer = changed;
-                assert!(!state.confirm_mode(NATIVE_START, Mode::NativeStart, true));
-                assert!(state.confirm_mode(NATIVE_START, Mode::NativeStart, false));
-                assert!(!state.confirm_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
-                assert!(state.confirm_mode(NATIVE_EXPLORER, Mode::NativeExplorer, false));
+                assert!(!state.allows_mode(NATIVE_START, Mode::NativeStart, true));
+                assert!(state.allows_mode(NATIVE_START, Mode::NativeStart, false));
+                assert!(!state.allows_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
+                assert!(state.allows_mode(NATIVE_EXPLORER, Mode::NativeExplorer, false));
             }
         }
         assert!(state.undo_stack.is_empty());
     }
 
     #[test]
-    fn lite_is_direct_but_shell_enable_needs_two_matching_presses() {
-        let mut state = scene(Status::Off, Status::Off);
-        let tok = state.view().tokens;
-        let render = |s: &mut StudioState| {
-            let (frame, audit) = audit_scene(&tok, 680, 460, |ctx| render_studio(s, ctx));
-            assert!(audit.is_ok(), "{:?}", audit.violations);
-            frame.focus
-        };
-        let initial = render(&mut state);
-        let button = initial.nodes().iter().find(|node| node.id == SHELL).unwrap().rect;
-        assert!(state.confirm_mode(LITE, Mode::Lite, true));
-        assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-        assert_eq!(state.armed_confirm, Some(SHELL));
-        assert!(state.confirm_mode(LITE, Mode::Lite, true));
-        assert_eq!(state.armed_confirm, None);
-        assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-        assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-        let armed = render(&mut state);
-        assert_eq!(armed.hit_test(button.left + 1, button.top + 1).unwrap().id, CANCEL);
-        assert!(matches!(state.actions.get(&CANCEL), Some(StudioAction::CancelConfirm)));
-        assert!(state.confirm_mode(SHELL, Mode::Shell, true));
-        assert_eq!(state.armed_confirm, None);
-        state.modes.shell = Status::Recovery;
-        assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-        assert!(state.confirm_mode(SHELL, Mode::Shell, false));
-        assert!(state.undo_stack.is_empty());
-    }
-
-    #[test]
     fn short_view_scrolls_between_modes_and_advanced_controls() {
-        let mut state = scene(Status::On, Status::On);
+        let mut state = scene(Status::On);
         state.expand_system = true;
         let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 125);
         let render = |s: &mut StudioState| {
@@ -400,7 +339,7 @@ mod tests {
         };
         let mut focus = render(&mut state);
         focus.set_focus(Some(LITE), true);
-        for id in [NATIVE_START, NATIVE_EXPLORER, RUNTIME, SHELL] {
+        for id in [NATIVE_START, NATIVE_EXPLORER, RUNTIME] {
             assert_eq!(focus.step_and_reveal(true, &mut state.scroll), Some(id));
             focus = render(&mut state);
             let r = focus.nodes().iter().find(|n| n.id == id).unwrap().rect;
@@ -410,7 +349,7 @@ mod tests {
         }
         state.scroll.offset = state.scroll.max_offset();
         let bottom = render(&mut state);
-        assert!(!bottom.nodes().iter().any(|n| matches!(n.id, LITE | NATIVE_START | NATIVE_EXPLORER | SHELL | RUNTIME)));
+        assert!(!bottom.nodes().iter().any(|n| matches!(n.id, LITE | NATIVE_START | NATIVE_EXPLORER | RUNTIME)));
         assert!(bottom.nodes().iter().any(|n| n.id == 5201));
     }
 
@@ -439,52 +378,44 @@ mod tests {
                     }
                 }
             };
-            let mut state = scene(Status::Off, Status::Off);
-            check(&mut state, [Some(true), None, None, Some(true), Some(true)]);
-            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, true));
-            assert!(!state.confirm_mode(SHELL, Mode::Runtime, true));
-            assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-            check(&mut state, [Some(true), None, None, Some(true), Some(true)]);
+            let mut state = scene(Status::Off);
+            check(&mut state, [Some(true), None, None, Some(true)]);
+            assert!(state.allows_mode(LITE, Mode::Lite, true));
+            assert!(state.allows_mode(RUNTIME, Mode::Runtime, true));
+            assert!(!state.allows_mode(LITE, Mode::Runtime, true));
             state.modes.busy = true;
             state.modes.native_start = Status::On;
-            assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
+            assert!(!state.allows_mode(RUNTIME, Mode::Runtime, true));
             check(&mut state, [None; MODES.len()]);
             state.modes.busy = false;
-            check(&mut state, [Some(true), Some(false), None, Some(true), Some(true)]);
+            check(&mut state, [Some(true), Some(false), None, Some(true)]);
             state.modes.native_start = Status::Off;
             state.modes.native_explorer = Status::On;
-            check(&mut state, [Some(true), None, Some(false), Some(true), Some(true)]);
+            check(&mut state, [Some(true), None, Some(false), Some(true)]);
             state.modes.native_explorer = Status::Off;
             state.modes.lite = Status::On;
-            check(&mut state, [Some(false), Some(true), Some(true), Some(true), Some(true)]);
-            // Machine installations can use Lite mode with no standalone
-            // shell support. Both paths use the same toggle and backup.
-            state.modes.shell = Status::Unavailable;
-            check(&mut state, [Some(false), Some(true), Some(true), Some(true), None]);
-            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, true));
+            check(&mut state, [Some(false), Some(true), Some(true), Some(true)]);
+            assert!(state.allows_mode(RUNTIME, Mode::Runtime, true));
             state.modes.runtime = Status::On;
-            check(&mut state, [Some(false), Some(true), Some(true), Some(false), None]);
-            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, false));
+            check(&mut state, [Some(false), Some(true), Some(true), Some(false)]);
+            assert!(state.allows_mode(RUNTIME, Mode::Runtime, false));
             state.modes.lite = Status::Off;
-            state.modes.shell = Status::On;
-            check(&mut state, [Some(true), None, None, Some(false), Some(false)]);
+            check(&mut state, [Some(true), None, None, Some(false)]);
             state.modes.runtime = Status::Off;
-            check(&mut state, [Some(true), None, None, Some(true), Some(false)]);
-            state.modes.shell = Status::Off;
+            check(&mut state, [Some(true), None, None, Some(true)]);
             state.modes.lite = Status::Restricted;
-            check(&mut state, [Some(false), None, None, Some(true), Some(true)]);
+            check(&mut state, [Some(false), None, None, Some(true)]);
             state.modes.lite = Status::On;
             state.locked = true;
-            check(&mut state, [Some(false), None, None, None, None]);
+            check(&mut state, [Some(false), None, None, None]);
             state.modes.native_start = Status::Recovery;
             state.modes.native_explorer = Status::Recovery;
-            state.modes.shell = Status::Recovery;
             state.modes.runtime = Status::Recovery;
             check(&mut state, [Some(false); MODES.len()]);
             state.modes.lite = Status::Unavailable;
             state.modes.runtime = Status::Restricted;
-            check(&mut state, [None, Some(false), Some(false), Some(false), Some(false)]);
-            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, false));
+            check(&mut state, [None, Some(false), Some(false), Some(false)]);
+            assert!(state.allows_mode(RUNTIME, Mode::Runtime, false));
             state.model.as_mut().unwrap().live.remaining = Some(90);
             check(&mut state, [None; MODES.len()]);
         }
@@ -496,7 +427,7 @@ mod tests {
             for (width, scale, font, style) in [(568, 1.0, 100, Style::Win11Light), (440, 1.0, 125, Style::Win11Dark),
                 (1108, 2.0, 100, Style::Win11Light)] {
                 let tok = Tokens::for_style(style, false, scale, font);
-                let mut state = scene(if width == 440 { Status::Off } else { Status::On }, Status::Off);
+                let mut state = scene(if width == 440 { Status::Off } else { Status::On });
                 state.model.as_mut().unwrap().lang = lang;
                 state.modes.native_start = state.modes.lite;
                 let padding = tok.metrics.px(12);
@@ -513,7 +444,6 @@ mod tests {
                 assert!(nodes.iter().all(|n| n.rect.left == nodes[0].rect.left && n.rect.right == nodes[0].rect.right));
                 assert_eq!(nodes[2].label, t!(@lang lang, "Native File Explorer · Enable", "原生资源管理器减负 · 启用"));
                 assert_eq!(nodes[3].label, t!(@lang lang, "Suppress Windows Start and Search · Enable", "抑制原生开始菜单和搜索 · 启用"));
-                assert_eq!(nodes[4].id, SHELL);
                 if let Some(dir) = std::env::var_os("NATIVEBAR_MODE_PREVIEWS") {
                     let path = std::path::PathBuf::from(dir).join(format!("modes-{lang:?}-{width}.png"));
                     frame.height = height;

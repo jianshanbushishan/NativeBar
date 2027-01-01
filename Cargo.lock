@@ -245,7 +245,6 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "nativebar-common",
- "windows",
  "windows-sys",
 ]
 

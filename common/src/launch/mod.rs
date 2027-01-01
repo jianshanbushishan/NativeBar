@@ -1,12 +1,10 @@
-//! Starting things the way the shell does, without relying on Explorer being the shell.
+//! Starting programs and opening files, shortcuts and URIs with the desktop user's rights.
 //!
 //! `explorer.exe <target>` is how NativeBar hands most targets over: it starts paths, shortcuts, shell addresses and protocol
-//! URIs (`ms-settings:`) with the desktop user's normal, unelevated token. A program is the exception — Explorer treats it
-//! as a path to show, and when Explorer is not the shell (NativeBar replaces it: see `rust-explorer`) the command only opens
-//! a folder window and Windows never starts the program. That is why "Terminal" in the Win+X menu opened the file manager,
-//! and why the installer's own "start it now" steps started nothing at all.
+//! URIs (`ms-settings:`) with the desktop user's normal, unelevated token. Executables need a direct launch because
+//! Explorer can interpret a program path as a request to show its folder.
 //!
-//! [`program`] starts those the way Explorer would. From an elevated caller (the bar runs as admin, so does the installer)
+//! [`program`] starts those the way Explorer would. From an elevated caller (the installer or an elevated bar)
 //! the program gets the session's own token, borrowed from sihost.exe (or Explorer), so it can still ask UAC for more.
 //! `runas /trustlevel:0x20000` made a "basic user" token out of the caller's admin one instead, and UAC cannot raise that:
 //! an app opened from the bar that asked for admin rights got a copy without them, quietly (NativeBar Disk relaunched
@@ -22,7 +20,7 @@ pub(crate) use paths::known_folder_opt;
 mod session;
 mod url;
 
-pub use as_user::{as_user, as_standard_user, standard_user, user_profile};
+pub use as_user::{as_user, standard_user, user_profile};
 pub use env::{system_modules, trust_env};
 pub use job::leave_job;
 pub use paths::{is_program, program_data_dir, program_files_dir, system32_dir, system_program, windows_dir};
