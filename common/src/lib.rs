@@ -44,6 +44,9 @@ pub mod shell_report;
 pub mod shortcuts;
 pub mod startmenu;
 pub mod style;
+// The shell supervisor needs process SIDs without linking Task Scheduler.
+#[path = "task/identity.rs"]
+pub mod identity;
 #[cfg(feature = "tasks")]
 pub mod task;
 pub mod touch;

@@ -196,6 +196,14 @@ pub fn read() -> Option<Report> {
     snapshot(NAME)
 }
 
+/// Hold the existing read-only report across a supervisor replacement.
+/// The new Host must not replay startup to recreate this mapping.
+pub fn retain_for_update() -> Option<OwnedHandle> {
+    if !crate::launch::standard_user() || !crate::shell_mode::active() { return None; }
+    let raw = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, NAME) };
+    (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
 fn snapshot(name: *const u16) -> Option<Report> {
     let raw = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name) };
     if raw.is_null() { return None; }

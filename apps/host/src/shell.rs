@@ -15,6 +15,10 @@ use windows_sys::Win32::{
 };
 use nativebar_common::{launch, proc, shell_mode::{self, Restart}, t};
 use crate::watchdog::{log, run_helper};
+mod runtime;
+use runtime::Session;
+mod replacement;
+pub(super) use replacement::takeover;
 
 const STARTUP: Duration = Duration::from_secs(25);
 const HEALTHY_MS: u32 = 15_000;
@@ -134,7 +138,7 @@ impl Surface {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum Exit { Logoff, Restore, Failed, Restart(Restart) }
+enum Exit { Logoff, Retire, Restore, Failed, Restart(Restart) }
 
 fn outcome(event: u32, shutting_down: bool, started: bool, bar_success: bool, commands: &[Restart]) -> Exit {
     if event == WAIT_OBJECT_0 || shutting_down { Exit::Logoff }
@@ -178,15 +182,31 @@ impl Health {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Session { Login, Once, Resume }
+// Runtime requests share the current health interval. Never sample an
+// unresponsive peer faster just because the other surface is still busy.
+fn wait_watch(handles: &[HANDLE], first: usize, wait: Option<u32>, mut respond: impl FnMut(usize)) -> u32 {
+    debug_assert!(first >= 3 && first <= handles.len());
+    let deadline = Instant::now() + Duration::from_millis(wait.unwrap_or(0) as u64);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let count = if remaining.is_zero() { first } else { handles.len() };
+        let event = unsafe { WaitForMultipleObjects(count as u32, handles.as_ptr(), 0, remaining.as_millis() as u32) };
+        let index = event.wrapping_sub(WAIT_OBJECT_0) as usize;
+        if !(first..count).contains(&index) { return event; }
+        if ending(handles[0]) { return WAIT_OBJECT_0; }
+        respond(index - first);
+    }
+}
 
-fn watch(logoff: HANDLE, bar: &Surface, desktop: &Surface, startup: &mut Option<crate::autostart::Pass>, session: Session) -> Exit {
+fn watch(logoff: HANDLE, bar: &Surface, desktop: &Surface, session: &mut Session) -> Exit {
     let mut handles = vec![logoff, bar.handle(), desktop.handle()];
+    session.listen([bar.pid, desktop.pid]);
     let start = Instant::now();
     let mut health = Health::default();
     let mut controls = Vec::new();
     let mut commands = Vec::new();
+    let mut retire = None;
+    let mut request_start = handles.len();
     let mut draining_desktop = false;
     loop {
         let ready = [bar.ready(), desktop.ready()];
@@ -202,21 +222,43 @@ fn watch(logoff: HANDLE, bar: &Surface, desktop: &Surface, startup: &mut Option<
                     commands.push(command);
                 }
             }
+            let name = wide(&shell_mode::retire_event(std::process::id()));
+            let handoff = Handle(unsafe { CreateEventW(null(), 0, 0, name.as_ptr()) });
+            if !handoff.0.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                retire = Some(handles.len() as u32);
+                handles.push(handoff.0);
+                controls.push(handoff);
+            }
             let signal = unsafe { CreateMutexW(null(), 0, wide(&shell_mode::ready_name(bar.pid)).as_ptr()) };
             if signal.is_null() { log("Shell: could not publish supervision state"); }
             controls.push(Handle(signal));
-            if session != Session::Resume && startup.is_none() { *startup = Some(crate::autostart::start(session == Session::Once)); }
+            session.ready();
+            request_start = handles.len();
+            session.append_requests(&mut handles, 0);
         }
         // Check process handles even at the deadline. A clean close can race
         // the last failed probe, and a confirmed logoff always wins.
-        let event = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, wait.unwrap_or(0)) };
-        if event == WAIT_TIMEOUT && wait.is_some() { continue; }
+        let event = wait_watch(&handles, request_start, wait, |index| { session.respond(index); });
+        if event == WAIT_TIMEOUT && wait.is_some() {
+            if !draining_desktop && ready == [true, true] {
+                session.retry_listeners([bar.pid, desktop.pid], &mut handles);
+                session.check_idle();
+            }
+            continue;
+        }
         if event == WAIT_TIMEOUT {
             log(&format!("Shell: {} (bar/desktop misses {:?})",
                 if health.started { "persistent window failure" } else { "startup timed out" }, health.misses));
         }
         if draining_desktop {
             return during_desktop_restart(event, ending(logoff), bar.success(), desktop.success());
+        }
+        if retire == Some(event) && !ending(logoff) {
+            if shell_mode::user_dir().is_some_and(|dir| shell_mode::updating_host(&dir)) {
+                log("Shell: yielding supervision for hot update");
+                return Exit::Retire;
+            }
+            continue;
         }
         let result = outcome(event, ending(logoff), health.started, bar.success(), &commands);
         if result != Exit::Restart(Restart::Desktop) { return result; }
@@ -226,6 +268,8 @@ fn watch(logoff: HANDLE, bar: &Surface, desktop: &Surface, startup: &mut Option<
         if desktop.request_close() {
             draining_desktop = true;
             handles.truncate(3);
+            request_start = handles.len();
+            session.append_requests(&mut handles, 0);
             controls.clear();
             commands.clear();
         } else {
@@ -420,11 +464,10 @@ fn recover(logoff: HANDLE) {
     if handoff(logoff) { report_restore(logoff, error); }
 }
 
-fn supervise(dir: &Path, logoff: HANDLE, mut bar: Option<Surface>, mut desktop: Option<Surface>, session: Session) {
-    let mut startup = None;
+fn supervise(dir: &Path, logoff: HANDLE, mut bar: Option<Surface>, mut desktop: Option<Surface>, mut session: Session) {
     let result = loop {
         let (Some(b), Some(d)) = (&bar, &desktop) else { break Exit::Failed };
-        let result = watch(logoff, b, d, &mut startup, session);
+        let result = watch(logoff, b, d, &mut session);
         let Exit::Restart(which) = result else { break result };
         if ending(logoff) { return; }
         let (surface, class, arg) = match which {
@@ -447,8 +490,8 @@ fn supervise(dir: &Path, logoff: HANDLE, mut bar: Option<Surface>, mut desktop: 
         if ending(logoff) { return; }
         *surface = Surface::start(dir, class, arg);
     };
-    drop(startup);
-    if result == Exit::Logoff || ending(logoff) { return; }
+    session.cancel_startup();
+    if matches!(result, Exit::Logoff | Exit::Retire) || ending(logoff) { return; }
     let error = if result == Exit::Failed { revert(logoff, || shell_mode::change(false)) } else { None };
     if let Some(b) = bar.as_mut() {
         if !b.close(logoff) && !ending(logoff) { stalled_bar(b, logoff); }
@@ -460,6 +503,7 @@ fn supervise(dir: &Path, logoff: HANDLE, mut bar: Option<Surface>, mut desktop: 
             if !restore.as_ref().is_ok_and(|s| s.success()) { log(&format!("Shell: --restore failed: {restore:?}")); }
         }
     }
+    session.release_shell();
     if !handoff(logoff) || ending(logoff) { return; }
     if let Some(d) = desktop.as_mut() && !d.close(logoff) && !ending(logoff) {
         // Never terminate a desktop that could still be moving user files.
@@ -497,7 +541,7 @@ pub(super) fn run(resume: Option<u32>) {
     }
     if ending(logoff.0) { return; }
     if let Some((dir, bar, desktop)) = attached {
-        supervise(&dir, logoff.0, Some(bar), Some(desktop), Session::Resume);
+        supervise(&dir, logoff.0, Some(bar), Some(desktop), Session::resume());
         return;
     }
     if nativebar_common::settings::explorer_ready() {
@@ -510,14 +554,14 @@ pub(super) fn run(resume: Option<u32>) {
         && shell_mode::installed(&dir)
         && let Ok(state @ (shell_mode::State::On | shell_mode::State::Once)) = shell_mode::status()
     {
-        let session = if state == shell_mode::State::Once {
-            if shell_mode::consume_once().is_err() {
-                let error = revert(logoff.0, shell_mode::cancel_once);
-                if handoff(logoff.0) { report_restore(logoff.0, error); }
-                return;
-            }
-            Session::Once
-        } else { Session::Login };
+        let once = state == shell_mode::State::Once;
+        if once && shell_mode::consume_once().is_err() {
+            let error = revert(logoff.0, shell_mode::cancel_once);
+            if handoff(logoff.0) { report_restore(logoff.0, error); }
+            return;
+        }
+        let session = Session::login(once);
+        if ending(logoff.0) { return; }
         let desktop = Surface::start(&dir, DESKTOP, "--shell-desktop");
         let bar = desktop.as_ref().and_then(|_| Surface::start(&dir, BAR, "--shell-bar"));
         supervise(&dir, logoff.0, bar, desktop, session);
@@ -529,6 +573,24 @@ pub(super) fn run(resume: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_cannot_mask_early_exit_or_resample_health_during_a_desktop_transfer() {
+        let events: [_; 4] = std::array::from_fn(|_| Handle(unsafe { CreateEventW(null(), 0, 0, null()) }));
+        let handles = events.each_ref().map(|h| h.0);
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(handles[1]); }
+        assert_eq!(wait_watch(&handles[..3], 3, Some(100), |_| panic!("child exit is not a request")), 1);
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(handles[3]); }
+        let mut requests = 0;
+        let event = wait_watch(&handles, 3, Some(1000), |index| {
+            assert_eq!(index, 0);
+            requests += 1;
+            unsafe { windows_sys::Win32::System::Threading::SetEvent(handles[2]); }
+        });
+        assert_eq!((event, requests), (2, 1));
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(handles[3]); }
+        assert_eq!(wait_watch(&handles, 3, None, |_| panic!("deadline must win")), WAIT_TIMEOUT);
+    }
 
     #[test]
     fn restart_signals_follow_the_handles_actually_registered_and_logoff_wins() {

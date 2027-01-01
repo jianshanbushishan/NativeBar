@@ -1,11 +1,12 @@
-//! One-shot UAC helper for the three fixed machine policies only. No logon task,
+//! One-shot UAC helper for fixed Lite and ShellAppRuntime settings. No logon task,
 //! command line supplied by Studio, network path or profile backup is accepted.
 use std::{os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}};
 use nativebar_common::{install, launch, lite, proc, shell_mode};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_BAD_PATHNAME, ERROR_BUSY,
-        ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED, ERROR_INVALID_PARAMETER, ERROR_RETRY, GetLastError, HWND, WAIT_OBJECT_0,
+        ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_RETRY,
+        GetLastError, HWND, WAIT_OBJECT_0,
     },
     Storage::FileSystem::{FILE_EXECUTE, FILE_SHARE_READ},
     System::{
@@ -19,8 +20,28 @@ use windows_sys::Win32::{
 };
 
 const COMMAND: &str = "--lite-mode";
-const ENABLE: &str = "enable";
-const RESTORE: &str = "restore";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Policy { Lite, Runtime }
+
+impl Policy {
+    fn action(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::Lite, true) => "enable",
+            (Self::Lite, false) => "restore",
+            (Self::Runtime, true) => "runtime-enable",
+            (Self::Runtime, false) => "runtime-restore",
+        }
+    }
+
+    fn state(self) -> Result<lite::State, u32> {
+        match self { Self::Lite => lite::state(), Self::Runtime => lite::runtime_state() }
+    }
+
+    fn has_backup(self) -> bool {
+        match self { Self::Lite => lite::has_machine_backup(), Self::Runtime => lite::has_runtime_backup() }
+    }
+}
 
 fn installed_exe() -> Option<PathBuf> {
     let current = std::env::current_exe().ok()?;
@@ -39,18 +60,21 @@ pub(crate) fn available() -> bool {
         && installed_exe().is_some()
 }
 
-fn parse(args: &[String]) -> Option<Result<bool, u32>> {
+fn parse(args: &[String]) -> Option<Result<(Policy, bool), u32>> {
     if !args.iter().any(|s| s.get(..COMMAND.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(COMMAND))) {
         return None;
     }
-    Some(match args {
-        [cmd, action] if cmd == COMMAND && action == ENABLE => Ok(true),
-        [cmd, action] if cmd == COMMAND && action == RESTORE => Ok(false),
-        _ => Err(ERROR_INVALID_PARAMETER),
-    })
+    if let [cmd, action] = args && cmd == COMMAND {
+        for policy in [Policy::Lite, Policy::Runtime] {
+            for enabled in [true, false] {
+                if action == policy.action(enabled) { return Some(Ok((policy, enabled))); }
+            }
+        }
+    }
+    Some(Err(ERROR_INVALID_PARAMETER))
 }
 
-fn apply(enabled: bool) -> Result<(), u32> {
+fn apply((policy, enabled): (Policy, bool)) -> Result<(), u32> {
     if !proc::elevated() || unsafe { IsUserAnAdmin() == 0 } { return Err(ERROR_ELEVATION_REQUIRED); }
     if enabled && crate::settings::bar_settings_locked() { return Err(ERROR_ACCESS_DISABLED_BY_POLICY); }
     // Keep the installation stable across validation and the transaction. The
@@ -58,9 +82,12 @@ fn apply(enabled: bool) -> Result<(), u32> {
     let _operation = install::Operation::acquire().map_err(|_| ERROR_BUSY)?;
     if install::recovery_pending() { return Err(ERROR_BUSY); }
     installed_exe().ok_or(ERROR_BAD_PATHNAME)?;
-    lite::change(enabled)?;
+    match policy {
+        Policy::Lite => lite::change(enabled)?,
+        Policy::Runtime => lite::change_runtime(enabled)?,
+    }
     // Verify under the same token, while the operation lock is still held.
-    verify(enabled, lite::state())
+    verify(enabled, policy.state())
 }
 
 const VERIFY_DENIED: u32 = 0x2000_0200;
@@ -90,6 +117,8 @@ fn error(code: u32) -> String {
             "DisableSearch" => t!("Windows Search", "Windows 搜索策略"),
             "DisableFileExplorerPrelaunch" => t!("Explorer preloading", "资源管理器预加载策略"),
             "AllowNewsAndInterests" => t!("Widgets", "小组件策略"),
+            "RuntimeStart" => t!("ShellAppRuntime backup", "ShellAppRuntime 设置备份"),
+            "SuppressStartMenu" => t!("ShellAppRuntime Start setting", "ShellAppRuntime 开始菜单设置"),
             other => other,
         };
         return tf!("Access denied to {} (5)", "无权访问{}（5）。", target);
@@ -104,7 +133,8 @@ fn error(code: u32) -> String {
         ERROR_CANCELLED => t!("Change cancelled", "已取消更改").into(),
         ERROR_BAD_PATHNAME => t!("Approve UAC with the account that installed NativeBar.", "请使用安装 NativeBar 的同一账户确认提权。").into(),
         ERROR_BUSY => t!("Another NativeBar operation is in progress", "另一个 NativeBar 操作正在进行").into(),
-        ERROR_RETRY => t!("Policies changed. Check Lite Mode.", "系统策略已变化，请检查精简模式。").into(),
+        ERROR_NOT_SUPPORTED => t!("Windows does not support this setting.", "当前 Windows 不支持此设置。").into(),
+        ERROR_RETRY => t!("Policies changed. Check Windows modes.", "系统策略已变化，请检查 Windows 模式。").into(),
         _ => tf!("Could not change policies ({})", "无法更改系统策略（{}）", code),
     }
 }
@@ -112,13 +142,21 @@ fn error(code: u32) -> String {
 /// Always ask Windows to launch the fixed helper with runas. Even a bar
 /// started by a highest-level task must not write policies in-process.
 pub(crate) fn change(enabled: bool, owner: usize) -> Result<(), String> {
+    change_policy(Policy::Lite, enabled, owner)
+}
+
+pub(crate) fn change_runtime(enabled: bool, owner: usize) -> Result<(), String> {
+    change_policy(Policy::Runtime, enabled, owner)
+}
+
+fn change_policy(policy: Policy, enabled: bool, owner: usize) -> Result<(), String> {
     if !available() { return Err(error(ERROR_BAD_PATHNAME)); }
     if enabled && crate::settings::bar_settings_locked() { return Err(error(ERROR_ACCESS_DISABLED_BY_POLICY)); }
     let exe = installed_exe().ok_or_else(|| error(ERROR_BAD_PATHNAME))?;
-    request_uac(&exe, enabled, owner as HWND).map_err(error)?;
+    request_uac(&exe, policy, enabled, owner as HWND).map_err(error)?;
     // The helper already read back all values under the lock. On machines
     // where policy reads require elevation, independently verify ownership.
-    verify_caller(enabled, lite::state(), lite::has_machine_backup).map_err(error)
+    verify_caller(enabled, policy.state(), || policy.has_backup()).map_err(error)
 }
 
 fn verify_caller(enabled: bool, state: Result<lite::State, u32>, backup: impl FnOnce() -> bool) -> Result<(), u32> {
@@ -149,10 +187,10 @@ fn pin_image(exe: &Path) -> Result<std::fs::File, u32> {
             else { e.raw_os_error().unwrap_or(ERROR_BAD_PATHNAME as i32) as u32 })
 }
 
-fn request_uac(exe: &Path, enabled: bool, owner: HWND) -> Result<(), u32> {
+fn request_uac(exe: &Path, policy: Policy, enabled: bool, owner: HWND) -> Result<(), u32> {
     let _image = pin_image(exe)?;
     let file = crate::wide(exe.to_str().ok_or(ERROR_BAD_PATHNAME)?);
-    let params = crate::wide(&format!("{COMMAND} {}", if enabled { ENABLE } else { RESTORE }));
+    let params = crate::wide(&format!("{COMMAND} {}", policy.action(enabled)));
     let directory = crate::wide(&launch::system32_dir());
     unsafe {
         let mut pid = 0;
@@ -221,14 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn only_two_fixed_actions_are_accepted() {
+    fn only_fixed_lite_and_runtime_actions_are_accepted() {
         let read = |args: &[&str]| parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(read(&[]), None);
         assert_eq!(read(&["--restore"]), None);
-        assert_eq!(read(&[COMMAND, ENABLE]), Some(Ok(true)));
-        assert_eq!(read(&[COMMAND, RESTORE]), Some(Ok(false)));
-        for invalid in [&[COMMAND][..], &["--lite-mode=enable"], &["--LITE-MODE", ENABLE],
-            &[COMMAND, "other"], &[COMMAND, ENABLE, "path"], &["--preview", COMMAND, RESTORE]] {
+        assert_eq!(read(&[COMMAND, "enable"]), Some(Ok((Policy::Lite, true))));
+        assert_eq!(read(&[COMMAND, "restore"]), Some(Ok((Policy::Lite, false))));
+        assert_eq!(read(&[COMMAND, "runtime-enable"]), Some(Ok((Policy::Runtime, true))));
+        assert_eq!(read(&[COMMAND, "runtime-restore"]), Some(Ok((Policy::Runtime, false))));
+        for invalid in [&[COMMAND][..], &["--lite-mode=enable"], &["--LITE-MODE", "enable"],
+            &[COMMAND, "other"], &[COMMAND, "enable", "path"], &["--preview", COMMAND, "restore"],
+            &[COMMAND, "runtime-enable", "path"], &[COMMAND, "runtime-restore", "0"],
+            &["--sandbox", COMMAND, "runtime-enable"], &[COMMAND, "runtime-enable=1"]] {
             assert_eq!(read(invalid), Some(Err(ERROR_INVALID_PARAMETER)));
         }
     }

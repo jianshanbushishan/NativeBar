@@ -125,11 +125,21 @@ The first change commits all three policies together with their previous values 
 
 Both options apply only to your account. Their separate backups are `NativeStart` and `NativeExplorer` under `HKCU\Software\NativeBar\LiteMode`. Restoring machine-wide Lite settings leaves these options in place. Select **Restore** on each active row before uninstalling. NativeBar reinstates previous values, including absence, and preserves subsequent external edits. If you switched panes later, your current pane selection takes precedence.
 
+**Suppress Windows Start and Search** appears below the two Lite mode preferences. Select **Enable** while using Explorer or Standalone Shell. Both modes share one switch. It defaults to off, requires administrator approval and affects all users. Enabling or restoring Lite mode leaves this switch unchanged. Select **Restore** on this row before uninstalling.
+
+This experiment is available on Windows 11 systems with `ShellAppRuntime.exe`. It uses the undocumented `SuppressStartMenu` setting to discourage the runtime from launching Windows Start and Search the next time it starts. Results vary by Windows build. Explorer can still launch both processes, and NativeBar does not terminate them.
+
 **Standalone Shell (experimental)** requires a standard-user installation. Try a separate test account first. Choose **Enable…** on that row and confirm to set `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` for the current user. At the next sign-in apps/host starts and supervises the bar and desktop. NativeBar respects existing custom shells and shell policies. Opening folders can still start Explorer. Full Explorer shell extensions are unavailable.
 
 **Shell recovery** appears below Windows modes in Studio → System. Check the current session, next sign-in, protection status and file manager, or copy the rescue command. Choose **Try at next sign-in only…** and confirm for one session. At the next sign-in the Host restores the previous login setting before starting the desktop and bar. Choose **Restore** above to cancel. During a standalone session the footer switches only the current session to Explorer. **Restore** changes the next sign-in.
 
 Restart the bar or desktop separately with confirmation. Restarting the bar clears temporary window groups and tray balloon history but keeps workspace settings and app rules. The desktop waits for file operations to finish before exiting. If protection is paused and both windows are running, choose **Enable protection** to reconnect. Neither reconnecting nor restarting runs startup apps again.
+
+**Wallpaper and Windows Settings**. The standalone desktop loads the current Windows wallpaper in the background. If you see only a solid color after sign-in, press F5 or right-click the desktop and choose **Refresh** to reload it. All displays share one picture, which can also span them. Solid color and High Contrast use the system background color.
+
+Standalone Shell leaves `ShellAppRuntime.exe` off at sign-in. When you open Windows Settings or a recognized packaged app through NativeBar, Host tries to start the runtime without elevation. Opening Arke or a regular desktop program does not request it. Launches from other apps may bypass NativeBar. Host releases only the runtime it started after about five minutes without a new request or a detected packaged app window. Minimized windows count as open.
+
+If **Display settings** or **Personalize** fails to launch or takes longer than four seconds to respond, NativeBar shows one warning. You can still open files. If Settings stays closed, choose **Explorer this session** in the Studio footer, confirm and try again.
 
 **Desktop controls**. Drag icons to grid positions across displays, leaving gaps if desired. Positions survive a temporary monitor disconnect. Right-click the background and choose **View** for auto arrangement, three sizes, This PC, Recycle Bin and Personal folder. Ctrl+wheel resizes icons. Double-click the background to hide or show them. Turning off auto arrangement restores the manual layout. Up to 4,096 positions are saved.
 
@@ -159,11 +169,15 @@ Win+N also keeps the last 32 classic tray balloons received by the current bar. 
 
 **Failure handling**. apps/host checks the bar and desktop every 15 seconds after startup. If either window stops responding, it checks again every 3 seconds and starts recovery after five consecutive misses for the same window. It tries to restore Explorer for the next sign-in and waits for the bar to save changes. It keeps the NativeBar desktop until Explorer’s desktop and visible taskbars respond. If the bar fails to close, apps/host asks before forcing it to exit, which can lose unsaved notes. Choosing **No** opens Task Manager and waits for the bar to exit. If Explorer does not take over after two attempts, choose **Retry** or **Cancel** to open Task Manager.
 
-**Recovery**. Choose **Restore** on the Standalone Shell row and sign out and back in before updating, pausing or removing the user installation. If startup times out or a child crashes, apps/host tries to revert the change and launch Explorer. If Studio is inaccessible, press Ctrl+Shift+Esc, choose **Run new task**, run `"%LOCALAPPDATA%\Programs\NativeBar\NativeBarHost.exe" --restore-shell` without elevation and sign out and back in. Run `explorer.exe` separately for temporary desktop access. Keep the installation directory intact.
+**Hot updates in Standalone Shell**. Run the new `NativeBar-Setup.exe` as the current user and choose **Hot-Update Now** or **Hot-Update / Repair**. No sign-out or shell change is needed when the installed Host supervises both windows and supports separate restarts. Setup refreshes the bar and then the desktop. Each may disappear briefly. The new Host checks both windows before taking over from the old Host. Setup confirms that the same windows are responsive under the new supervisor before committing. Windows Settings may briefly lose its runtime during the switch. Your sign-in choice and startup entries stay unchanged.
+
+If Setup cannot confirm a restart, finish pending saves and desktop file operations before retrying. After a rollback, a window already refreshed may still be running the new version. Check protection in Studio's shell recovery center and retry the hot update. Reopen Setup for recovery if interrupted.
+
+**Recovery**. Choose **Restore** on the Standalone Shell row and sign out and back in before pausing, removing, updating via ZIP scripts or repairing a missing executable. Use this route for older Hosts without restart support too. If startup times out or a child crashes, apps/host tries to revert the change and launch Explorer. If Studio is inaccessible, press Ctrl+Shift+Esc, choose **Run new task**, run `"%LOCALAPPDATA%\Programs\NativeBar\NativeBarHost.exe" --restore-shell` without elevation and sign out and back in. Run `explorer.exe` separately for temporary desktop access. Keep the installation directory intact.
 
 ## NativeBar permissions
 
-NativeBar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Machine installation and Lite mode policy changes require administrator approval.
+NativeBar starts with standard user privileges by default, including after upgrading from a version that always requested administrator privileges. Machine installation, Lite mode policy changes and changes to **Suppress Windows Start and Search** require administrator approval.
 
 If clicks on an elevated app's tray icon do not work, open **NativeBar Studio → System → Advanced & Reset → Run as administrator**. Windows may ask for approval. The setting applies at the next sign-in and persists across updates. Leave it off for better compatibility with screen capture and drag-and-drop from standard apps.
 

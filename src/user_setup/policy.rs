@@ -6,6 +6,36 @@ pub(crate) const MARKER: &str = ".nativebar-user";
 pub(crate) const OWNER: &[u8] = b"NativeBar-user-v1";
 pub(crate) const COMPONENTS: [&str; 2] = ["NativeBar", "NativeBarHost"];
 
+use nativebar_common::shell_mode::Restart;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Shell {
+    pub host: u32,
+    pub bar: u32,
+    pub desktop: u32,
+}
+
+impl Shell {
+    pub fn replacement(self, next: Self, which: Restart) -> bool {
+        next.host == self.host && next.bar != next.desktop && match which {
+            Restart::Bar => next.bar != self.bar && next.desktop == self.desktop,
+            Restart::Desktop => next.desktop != self.desktop && next.bar == self.bar,
+        }
+    }
+
+    pub fn refresh(self, mut restart: impl FnMut(Self, Restart) -> Option<Self>) -> Result<Self, Restart> {
+        let mut current = self;
+        for which in [Restart::Bar, Restart::Desktop] {
+            current = restart(current, which).filter(|&next| current.replacement(next, which)).ok_or(which)?;
+        }
+        Ok(current)
+    }
+
+    pub fn taken_over(self, next: Self, expected_host: u32) -> bool {
+        expected_host != 0 && expected_host != self.host && next == Self { host: expected_host, ..self }
+    }
+}
+
 pub(crate) fn invalid() -> String {
     t!("Check the current user installation and recovery record.", "请检查当前用户的安装目录和恢复记录。").into()
 }
@@ -137,6 +167,29 @@ impl Before {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn shell_refresh_targets_the_new_bar_and_never_continues_after_a_veto() {
+        let old = Shell { host: 1, bar: 2, desktop: 3 };
+        let bar = Shell { bar: 4, ..old };
+        let both = Shell { desktop: 5, ..bar };
+        let mut calls = Vec::new();
+        assert_eq!(old.refresh(|s, which| {
+            calls.push((s.bar, which));
+            Some(if which == Restart::Bar { bar } else { both })
+        }), Ok(both));
+        assert_eq!(calls, [(2, Restart::Bar), (4, Restart::Desktop)]);
+        for result in [None, Some(old), Some(both), Some(Shell { host: 9, ..bar })] {
+            assert_eq!(old.refresh(|_, which| { assert_eq!(which, Restart::Bar); result }), Err(Restart::Bar));
+        }
+        assert_eq!(old.refresh(|_, _| Some(bar)), Err(Restart::Desktop));
+        let next = Shell { host: 6, ..both };
+        assert!(both.taken_over(next, 6));
+        assert!(!both.taken_over(next, 7));
+        assert!(!both.taken_over(both, both.host));
+        assert!(!bar.taken_over(next, 6));
+        assert!(!both.taken_over(Shell { bar: old.bar, ..next }, 6));
+    }
 
     #[derive(Default)]
     struct Fake {

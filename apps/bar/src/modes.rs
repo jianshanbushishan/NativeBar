@@ -25,7 +25,7 @@ pub(crate) struct Recovery {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Mode { Lite, NativeStart, NativeExplorer, Shell }
+pub(crate) enum Mode { Lite, NativeStart, NativeExplorer, Shell, Runtime }
 
 impl Mode {
     pub(crate) fn requires_lite(self) -> bool {
@@ -43,6 +43,7 @@ pub(crate) struct Snapshot {
     pub native_start: Status,
     pub native_explorer: Status,
     pub shell: Status,
+    pub runtime: Status,
     pub busy: bool,
     pub outcome: Option<Result<bool, String>>,
     pub recovery: Option<Recovery>,
@@ -56,6 +57,7 @@ impl Snapshot {
             Mode::NativeStart => self.native_start,
             Mode::NativeExplorer => self.native_explorer,
             Mode::Shell => self.shell,
+            Mode::Runtime => self.runtime,
         }
     }
 
@@ -104,6 +106,18 @@ fn lite_status(state: Result<lite::State, u32>) -> Status {
     }
 }
 
+// A Windows update can remove ShellAppRuntime or restrict access to its
+// settings. Only gate a new opt-in. An existing backup must remain restorable.
+fn runtime_status(state: Result<lite::State, u32>, supported: impl FnOnce() -> bool, backup: impl FnOnce() -> bool) -> Status {
+    match state {
+        Ok(lite::State::Off) if !supported() => Status::Unavailable,
+        Err(code) if backup() => {
+            if code == windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED { Status::Restricted } else { Status::Recovery }
+        }
+        other => lite_status(other),
+    }
+}
+
 fn desktop_pid(check_response: bool) -> Option<u32> {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe {
@@ -130,6 +144,7 @@ fn read() -> Snapshot {
             state => lite_status(state),
         };
         s.native_supported = nativebar_common::win11();
+        s.runtime = runtime_status(lite::runtime_state(), lite::runtime_supported, lite::has_runtime_backup);
     }
     s.native_start = lite_status(lite::native_start_state());
     s.native_explorer = lite_status(lite::native_explorer_state());
@@ -163,6 +178,7 @@ fn apply(s: &Snapshot, mode: Mode, enable: bool, owner: usize) -> Result<(), Str
         Mode::NativeStart => lite::change_native_start(enable).map_err(|rc| tf!("Could not change Windows Start settings ({})", "无法更改原生开始菜单设置（{}）", rc)),
         Mode::NativeExplorer => lite::change_native_explorer(enable).map_err(|rc| tf!("Could not change File Explorer settings ({})", "无法更改原生资源管理器设置（{}）", rc)),
         Mode::Shell => shell_mode::change(enable),
+        Mode::Runtime => crate::lite_admin::change_runtime(enable, owner),
     }
 }
 
@@ -332,6 +348,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn runtime_is_independent_and_can_be_restored_after_support_or_read_access_changes() {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+        let mut s = Snapshot::default();
+        assert_eq!(s.action(Mode::Runtime), None);
+        s.runtime = runtime_status(Ok(lite::State::Off), || true, || false);
+        assert_eq!(s.action(Mode::Runtime), Some(true));
+        s.runtime = runtime_status(Ok(lite::State::Off), || false, || false);
+        assert_eq!(s.action(Mode::Runtime), None);
+        for (record, status) in [(Ok(lite::State::On), Status::On), (Ok(lite::State::Recovery), Status::Recovery),
+            (Err(ERROR_ACCESS_DENIED), Status::Restricted), (Err(ERROR_FILE_NOT_FOUND), Status::Recovery)] {
+            s.runtime = runtime_status(record, || false, || true);
+            assert_eq!(s.runtime, status);
+            assert_eq!(s.action(Mode::Runtime), Some(false));
+        }
+        assert_eq!(runtime_status(Err(ERROR_ACCESS_DENIED), || true, || false), Status::Unavailable);
     }
 
     #[test]

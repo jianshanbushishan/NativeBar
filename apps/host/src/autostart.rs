@@ -3,7 +3,7 @@
 //! Never process RunOnce, policy scripts, scheduled tasks or packaged tasks.
 use std::{
     collections::HashSet, path::PathBuf, ptr::{null, null_mut},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
 };
 use windows::{
     core::GUID,
@@ -50,7 +50,9 @@ fn expected_mode(once: bool) -> shell_mode::State {
     if once { shell_mode::State::Off } else { shell_mode::State::On }
 }
 
-pub(crate) fn start(once: bool) -> Pass {
+pub(crate) type RuntimeOwner = Arc<Mutex<Option<u32>>>;
+
+pub(crate) fn start(once: bool, claims: Option<Claims>, runtime: RuntimeOwner) -> Pass {
     static STARTED: AtomicBool = AtomicBool::new(false);
     let mut pass = Pass { stop: Arc::new(AtomicBool::new(false)), publisher: None };
     if !STARTED.swap(true, Ordering::AcqRel) && launch::args().skip(1).eq(["--shell"]) && launch::standard_user() {
@@ -59,7 +61,7 @@ pub(crate) fn start(once: bool) -> Pass {
         let cancel = pass.stop.clone();
         if std::thread::Builder::new().name("shell-startup".into()).spawn(move || {
             let mut report = Report::new(State::Running);
-            report.state = run(cancel, &mut report, expected_mode(once));
+            report.state = run(cancel, &mut report, expected_mode(once), claims, runtime);
             if let Some(channel) = channel { channel.publish(&report); }
         }).is_err() {
             if let Some(channel) = &pass.publisher { channel.publish(&Report::new(State::Unavailable)); }
@@ -74,11 +76,50 @@ impl Drop for Key {
     fn drop(&mut self) { unsafe { RegCloseKey(self.0); } }
 }
 
+const RUN_MARKER: &str = "RunStuffHasBeenRun";
+const FOLDER_MARKER: &str = "StartupHasBeenRun";
+
+// ShellAppRuntime can process logon entries itself. Reserve the two passes
+// before starting it, but still launch nothing until both surfaces are ready.
+// Only this supervisor's successful claims authorize a pass, never an old key.
+pub(crate) struct Claims {
+    run: Result<(), Outcome>,
+    folders: Result<(), Outcome>,
+}
+
+impl Claims {
+    pub(crate) fn reserve(session: u32) -> Self {
+        Self { run: claim(session, RUN_MARKER), folders: claim(session, FOLDER_MARKER) }
+    }
+
+    pub(crate) fn covered(&self) -> bool {
+        [self.run, self.folders].into_iter().all(|r| matches!(r, Ok(()) | Err(Outcome::AlreadyProcessed)))
+    }
+}
+
+fn marker_path(session: u32, name: &str) -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\{name}")
+}
+
+// A pre-existing volatile marker covers a pass even if Explorer created
+// it without our DWORD. Reattachment must never claim or replay a pass.
+pub(crate) fn already_reserved(session: u32) -> bool {
+    [RUN_MARKER, FOLDER_MARKER].into_iter().all(|name| {
+        let path = wide(&marker_path(session, name));
+        let mut raw = null_mut();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut raw) } != 0 {
+            return false;
+        }
+        drop(Key(raw));
+        true
+    })
+}
+
 // Use the same volatile SessionInfo keys as settings::mark_autostart_done.
 // Creation is the atomic test-and-set against Explorer and later supervisors.
 // Never update an existing marker or write to a Run/StartupApproved key.
 fn claim(session: u32, name: &str) -> Result<(), Outcome> {
-    let path = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\{name}"));
+    let path = wide(&marker_path(session, name));
     let mut raw = null_mut();
     let mut created = 0;
     unsafe {
@@ -137,6 +178,7 @@ struct Worker<'a> {
     seen: HashSet<(String, String)>,
     report: &'a mut Report,
     expected: shell_mode::State,
+    runtime: RuntimeOwner,
 }
 
 impl Drop for Worker<'_> {
@@ -151,11 +193,24 @@ fn still_running(stop: &AtomicBool, check: impl FnOnce() -> bool) -> bool {
     !stop.load(Ordering::Acquire)
 }
 
+fn shell_unchanged(runtime: Option<u32>, owner: Option<u32>) -> bool {
+    owner.is_none() || (owner != Some(0) && owner == runtime)
+}
+
 impl Worker<'_> {
     fn active(&self) -> bool {
         still_running(&self.stop, || unsafe {
+            // A demand can arrive during logon. Sample the owner and the
+            // runtime PID on the same side of CreateProcessW.
+            let runtime = self.runtime.lock().unwrap();
+            let shell = GetShellWindow();
+            let owner = (!shell.is_null()).then(|| {
+                let mut pid = 0;
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(shell, &mut pid);
+                pid
+            });
             WaitForSingleObject(self.logoff, 0) == WAIT_TIMEOUT &&
-                GetSystemMetrics(SM_SHUTTINGDOWN) == 0 && GetShellWindow().is_null()
+                GetSystemMetrics(SM_SHUTTINGDOWN) == 0 && shell_unchanged(*runtime, owner)
         })
     }
 
@@ -246,7 +301,8 @@ fn startup_files(id: &GUID) -> Option<std::fs::ReadDir> {
     std::fs::read_dir(dir).ok()
 }
 
-fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State) -> State {
+fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State,
+    claims: Option<Claims>, runtime: RuntimeOwner) -> State {
     if !launch::args().skip(1).eq(["--shell"]) || !launch::standard_user() || !shell_mode::active()
         || !shell_mode::user_dir().is_some_and(|d| shell_mode::installed(&d))
         || shell_mode::status() != Ok(expected) { return State::Unavailable; }
@@ -256,12 +312,12 @@ fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State) 
     if unsafe { GetAsyncKeyState(VK_SHIFT as i32) } < 0 { return State::Shift; }
     let logoff = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(shell_mode::LOGOFF).as_ptr()) };
     if logoff.is_null() { return State::Unavailable; }
-    let mut worker = Worker { stop, logoff, seen: HashSet::new(), report, expected };
+    let mut worker = Worker { stop, logoff, seen: HashSet::new(), report, expected, runtime };
     // Do not bypass Explorer-only application restrictions through CreateProcess.
     if !worker.active() { return State::Stopped; }
     if !unrestricted("RestrictRun") || !unrestricted("DisallowRun") { return State::Policy; }
     if !worker.current() { return State::Stopped; }
-    if let Err(reason) = claim(session, "RunStuffHasBeenRun") {
+    if let Err(reason) = claims.as_ref().map_or_else(|| claim(session, RUN_MARKER), |c| c.run) {
         for source in [Source::MachineRun, Source::MachineRun32, Source::UserRun] {
             worker.report.record(source, "", reason);
         }
@@ -286,7 +342,7 @@ fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State) 
         return State::Complete;
     }
     if worker.current() {
-        if let Err(reason) = claim(session, "StartupHasBeenRun") {
+        if let Err(reason) = claims.map_or_else(|| claim(session, FOLDER_MARKER), |c| c.folders) {
             worker.report.record(Source::CommonFolder, "", reason);
             worker.report.record(Source::UserFolder, "", reason);
         } else {
@@ -301,6 +357,30 @@ fn run(stop: Arc<AtomicBool>, report: &mut Report, expected: shell_mode::State) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_requires_both_passes_covered_and_never_replays_an_old_claim() {
+        let old = Err(Outcome::AlreadyProcessed);
+        let unavailable = Err(Outcome::Unavailable);
+        for run in [Ok(()), old, unavailable] {
+            for folders in [Ok(()), old, unavailable] {
+                let claims = Claims { run, folders };
+                assert_eq!(claims.covered(), run != unavailable && folders != unavailable);
+                assert_eq!(claims.run.is_ok(), run == Ok(()));
+                assert_eq!(claims.folders.is_ok(), folders == Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_supervised_runtime_may_hold_the_shell_during_autostart() {
+        assert!(shell_unchanged(None, None));
+        assert!(shell_unchanged(Some(42), None));
+        assert!(shell_unchanged(Some(42), Some(42)));
+        assert!(!shell_unchanged(None, Some(42)));
+        assert!(!shell_unchanged(Some(42), Some(0)));
+        assert!(!shell_unchanged(Some(42), Some(43)));
+    }
 
     #[test]
     fn one_session_only_starts_apps_after_the_shell_has_been_restored() {

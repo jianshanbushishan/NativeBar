@@ -11,7 +11,10 @@ const SHELL: u32 = 5301;
 const CANCEL: u32 = 5302;
 const NATIVE_START: u32 = 5303;
 const NATIVE_EXPLORER: u32 = 5304;
-const MODES: [Mode; 4] = [Mode::Lite, Mode::NativeStart, Mode::NativeExplorer, Mode::Shell];
+const RUNTIME: u32 = 5305;
+// One machine-wide switch, also accessible when Explorer is the shell.
+// Grouping it with Lite preferences does not make either mode a prerequisite.
+const MODES: [Mode; 5] = [Mode::Lite, Mode::NativeStart, Mode::NativeExplorer, Mode::Runtime, Mode::Shell];
 pub(super) const TIP_MS: u32 = 3_000;
 
 pub(super) struct Tip {
@@ -56,6 +59,7 @@ fn button_id(mode: Mode) -> u32 {
         Mode::NativeStart => NATIVE_START,
         Mode::NativeExplorer => NATIVE_EXPLORER,
         Mode::Shell => SHELL,
+        Mode::Runtime => RUNTIME,
     }
 }
 
@@ -110,6 +114,11 @@ fn copy(mode: Mode, lang: Lang) -> (&'static str, &'static str) {
         Mode::Shell => (
             t!(@lang lang, "Standalone Shell (experimental)", "独立 Shell（实验）"),
             t!(@lang lang, "Per-user installs only. NativeBar replaces Explorer at next sign-in. Desktop features and startup apps may stop working.", "仅当前用户安装版。下次登录替换 Explorer，可能影响桌面和应用自启。"),
+        ),
+        Mode::Runtime => (
+            t!(@lang lang, "Suppress Windows Start and Search", "抑制原生开始菜单和搜索"),
+            t!(@lang lang, "Shared by Lite mode and Standalone Shell. All users (UAC). Only affects ShellAppRuntime. Explorer may still start both.",
+                "精简模式与独立 Shell 共用，影响所有用户，需管理员授权。仅针对 ShellAppRuntime，Explorer 仍可能启动这两项。"),
         ),
     }
 }
@@ -189,7 +198,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             t!(@lang lang, "Once", "仅一次")
         } else { status_label(mode, status, state.modes.lite, lang) };
         let tag_w = ctx.cv.measure(tag, m.font_caption, 600, 0, false).0 + m.px(14);
-        let indent = if mode.requires_lite() { m.px(18) } else { 0 };
+        let indent = if mode.requires_lite() || mode == Mode::Runtime { m.px(18) } else { 0 };
         let body_w = (width - indent - button_w - m.pad_card).max(1);
         let name_w = ctx.cv.measure(name, m.font_body, 600, 0, false).0 + m.px(3);
         let name_h = ctx.cv.measure(name, m.font_body, 600, body_w, true).1 + m.px(2);
@@ -205,9 +214,9 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     draw_card_block(ctx, col, false, ('\u{E770}', title(lang), badge), &heights, |ctx, inner| {
         for (i, row) in rows.into_iter().enumerate() {
             let area = inner.next(heights[i]);
-            if row.mode.requires_lite() {
+            if row.indent > 0 {
                 let line = RectI::from_xywh(area.left + m.px(5), area.top, m.px(2),
-                    area.h() + if row.mode == Mode::NativeStart { m.gap_row } else { 0 });
+                    area.h() + if row.mode.requires_lite() { m.gap_row } else { 0 });
                 ctx.cv.fill_rect(line, ctx.tok.border_subtle);
             } else if row.mode == Mode::Shell {
                 ctx.cv.hline(area.left as f32, area.right as f32, (area.top - m.gap_row / 2) as f32, ctx.tok.border_subtle, m.scale);
@@ -252,6 +261,7 @@ mod tests {
         state.modes.native_start = Status::Off;
         state.modes.native_explorer = Status::Off;
         state.modes.shell = shell;
+        state.modes.runtime = Status::Off;
         state
     }
 
@@ -314,7 +324,8 @@ mod tests {
         let mut state = StudioState::default();
         let tok = state.view().tokens;
         for query in ["精简模式", "独立 shell", "explorer", "lite mode", "widgets", "原生开始菜单减负", "最近添加", "native start menu", "个性化提示",
-            "原生资源管理器减负", "此电脑", "最近文件", "常用文件夹", "云端推荐", "预览窗格", "详细信息窗格", "native file explorer", "frequent folders"] {
+            "原生资源管理器减负", "此电脑", "最近文件", "常用文件夹", "云端推荐", "预览窗格", "详细信息窗格", "native file explorer", "frequent folders",
+            "shellappruntime", "抑制原生开始菜单和搜索", "suppress windows start and search"] {
             state.search_query = query.into();
             let (_, audit) = audit_scene(&tok, 780, 520, |ctx| render_studio(&mut state, ctx));
             assert!(audit.is_ok(), "{:?}", audit.violations);
@@ -389,7 +400,7 @@ mod tests {
         };
         let mut focus = render(&mut state);
         focus.set_focus(Some(LITE), true);
-        for id in [NATIVE_START, NATIVE_EXPLORER, SHELL] {
+        for id in [NATIVE_START, NATIVE_EXPLORER, RUNTIME, SHELL] {
             assert_eq!(focus.step_and_reveal(true, &mut state.scroll), Some(id));
             focus = render(&mut state);
             let r = focus.nodes().iter().find(|n| n.id == id).unwrap().rect;
@@ -399,7 +410,7 @@ mod tests {
         }
         state.scroll.offset = state.scroll.max_offset();
         let bottom = render(&mut state);
-        assert!(!bottom.nodes().iter().any(|n| matches!(n.id, LITE | NATIVE_START | NATIVE_EXPLORER | SHELL)));
+        assert!(!bottom.nodes().iter().any(|n| matches!(n.id, LITE | NATIVE_START | NATIVE_EXPLORER | SHELL | RUNTIME)));
         assert!(bottom.nodes().iter().any(|n| n.id == 5201));
     }
 
@@ -409,7 +420,7 @@ mod tests {
             let tok = Tokens::for_style(Style::Win11Dark, hc, scale, 125);
             let check = |state: &mut StudioState, expected: [Option<bool>; MODES.len()]| {
                 state.dpi_scale = scale;
-                let (frame, audit) = audit_scene(&tok, tok.metrics.px(680), tok.metrics.px(600), |ctx| {
+                let (frame, audit) = audit_scene(&tok, tok.metrics.px(680), tok.metrics.px(760), |ctx| {
                     render_studio(state, ctx);
                 });
                 assert!(audit.is_ok(), "{:?}", audit.violations);
@@ -429,32 +440,51 @@ mod tests {
                 }
             };
             let mut state = scene(Status::Off, Status::Off);
-            check(&mut state, [Some(true), None, None, Some(true)]);
+            check(&mut state, [Some(true), None, None, Some(true), Some(true)]);
+            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, true));
+            assert!(!state.confirm_mode(SHELL, Mode::Runtime, true));
             assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
-            check(&mut state, [Some(true), None, None, Some(true)]);
+            check(&mut state, [Some(true), None, None, Some(true), Some(true)]);
             state.modes.busy = true;
             state.modes.native_start = Status::On;
             assert!(!state.confirm_mode(SHELL, Mode::Shell, true));
             check(&mut state, [None; MODES.len()]);
             state.modes.busy = false;
-            check(&mut state, [Some(true), Some(false), None, Some(true)]);
+            check(&mut state, [Some(true), Some(false), None, Some(true), Some(true)]);
             state.modes.native_start = Status::Off;
             state.modes.native_explorer = Status::On;
-            check(&mut state, [Some(true), None, Some(false), Some(true)]);
+            check(&mut state, [Some(true), None, Some(false), Some(true), Some(true)]);
             state.modes.native_explorer = Status::Off;
             state.modes.lite = Status::On;
-            check(&mut state, [Some(false), Some(true), Some(true), Some(true)]);
+            check(&mut state, [Some(false), Some(true), Some(true), Some(true), Some(true)]);
+            // Machine installations can use Lite mode with no standalone
+            // shell support. Both paths use the same toggle and backup.
+            state.modes.shell = Status::Unavailable;
+            check(&mut state, [Some(false), Some(true), Some(true), Some(true), None]);
+            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, true));
+            state.modes.runtime = Status::On;
+            check(&mut state, [Some(false), Some(true), Some(true), Some(false), None]);
+            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, false));
+            state.modes.lite = Status::Off;
+            state.modes.shell = Status::On;
+            check(&mut state, [Some(true), None, None, Some(false), Some(false)]);
+            state.modes.runtime = Status::Off;
+            check(&mut state, [Some(true), None, None, Some(true), Some(false)]);
+            state.modes.shell = Status::Off;
             state.modes.lite = Status::Restricted;
-            check(&mut state, [Some(false), None, None, Some(true)]);
+            check(&mut state, [Some(false), None, None, Some(true), Some(true)]);
             state.modes.lite = Status::On;
             state.locked = true;
-            check(&mut state, [Some(false), None, None, None]);
+            check(&mut state, [Some(false), None, None, None, None]);
             state.modes.native_start = Status::Recovery;
             state.modes.native_explorer = Status::Recovery;
             state.modes.shell = Status::Recovery;
+            state.modes.runtime = Status::Recovery;
             check(&mut state, [Some(false); MODES.len()]);
             state.modes.lite = Status::Unavailable;
-            check(&mut state, [None, Some(false), Some(false), Some(false)]);
+            state.modes.runtime = Status::Restricted;
+            check(&mut state, [None, Some(false), Some(false), Some(false), Some(false)]);
+            assert!(state.confirm_mode(RUNTIME, Mode::Runtime, false));
             state.model.as_mut().unwrap().live.remaining = Some(90);
             check(&mut state, [None; MODES.len()]);
         }
@@ -471,7 +501,7 @@ mod tests {
                 state.modes.native_start = state.modes.lite;
                 let padding = tok.metrics.px(12);
                 let mut height = 0;
-                let (mut frame, audit) = audit_scene(&tok, width + 2 * padding, tok.metrics.px(680), |ctx| {
+                let (mut frame, audit) = audit_scene(&tok, width + 2 * padding, tok.metrics.px(840), |ctx| {
                     let mut col = FlexCol::new(ctx.cv.bounds().inset(padding, padding), 0);
                     draw(&mut state, ctx, &mut col);
                     height = col.total_height() + 2 * padding;
@@ -482,6 +512,8 @@ mod tests {
                 assert_eq!(nodes.len(), MODES.len());
                 assert!(nodes.iter().all(|n| n.rect.left == nodes[0].rect.left && n.rect.right == nodes[0].rect.right));
                 assert_eq!(nodes[2].label, t!(@lang lang, "Native File Explorer · Enable", "原生资源管理器减负 · 启用"));
+                assert_eq!(nodes[3].label, t!(@lang lang, "Suppress Windows Start and Search · Enable", "抑制原生开始菜单和搜索 · 启用"));
+                assert_eq!(nodes[4].id, SHELL);
                 if let Some(dir) = std::env::var_os("NATIVEBAR_MODE_PREVIEWS") {
                     let path = std::path::PathBuf::from(dir).join(format!("modes-{lang:?}-{width}.png"));
                     frame.height = height;

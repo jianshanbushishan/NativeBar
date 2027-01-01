@@ -126,6 +126,8 @@ try {
     $state.backups.Clear()
     $state.backups.LocalMachine = 'Original'
     Test-NativeBarFailure 'Restore Lite mode' $mock $true
+    $state.backups.LocalMachine = 'RuntimeStart'
+    Test-NativeBarFailure 'Restore ShellAppRuntime' $mock $true
     $state.backups.Clear()
     $state.fault = 'registry'
     Test-NativeBarFailure 'Cannot read Lite backups' $mock $true

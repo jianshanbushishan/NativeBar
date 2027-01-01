@@ -6,6 +6,16 @@ fn main() {
     nativebar_common::launch::trust_env();
     let a: Vec<String> = nativebar_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--takeover-shell", old, bar, desktop] => {
+            // A standby opens the existing session locks before its predecessor
+            // leaves. It never starts a fresh shell or an ordinary watchdog.
+            let Some(_) = watchdog::Target::current() else { std::process::exit(1) };
+            detach_console();
+            match (old.parse(), bar.parse(), desktop.parse()) {
+                (Ok(old), Ok(bar), Ok(desktop)) if shell::takeover(old, bar, desktop) => 0,
+                _ => 1,
+            }
+        }
         ["--restore-shell"] => match nativebar_common::shell_mode::change(false) {
             Ok(()) => 0,
             Err(error) => { eprintln!("{error}"); 1 }

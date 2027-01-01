@@ -45,7 +45,8 @@ fn next(map: &[Option<usize>], target: usize, forward: bool) -> Option<usize> {
 }
 
 impl Desktop {
-    fn refresh(&mut self) {
+    fn refresh(&mut self, hwnd: HWND) {
+        self.wallpaper.refresh(hwnd);
         self.images.clear();
         // Ignore in-flight results for the old cache, even if the scan is slow.
         self.generation = self.catalog.images(Vec::new());
@@ -244,7 +245,7 @@ pub(super) unsafe fn key(hwnd: HWND, state: &State, key: u16, repeat: bool) {
             ReleaseCapture();
             return;
         }
-        VK_F5 => { d.refresh(); return; }
+        VK_F5 => { d.refresh(hwnd); return; }
         VK_RETURN => {
             if let Some(e) = d.cursor.filter(|i| d.selected.contains(i)).and_then(|i| d.entry(i)) {
                 Action::Open(e.path.clone()).submit();
@@ -402,12 +403,12 @@ pub(super) unsafe fn menu(hwnd: HWND, state: &State, mut pt: POINT) {
             shared::set_clip_text(hwnd, &text);
         }
         3 => if let Some(p) = path { Action::Properties(p).submit(); },
-        4 => state.borrow_mut().refresh(),
+        4 => state.borrow_mut().refresh(hwnd),
         5 => Action::Open(wide("shell:Desktop")).submit(),
         6 => Action::Open(wide("shell:ThisPCFolder")).submit(),
         7 => Action::Open(wide("shell:RecycleBinFolder")).submit(),
-        8 => Action::Open(wide("ms-settings:display")).submit(),
-        9 => Action::Open(wide("ms-settings:personalization")).submit(),
+        8 => crate::activate::open(&wide("ms-settings:display")),
+        9 => crate::activate::open(&wide("ms-settings:personalization")),
         10 => if let Some(p) = target { crate::file_browser::reveal(&p); },
         11 => if let Some(p) = target { Action::NewWindow(p).submit(); },
         12 => if let Some(p) = paths.into_iter().next() { Action::Terminal(p).submit(); },

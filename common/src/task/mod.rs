@@ -1,8 +1,7 @@
 //! Scheduled tasks through the Task Scheduler COM API (ITaskService): no hidden PowerShell or schtasks.exe children,
 //! which antivirus heuristics read as malware persistence (#519, #546, #603).
-mod identity;
 mod user;
-pub use identity::{name_sid, process_sid};
+pub use crate::identity::{name_sid, process_sid};
 pub use user::UserLogon;
 
 use std::path::Path;

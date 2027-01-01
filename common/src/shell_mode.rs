@@ -1,6 +1,7 @@
 //! Opt-in per-user shell for the installed, unelevated pair. We only take over
 //! the implicit Explorer default. Never store or replay third-party commands.
 use crate::{install, launch, reg, registry_transaction};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_ACCESS_DENIED},
@@ -52,6 +53,11 @@ fn user_context() -> bool {
 }
 
 pub fn installed(dir: &Path) -> bool {
+    installed_pair(dir) && [install::PENDING, install::Operation::STAGE]
+        .iter().all(|n| matches!(dir.join(n).try_exists(), Ok(false)))
+}
+
+fn installed_pair(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     let plain = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
@@ -63,7 +69,7 @@ pub fn installed(dir: &Path) -> bool {
         && pair.iter().all(|p| p.is_file() && plain(p))
         && plain(&marker) && marker.metadata().is_ok_and(|m| m.is_file() && m.len() == 17)
         && std::fs::read(marker).is_ok_and(|b| b == b"NativeBar-user-v1")
-        && [install::PENDING, install::DONE, install::Operation::PREPARING, install::Operation::STAGE, ".pending.json"]
+        && [install::DONE, install::Operation::PREPARING, ".pending.json"]
             .iter().all(|n| matches!(dir.join(n).try_exists(), Ok(false)))
 }
 
@@ -137,7 +143,113 @@ fn mutex_exists(name: &str) -> bool {
 pub fn ready_name(pid: u32) -> String { format!(r"Local\NativeBar.Shell.Watching.{pid}") }
 
 pub fn supervised() -> bool {
-    active() && mutex_exists(&ready_name(std::process::id()))
+    supervising(std::process::id())
+}
+
+pub fn supervising(bar_pid: u32) -> bool {
+    active() && mutex_exists(&ready_name(bar_pid))
+}
+
+pub fn update_mutex(sid: &str) -> String { format!(r"Global\NativeBar.Shell.Update.v1.{sid}") }
+pub fn retire_event(host: u32) -> String { format!(r"Local\NativeBar.Shell.Retire.{host}") }
+pub fn takeover_event(new: u32, old: u32, bar: u32, desktop: u32) -> String {
+    format!(r"Local\NativeBar.Shell.Takeover.{new}.{old}.{bar}.{desktop}")
+}
+
+/// Only the live update path may attach before commit. Ordinary logon and
+/// Studio recovery still reject any pending update or staging directory.
+pub fn updating_host(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let plain = |name: &str, folder| dir.join(name).symlink_metadata().is_ok_and(|m|
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && if folder { m.is_dir() } else { m.is_file() });
+    refresh_allowed(dir) && installed_pair(dir)
+        && plain(install::PENDING, false) && plain(install::Operation::STAGE, true)
+        && crate::identity::process_sid(std::process::id()).is_some_and(|sid| mutex_exists(&update_mutex(&sid)))
+}
+
+/// Setup validates both installed executables, the ownership marker and the
+/// live windows separately. A one-time session has already consumed its key.
+pub fn refresh_allowed(dir: &Path) -> bool {
+    if !user_context() || !active() || !surfaces_running() || user_dir().as_deref() != Some(dir) { return false; }
+    let (Some(ours), Ok(backup), Ok(shell)) = (command(dir), read(BACKUP), read("Shell")) else { return false };
+    match classify(backup.as_deref(), shell.as_deref(), &ours) {
+        Ok(State::On | State::Once) => true,
+        Ok(State::Off) => default_shell().unwrap_or(false),
+        _ => false,
+    }
+}
+
+// One request/ack pair per supervised surface. A desktop launch must not
+// consume the bar's acknowledgement. The request carries no executable,
+// arguments, or application identity.
+pub struct RuntimeSignal {
+    request: OwnedHandle,
+    reply: OwnedHandle,
+}
+
+impl RuntimeSignal {
+    fn connect(pid: u32, listen: bool) -> Option<Self> {
+        use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::*};
+        let event = |kind: &str, access| unsafe {
+            let name = wide(&format!(r"Local\NativeBar.Shell.Runtime.{pid}.{kind}"));
+            let h = if listen { CreateEventW(null(), 0, 0, name.as_ptr()) }
+                else { OpenEventW(access, 0, name.as_ptr()) };
+            if h.is_null() { return None; }
+            let handle = OwnedHandle::from_raw_handle(h);
+            if listen && GetLastError() == ERROR_ALREADY_EXISTS { return None; }
+            Some(handle)
+        };
+        Some(Self {
+            reply: event("Reply", EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE)?,
+            request: event("Request", EVENT_MODIFY_STATE)?,
+        })
+    }
+
+    pub fn listen(pid: u32) -> Option<Self> { Self::connect(pid, true) }
+
+    pub fn request_handle(&self) -> windows_sys::Win32::Foundation::HANDLE { self.request.as_raw_handle() }
+
+    pub fn acknowledge(&self) {
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.reply.as_raw_handle()); }
+    }
+
+    fn send(&self, timeout: u32) -> bool {
+        use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+        unsafe {
+            ResetEvent(self.reply.as_raw_handle()) != 0 && SetEvent(self.request_handle()) != 0
+                && WaitForSingleObject(self.reply.as_raw_handle(), timeout) == WAIT_OBJECT_0
+        }
+    }
+}
+
+/// Activation workers only. Always try the real launch even if supervision
+/// is paused, the runtime is unavailable or the bounded handshake times out.
+pub fn request_runtime() {
+    if !is_surface() { return; }
+    static REQUEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = REQUEST.lock().unwrap();
+    if let Some(signal) = RuntimeSignal::connect(std::process::id(), false) {
+        signal.send(2200);
+    }
+}
+
+#[test]
+fn runtime_handshake_is_per_surface_and_disallows_stale_replies() {
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+    let pid = std::process::id();
+    let host = RuntimeSignal::listen(pid).unwrap();
+    assert!(RuntimeSignal::listen(pid).is_none());
+    let client = RuntimeSignal::connect(pid, false).unwrap();
+    host.acknowledge();
+    assert!(!client.send(0));
+    assert_eq!(unsafe { WaitForSingleObject(host.request_handle(), 0) }, WAIT_OBJECT_0);
+    let handle = std::thread::spawn(move || client.send(3000));
+    assert_eq!(unsafe { WaitForSingleObject(host.request_handle(), 3000) }, WAIT_OBJECT_0);
+    host.acknowledge();
+    assert!(handle.join().unwrap());
+    drop(host);
+    assert!(RuntimeSignal::connect(pid, false).is_none());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

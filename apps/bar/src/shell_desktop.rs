@@ -8,6 +8,7 @@ mod drag;
 mod files;
 mod input;
 mod layout;
+mod wallpaper;
 use catalog::{Action, Catalog, Entry, Icon};
 use files::Op;
 use std::{collections::BTreeSet, os::windows::ffi::{OsStrExt, OsStringExt}};
@@ -66,7 +67,7 @@ unsafe fn message_loop() -> bool {
     if hwnd.is_null() { return false; }
     let Some(catalog) = Catalog::start(hwnd) else { DestroyWindow(hwnd); return false };
     let desktop = std::rc::Rc::new(RefCell::new(Desktop {
-        catalog, relayout: Default::default(), entries: Vec::new(), slots: Vec::new(), images: HashMap::new(),
+        catalog, wallpaper: Default::default(), relayout: Default::default(), entries: Vec::new(), slots: Vec::new(), images: HashMap::new(),
         generation: 0, first: 0, selected: BTreeSet::new(), cursor: None, anchor: None,
         map: Vec::new(), layout: layout::Layout::start(hwnd), pointer: None, drag: None,
         editor: None, notice: None, focus_path: None, closing: false, drop_at: None, ole: false,
@@ -75,6 +76,7 @@ unsafe fn message_loop() -> bool {
     // mutable borrow through TrackPopupMenu or a window move (both pump messages).
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::rc::Rc::as_ptr(&desktop) as isize);
     if !layout(hwnd, &desktop) { DestroyWindow(hwnd); return false; }
+    desktop.borrow_mut().wallpaper.refresh(hwnd);
     let registration = drag::Registration::new(hwnd, &desktop);
     desktop.borrow_mut().ole = registration.is_some();
     let mut msg: MSG = zeroed();
@@ -196,6 +198,7 @@ impl Relayout {
 
 struct Desktop {
     catalog: Catalog,
+    wallpaper: wallpaper::Wallpaper,
     relayout: Relayout,
     entries: Vec<Entry>,
     slots: Vec<Slot>,
@@ -317,7 +320,7 @@ impl Desktop {
     unsafe fn paint(&self, hwnd: HWND) {
         let mut ps: PAINTSTRUCT = zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        if PaintDesktop(dc) == 0 { FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_BACKGROUND)); }
+        self.wallpaper.paint(dc, &ps.rcPaint);
         SetBkMode(dc, TRANSPARENT as i32);
         let mut fonts = HashMap::new();
         for (i, slot) in self.slots.iter().enumerate() {
@@ -395,15 +398,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_ERASEBKGND => return 1,
         WM_PAINT => state.borrow().paint(hwnd),
         UPDATED => state.borrow_mut().drain(hwnd),
+        wallpaper::READY => state.borrow_mut().wallpaper.drain(hwnd),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
-            state.borrow_mut().request_layout(hwnd, msg == WM_DISPLAYCHANGE);
+            let mut d = state.borrow_mut();
+            if msg == WM_DISPLAYCHANGE || (msg == WM_SETTINGCHANGE &&
+                matches!(wp as u32, 0 | SPI_SETDESKWALLPAPER | SPI_SETHIGHCONTRAST)) {
+                d.wallpaper.refresh(hwnd);
+            }
+            d.request_layout(hwnd, msg == WM_DISPLAYCHANGE);
         }
         RELAYOUT => {
             let request = std::mem::take(&mut state.borrow_mut().relayout);
             if request.monitors { state.borrow_mut().layout.refresh_monitors(); }
             layout(hwnd, state);
         }
-        WM_SYSCOLORCHANGE | WM_THEMECHANGED => { InvalidateRect(hwnd, null(), 0); }
+        WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+            state.borrow_mut().wallpaper.refresh(hwnd);
+            InvalidateRect(hwnd, null(), 0);
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED => {
             input::mouse(hwnd, state, msg, point());
         }

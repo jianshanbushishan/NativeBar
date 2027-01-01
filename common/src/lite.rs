@@ -1,4 +1,4 @@
-//! Machine-wide Lite Mode and its optional, independently reversible user preferences.
+//! Machine-wide Lite Mode, optional user preferences and ShellAppRuntime settings.
 //! Each group commits its backup and values in the same registry transaction.
 //! An absent backup means we own nothing, even if Windows already has these settings.
 use crate::{install::Operation, registry_transaction};
@@ -7,7 +7,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA,
-        ERROR_PATH_NOT_FOUND, ERROR_RETRY, HANDLE,
+        ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_RETRY, HANDLE,
     },
     System::Registry::*,
 };
@@ -36,6 +36,14 @@ const POLICIES: [Entry; 3] = [
     Entry { path: r"SOFTWARE\Policies\Microsoft\Dsh", name: "AllowNewsAndInterests" },
 ];
 const TARGET: [Value; 3] = [Value::Dword(1), Value::Dword(1), Value::Dword(0)];
+
+// Undocumented, machine-wide and read by new ShellAppRuntime processes.
+// Keep it independent of the NBL1 policies and the per-user Start preferences.
+const RUNTIME_BACKUP: Entry = Entry { path: BACKUP.path, name: "RuntimeStart" };
+const RUNTIME: Entry = Entry {
+    path: r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\ShellAppRuntime.exe",
+    name: "SuppressStartMenu",
+};
 
 // The recent section toggle is honored by newer Start layouts. Leave Start_TrackDocs
 // and Start_TrackProgs alone: those change activity tracking outside the Start UI.
@@ -71,25 +79,44 @@ const SIZER: usize = 6;
 const HIDDEN: Value = Value::Panes([2, 0, 0, 0, 2, 0, 0, 0]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group { Machine, NativeStart, NativeExplorer }
+enum Group { Machine, Runtime, NativeStart, NativeExplorer }
 
 impl Group {
     fn root(self) -> HKEY {
-        match self { Self::Machine => HKEY_LOCAL_MACHINE, _ => HKEY_CURRENT_USER }
+        match self {
+            Self::Machine | Self::Runtime => HKEY_LOCAL_MACHINE,
+            Self::NativeStart | Self::NativeExplorer => HKEY_CURRENT_USER,
+        }
     }
     fn entries(self) -> &'static [Entry] {
-        match self { Self::Machine => &POLICIES, Self::NativeStart => &START_PREFS, Self::NativeExplorer => &EXPLORER_PREFS }
+        match self {
+            Self::Machine => &POLICIES,
+            Self::Runtime => &[RUNTIME],
+            Self::NativeStart => &START_PREFS,
+            Self::NativeExplorer => &EXPLORER_PREFS,
+        }
     }
     fn backup(self) -> Entry {
-        match self { Self::Machine => BACKUP, Self::NativeStart => START_BACKUP, Self::NativeExplorer => EXPLORER_BACKUP }
+        match self {
+            Self::Machine => BACKUP,
+            Self::Runtime => RUNTIME_BACKUP,
+            Self::NativeStart => START_BACKUP,
+            Self::NativeExplorer => EXPLORER_BACKUP,
+        }
     }
     fn magic(self) -> &'static [u8; 4] {
-        match self { Self::Machine => b"NBL1", Self::NativeStart => b"NBS1", Self::NativeExplorer => b"NBE1" }
+        match self {
+            Self::Machine => b"NBL1",
+            Self::Runtime => b"NBR1",
+            Self::NativeStart => b"NBS1",
+            Self::NativeExplorer => b"NBE1",
+        }
     }
 
     fn target(self, original: &[Value]) -> Snapshot {
         match self {
             Self::Machine => TARGET.to_vec(),
+            Self::Runtime => vec![Value::Dword(1)],
             Self::NativeStart => vec![Value::Dword(0); 3],
             Self::NativeExplorer => {
                 // The second DWORD in the sizer is visibility. Never fabricate
@@ -243,6 +270,20 @@ pub fn has_machine_backup() -> bool {
     matches!(Registry(Group::Machine, None).backup(), Ok(Some(_)))
 }
 
+/// Only gate enablement. A Windows update may remove the runtime while we
+/// still have an original value to restore. Windows can ignore this setting.
+pub fn runtime_supported() -> bool {
+    crate::win11() && std::path::Path::new(&crate::launch::system_program("ShellAppRuntime.exe")).is_file()
+}
+
+pub fn runtime_state() -> Result<State, u32> {
+    status(&Registry(Group::Runtime, None))
+}
+
+pub fn has_runtime_backup() -> bool {
+    matches!(Registry(Group::Runtime, None).backup(), Ok(Some(_)))
+}
+
 pub fn native_start_state() -> Result<State, u32> {
     status(&Registry(Group::NativeStart, None))
 }
@@ -293,6 +334,9 @@ pub fn native_removal_guard() -> Result<(), String> {
 
 pub fn removal_guard() -> Result<(), String> {
     native_removal_guard()?;
+    if runtime_state() != Ok(State::Off) {
+        return Err(crate::t!("Restore the ShellAppRuntime setting in NativeBar Studio before uninstalling.", "请先在 NativeBar Studio 还原 ShellAppRuntime 设置，再卸载。").into());
+    }
     if state() == Ok(State::Off) { return Ok(()); }
     Err(crate::t!("Restore Lite mode in NativeBar Studio before uninstalling.", "请先在 NativeBar Studio 还原精简设置，再卸载。").into())
 }
@@ -300,9 +344,18 @@ pub fn removal_guard() -> Result<(), String> {
 /// Called by the elevated helper. The operation mutex also excludes installation,
 /// uninstall and sandbox sessions. Never fall back to untransacted writes.
 pub fn change(enabled: bool) -> Result<(), u32> {
+    change_machine(Group::Machine, enabled)
+}
+
+pub fn change_runtime(enabled: bool) -> Result<(), u32> {
+    change_machine(Group::Runtime, enabled)
+}
+
+fn change_machine(group: Group, enabled: bool) -> Result<(), u32> {
     if !crate::proc::elevated() { return Err(ERROR_ACCESS_DENIED); }
     let _operation = Operation::acquire().map_err(|_| ERROR_BUSY)?;
-    registry_transaction::run(|tx| stage(&mut Registry(Group::Machine, Some(tx)), enabled))
+    if enabled && group == Group::Runtime && !runtime_supported() { return Err(ERROR_NOT_SUPPORTED); }
+    registry_transaction::run(|tx| stage(&mut Registry(group, Some(tx)), enabled))
 }
 
 struct Registry(Group, Option<HANDLE>);
@@ -311,7 +364,7 @@ struct Key(HKEY);
 // Reserve application exit codes for access failures so the UAC caller can
 // identify the blocked value without passing arbitrary registry paths via IPC.
 const DENIED: u32 = 0x2000_0100;
-const MACHINE_ENTRIES: [Entry; 4] = [BACKUP, POLICIES[0], POLICIES[1], POLICIES[2]];
+const MACHINE_ENTRIES: [Entry; 6] = [BACKUP, POLICIES[0], POLICIES[1], POLICIES[2], RUNTIME_BACKUP, RUNTIME];
 
 pub fn denied_value(code: u32) -> Option<&'static str> {
     MACHINE_ENTRIES.get(code.checked_sub(DENIED)? as usize).map(|e| e.name)
@@ -569,6 +622,59 @@ mod tests {
             bad[i] ^= 1;
             assert_eq!(decode(Group::Machine, &bad), Err(ERROR_INVALID_DATA));
             assert_eq!(decode(Group::Machine, &bytes[..i]), Err(ERROR_INVALID_DATA));
+        }
+    }
+
+    #[test]
+    fn runtime_uses_one_independent_machine_value_and_recovers_after_each_failure() {
+        let group = Group::Runtime;
+        assert_eq!(group.root(), HKEY_LOCAL_MACHINE);
+        assert_eq!(group.backup().path, BACKUP.path);
+        assert_eq!(group.backup().name, "RuntimeStart");
+        let [entry] = group.entries() else { panic!("one fixed runtime setting") };
+        assert_eq!(entry.path, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\ShellAppRuntime.exe");
+        assert_eq!(entry.name, "SuppressStartMenu");
+        let bytes = encode(group, &[Missing]).unwrap();
+        assert_eq!(&bytes[..4], b"NBR1");
+        assert_eq!(decode(Group::Machine, &bytes), Err(ERROR_INVALID_DATA));
+        assert_eq!(decode(group, &encode(Group::Machine, &TARGET).unwrap()), Err(ERROR_INVALID_DATA));
+        for original in [Missing, Dword(0), Dword(1), Dword(u32::MAX)] {
+            let mut s = Sim { group, ..Sim::new([original]) };
+            let before = s.clone();
+            assert_eq!(status(&s), Ok(State::Off));
+            let writes = if original == Dword(1) { 2 } else { 3 };
+            for enabled in [true, false] {
+                let prior = s.clone();
+                for n in 0..writes {
+                    assert_eq!(s.transaction(enabled, n), Err(ERROR_ACCESS_DENIED));
+                    assert_eq!(s, prior);
+                }
+                s.transaction(enabled, writes).unwrap();
+                s.transaction(enabled, 1).unwrap();
+                if enabled {
+                    assert_eq!(s.live, [Dword(1)]);
+                    assert_eq!(s.original, Some(vec![original]));
+                    assert_eq!(status(&s), Ok(State::On));
+                }
+            }
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
+    fn runtime_rejects_foreign_types_and_preserves_later_external_edits() {
+        let mut s = Sim { group: Group::Runtime, ..Sim::new([Other]) };
+        assert_eq!(s.transaction(true, 3), Err(ERROR_INVALID_DATA));
+        assert_eq!(s.original, None);
+        for external in [Missing, Dword(0), Other] {
+            s.live[0] = Dword(42);
+            s.transaction(true, 3).unwrap();
+            s.live[0] = external;
+            assert_eq!(status(&s), Ok(State::Recovery));
+            assert_eq!(s.transaction(true, 3), Err(ERROR_RETRY));
+            s.transaction(false, 2).unwrap();
+            assert_eq!(s.live, [external]);
+            assert_eq!(status(&s), Ok(State::Off));
         }
     }
 

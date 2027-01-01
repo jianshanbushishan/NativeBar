@@ -307,7 +307,11 @@ function Invoke-NativeBarDeployment($dir, $payload, $remove, $folder) {
         if ($backups -contains 'NativeExplorer') {
             throw 'Restore File Explorer preferences in NativeBar Studio before uninstalling.'
         }
-        if ((Get-NativeBarLiteBackups LocalMachine) -contains 'Original') {
+        $machineBackups = Get-NativeBarLiteBackups LocalMachine
+        if ($machineBackups -contains 'RuntimeStart') {
+            throw 'Restore ShellAppRuntime Start and Search settings in NativeBar Studio before uninstalling.'
+        }
+        if ($machineBackups -contains 'Original') {
             throw 'Restore Lite mode in NativeBar Studio before uninstalling.'
         }
     }

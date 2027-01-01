@@ -245,8 +245,10 @@ pub(crate) unsafe fn on_message(hwnd: HWND, event: usize) {
 pub(crate) fn terminal_at(path: &Path) -> bool {
     if !standalone() || !path.is_absolute() { return false; }
     let wt = PathBuf::from(crate::launch::terminal_target());
-    if wt.file_name().is_some_and(|n| n.eq_ignore_ascii_case("wt.exe"))
-        && Command::new(wt).current_dir(path).args(["-d", "."]).spawn().is_ok() { return true; }
+    if wt.file_name().is_some_and(|n| n.eq_ignore_ascii_case("wt.exe")) {
+        nativebar_common::shell_mode::request_runtime();
+        if Command::new(wt).current_dir(path).args(["-d", "."]).spawn().is_ok() { return true; }
+    }
     if Command::new(launch::system_program("powershell")).current_dir(path).arg("-NoLogo")
         .env("PSModulePath", launch::system_modules()).spawn().is_ok() { return true; }
     signal(TERMINAL_FAILED);
