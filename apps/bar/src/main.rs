@@ -42,6 +42,8 @@ mod settings;
 mod lite_admin;
 mod modes;
 mod residency;
+mod panel_ime;
+mod login_trace;
 mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
 mod drop_target; // files dropped on the bar as an OLE drop target: a file opens with the app under the button

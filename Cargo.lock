@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "nativebar-setup"
-version = "0.11.8"
+version = "0.11.9"
 dependencies = [
  "embed-resource",
  "nativebar-common",

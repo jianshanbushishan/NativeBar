@@ -82,7 +82,21 @@ pub(crate) unsafe fn on_external_foreground() {
 pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hw);
     let scale = SCALE.replace(if dpi == 0 { SCALE.get() } else { dpi as f32 / 96.0 });
+    if msg == WM_NCDESTROY { crate::panel_ime::forget(hw); }
+    if hw == FH.get() && FLY.get() == Some(Kind::Start) {
+        if msg == crate::panel_ime::PREPARE {
+            if GetForegroundWindow() == hw { crate::panel_ime::editing(hw); }
+            SCALE.set(scale);
+            return 0;
+        }
+        if msg == WM_KEYDOWN && wp as u16 != VK_ESCAPE { crate::panel_ime::editing(hw); }
+    }
     let r = proc_at(hw, msg, wp, lp);
+    if hw == FH.get() && matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_KEYDOWN | WM_CHAR | WM_COMMAND)
+        && has_text_input()
+    {
+        crate::panel_ime::editing(hw);
+    }
     SCALE.set(scale);
     r
 }
@@ -96,10 +110,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if hw == FH.get() {
             FH.set(null_mut()); RECLAIM_TRIES.set(0);
             draw::release_canvas(); // external destruction bypasses detach_active
+            crate::login_trace::event("panel-close");
+            crate::paint::panel_closed();
             START_HW.store(0, Release); READ_TARGET.store(0, Relaxed);
             match FLY.replace(None) {
                 Some(Kind::Start) => start_closed(),
-                Some(Kind::Menu) => { MPICK.take(); }
+                Some(Kind::Menu) => menus::release_menu(),
                 Some(Kind::Notes) => notes_panel::on_close(),
                 _ => {}
             }
@@ -211,7 +227,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if drain_ready_icons() { repaint_pins(hw); }
         }
         PIN_READY => pin_ready(hw, wp),
+        VERB_READY if k == Kind::Start => catalog_ready(hw, Some(wp)),
         WM_APP_APPS => {
+            if wp == CATALOG_READY && k == Kind::Start { catalog_ready(hw, None); }
             if wp == 1 && k == Kind::Start {
                 // an uninstalled app's pins are gone: an open group or a drag may point at another tile now
                 PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));

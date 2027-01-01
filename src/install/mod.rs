@@ -262,8 +262,7 @@ fn sweep(what: Settings) {
         return;
     }
     fail(nativebar_common::launch::as_user(|| sweep::delete(&d, &sweep::settings(&d))));
-    // Rollback can reach this sweep with no installed binaries and no uninstall
-    // preflight. Keep the user's Lite snapshots in that case too.
+    // Check again after the user prompt before deleting the parent tree.
     let key = r"HKCU\Software\NativeBar";
     soft(key, i18n::lite::native_removal_guard().and_then(|()| reg_del_tree(key)));
     let shared = program_data().join("NativeBar");
@@ -278,10 +277,11 @@ pub(crate) fn rollback(settings: Settings) -> Result<String, String> {
     if crate::trial_live::active_trial_remaining().is_some() && !PLUGINS.iter().any(|p| (p.installed)()) {
         return Err(operation::changed());
     }
+    // Rollback also runs when the binaries are gone and no plugin preflight runs.
+    i18n::lite::removal_guard()?;
     let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)() || leftovers(p.name)).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
-    // Clean up any legacy online auto-updater task from earlier upstream installs if present.
-    let _ = crate::task::delete("NativeBar-update");
     if errs.is_empty() && !PLUGINS.iter().any(|p| (p.installed)()) {
+        let _ = crate::task::delete("NativeBar-update");
         sweep(settings);
     }
     let warnings = WARN.lock().unwrap().join(" | ");

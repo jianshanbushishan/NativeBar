@@ -48,11 +48,13 @@ def sample(proc, thread, pages):
     check(kernel.GetProcessHandleCount(proc, ct.byref(count)))
     last = (wt.DWORD * 2)(8, 0)
     idle = ((kernel.GetTickCount64() - last[1]) & 0xffffffff) if user.GetLastInputInfo(last) else -1
+    studio = user.FindWindowW("NativeBarStudio", None)
     return dict(cpu_ms=(times[2]+times[3])/10000, kernel_ms=times[2]/10000,
                 cycles=cycles.value, ui_cycles=ui.value, private_resident=private*PAGE,
                 working_set=memory.ws, private_commit=memory.commit, faults=memory.faults,
                 reads=io[0], writes=io[1], other_io=io[2], handles=count.value,
                 gdi=user.GetGuiResources(proc, 0), user=user.GetGuiResources(proc, 1),
+                studio=int(bool(studio)), minimized=int(bool(studio and user.IsIconic(wt.HWND(studio)))),
                 input_idle_ms=idle, panel=int(bool(user.FindWindowW("NativeBar_fly", None))))
 
 def main():
@@ -71,7 +73,7 @@ def main():
         path = ct.create_unicode_buffer(32768)
         size = wt.DWORD(len(path))
         check(kernel.QueryFullProcessImageNameW(proc, 0, path, ct.byref(size)))
-        if Path(path.value).name.lower() != "NativeBar.exe":
+        if Path(path.value).name.lower() != "nativebar.exe":
             raise RuntimeError("unexpected window owner")
         pages = (SIZE * 262144)()
         start = time.perf_counter()

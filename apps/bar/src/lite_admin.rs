@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_BAD_PATHNAME, ERROR_BUSY,
         ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_RETRY,
-        GetLastError, HWND, WAIT_OBJECT_0,
+        GetLastError, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{FILE_EXECUTE, FILE_SHARE_READ},
     System::{
@@ -37,10 +37,6 @@ impl Policy {
     fn state(self) -> Result<lite::State, u32> {
         match self { Self::Lite => lite::state(), Self::Runtime => lite::runtime_state() }
     }
-
-    fn has_backup(self) -> bool {
-        match self { Self::Lite => lite::has_machine_backup(), Self::Runtime => lite::has_runtime_backup() }
-    }
 }
 
 fn installed_exe() -> Option<PathBuf> {
@@ -56,8 +52,7 @@ fn installed_exe() -> Option<PathBuf> {
 }
 
 pub(crate) fn available() -> bool {
-    !launch::args().skip(1).any(|a| matches!(a.as_str(), "--sandbox" | "--preview"))
-        && installed_exe().is_some()
+    installed_exe().is_some()
 }
 
 fn parse(args: &[String]) -> Option<Result<(Policy, bool), u32>> {
@@ -98,9 +93,9 @@ fn verify(enabled: bool, state: Result<lite::State, u32>) -> Result<(), u32> {
     let expected = if enabled { lite::State::On } else { lite::State::Off };
     match state {
         Ok(actual) if actual == expected => Ok(()),
+        Ok(lite::State::Unverified(ERROR_ACCESS_DENIED)) | Err(ERROR_ACCESS_DENIED) => Err(VERIFY_DENIED),
+        Ok(lite::State::Unverified(code)) | Err(code) => Err(code),
         Ok(_) => Err(ERROR_RETRY),
-        Err(ERROR_ACCESS_DENIED) => Err(VERIFY_DENIED),
-        Err(code) => Err(code),
     }
 }
 
@@ -117,6 +112,8 @@ fn error(code: u32) -> String {
             "DisableSearch" => t!("Windows Search", "Windows 搜索策略"),
             "DisableFileExplorerPrelaunch" => t!("Explorer preloading", "资源管理器预加载策略"),
             "AllowNewsAndInterests" => t!("Widgets", "小组件策略"),
+            "AllowAutoAppRestartOnCrash" => t!("Start auto-restart", "开始菜单自动重启设置"),
+            "PrelaunchOverride" => t!("Start preloading", "开始菜单预加载设置"),
             "RuntimeStart" => t!("ShellAppRuntime backup", "ShellAppRuntime 设置备份"),
             "SuppressStartMenu" => t!("ShellAppRuntime Start setting", "ShellAppRuntime 开始菜单设置"),
             other => other,
@@ -132,6 +129,7 @@ fn error(code: u32) -> String {
         LAUNCH_DENIED => t!("Windows blocked elevation (5). Contact an administrator.", "Windows 拒绝启动提权程序（5），请联系管理员。").into(),
         ERROR_CANCELLED => t!("Change cancelled", "已取消更改").into(),
         ERROR_BAD_PATHNAME => t!("Approve UAC with the account that installed NativeBar.", "请使用安装 NativeBar 的同一账户确认提权。").into(),
+        WAIT_TIMEOUT => t!("Timed out. Reopen Studio to check the result.", "等待超时，请重新打开 Studio 确认结果。").into(),
         ERROR_BUSY => t!("Another NativeBar operation is in progress", "另一个 NativeBar 操作正在进行").into(),
         ERROR_NOT_SUPPORTED => t!("Windows does not support this setting.", "当前 Windows 不支持此设置。").into(),
         ERROR_RETRY => t!("Policies changed. Check Windows modes.", "系统策略已变化，请检查 Windows 模式。").into(),
@@ -150,17 +148,17 @@ pub(crate) fn change_runtime(enabled: bool, owner: usize) -> Result<(), String> 
 }
 
 fn change_policy(policy: Policy, enabled: bool, owner: usize) -> Result<(), String> {
-    if !available() { return Err(error(ERROR_BAD_PATHNAME)); }
+    if !lite::eligible() { return Err(error(ERROR_BAD_PATHNAME)); }
     if enabled && crate::settings::bar_settings_locked() { return Err(error(ERROR_ACCESS_DISABLED_BY_POLICY)); }
     let exe = installed_exe().ok_or_else(|| error(ERROR_BAD_PATHNAME))?;
     request_uac(&exe, policy, enabled, owner as HWND).map_err(error)?;
     // The helper already read back all values under the lock. On machines
     // where policy reads require elevation, independently verify ownership.
-    verify_caller(enabled, policy.state(), || policy.has_backup()).map_err(error)
+    verify_caller(enabled, policy.state()).map_err(error)
 }
 
-fn verify_caller(enabled: bool, state: Result<lite::State, u32>, backup: impl FnOnce() -> bool) -> Result<(), u32> {
-    if enabled && state == Err(ERROR_ACCESS_DENIED) && backup() { return Ok(()); }
+fn verify_caller(enabled: bool, state: Result<lite::State, u32>) -> Result<(), u32> {
+    if enabled && state == Ok(lite::State::Unverified(ERROR_ACCESS_DENIED)) { return Ok(()); }
     verify(enabled, state)
 }
 
@@ -205,11 +203,14 @@ fn request_uac(exe: &Path, policy: Policy, enabled: bool, owner: HWND) -> Result
         }
         if info.hProcess.is_null() { return Err(ERROR_ELEVATION_REQUIRED); }
         let mut code = 0;
-        let ok = WaitForSingleObject(info.hProcess, 30_000) == WAIT_OBJECT_0
-            && GetExitCodeProcess(info.hProcess, &mut code) != 0;
+        let result = match WaitForSingleObject(info.hProcess, 30_000) {
+            WAIT_TIMEOUT => Err(WAIT_TIMEOUT),
+            WAIT_OBJECT_0 if GetExitCodeProcess(info.hProcess, &mut code) != 0 =>
+                if code == 0 { Ok(()) } else { Err(code) },
+            _ => Err(GetLastError()),
+        };
         CloseHandle(info.hProcess);
-        if !ok { return Err(ERROR_BUSY); }
-        if code == 0 { Ok(()) } else { Err(code) }
+        result
     }
 }
 
@@ -237,12 +238,14 @@ mod tests {
 
     #[test]
     fn only_confirmed_enable_with_valid_backup_can_tolerate_restricted_caller_reads() {
-        let denied = Err(ERROR_ACCESS_DENIED);
-        assert_eq!(verify_caller(true, denied, || true), Ok(()));
-        assert_eq!(verify_caller(true, denied, || false), Err(VERIFY_DENIED));
-        assert_eq!(verify_caller(false, denied, || true), Err(VERIFY_DENIED));
-        assert_eq!(verify_caller(true, Ok(lite::State::Recovery), || true), Err(ERROR_RETRY));
-        assert_eq!(verify_caller(true, Err(ERROR_BUSY), || true), Err(ERROR_BUSY));
+        let denied = Ok(lite::State::Unverified(ERROR_ACCESS_DENIED));
+        assert_eq!(verify_caller(true, denied), Ok(()));
+        assert_eq!(verify_caller(true, Err(ERROR_ACCESS_DENIED)), Err(VERIFY_DENIED));
+        assert_eq!(verify_caller(false, denied), Err(VERIFY_DENIED));
+        assert_eq!(verify(true, denied), Err(VERIFY_DENIED));
+        assert_eq!(verify_caller(true, Ok(lite::State::Recovery)), Err(ERROR_RETRY));
+        assert_eq!(verify_caller(true, Ok(lite::State::Unverified(ERROR_BUSY))), Err(ERROR_BUSY));
+        assert_ne!(error(WAIT_TIMEOUT), error(ERROR_BUSY));
     }
 
     #[test]

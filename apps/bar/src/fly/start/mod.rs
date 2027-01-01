@@ -51,9 +51,10 @@ mod start_tests;
 
 pub use catalog::apps_folder;
 pub use loader::load_apps;
+pub(in crate::fly) use loader::request_catalog;
 pub(crate) use pins_io::start_pin_files;
 pub(crate) use pin_menu::PinMenu;
-pub(in crate::fly) use pin_menu::{PIN_READY, pin_ready};
+pub(in crate::fly) use pin_menu::{PIN_READY, VERB_READY, catalog_ready, pin_ready};
 pub(in crate::fly) use pin_index::prefetch_pins;
 pub(crate) use pin_index::pin_writes_ready;
 use pin_index::start_pinned;

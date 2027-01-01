@@ -197,16 +197,7 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
     };
 
     let alive = state.view().live.alive;
-    let mem_mb = state.view().live.mem_mb;
-    let badge_txt = if alive {
-        if mem_mb > 0.1 {
-            tf!("Protected · {mem_mb:.1} MB", "保护中 · {mem_mb:.1} MB")
-        } else {
-            t!("Protected", "保护运行中").to_string()
-        }
-    } else {
-        t!("Paused", "保护已暂停").to_string()
-    };
+    let badge_txt = if alive { t!("Protected", "保护运行中") } else { t!("Paused", "保护已暂停") };
     let badge_col = if alive { ctx.tok.good } else { ctx.tok.warn };
 
     let mut heights = Vec::new();
@@ -226,7 +217,7 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
         ctx,
         col,
         state.is_highlighted(StudioAnchor::SystemSafety),
-        ('\u{E713}', t!("Language, Location & System", "语言、位置与系统"), Some((badge_txt.as_str(), badge_col))),
+        ('\u{E713}', t!("Language, Location & System", "语言、位置与系统"), Some((badge_txt, badge_col))),
         &heights,
         |ctx, inner| {
             if show_notice {
@@ -371,8 +362,8 @@ fn draw_system_card(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut Flex
                     let (ew, _) = ctx.cv.measure(en_lbl, m.font_caption, 600, 0, false);
                     let btn_w = (ew + m.px(22)).max(m.px(92)).min(row.remaining().w() / 2);
                     let btn_r = row.take_right(btn_w);
-                    state.bind(5180, StudioAction::StartWatchdog);
-                    draw_button(ctx, 5180, btn_r, en_lbl, ButtonKind::Primary, true);
+                    let enabled = state.bind_watchdog(5180);
+                    draw_button(ctx, 5180, btn_r, en_lbl, ButtonKind::Primary, enabled);
                 }
                 let desc = if alive {
                     t!("If NativeBar crashes, recovery restarts it or restores Windows' taskbar.", "进程异常退出时自动拉起或恢复 Windows 原生任务栏。")

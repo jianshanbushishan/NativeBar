@@ -148,6 +148,7 @@ pub(super) fn run(argv: &[String]) {
                 || nativebar_common::ipc::write_sandbox_lease(mins * 60).is_err() { return; }
         }
         nativebar_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
+        login_trace::start();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
@@ -163,7 +164,7 @@ pub(super) fn run(argv: &[String]) {
         let s = main_bar_scale();
         SCALE.set(s);
         SCALE_BITS.store(s.to_bits(), Relaxed);
-        // Start opens immediately with its pins and scans the catalog on first use (fly::open).
+        // Start paints pins immediately. Search and pinned-app actions request the catalog.
         SHOWN.set(std::fs::read_to_string(appdata_file("nativebar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         mark_colors(|_| ()); // read app accents before the first frame
         fly::init(GetModuleHandleW(null()));
@@ -184,6 +185,7 @@ pub(super) fn run(argv: &[String]) {
         let fc = wide("NativeBar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        panel_ime::defer(TRAYFLY.get(), false);
         let tipc = wide("NativeBar_tip");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tip_proc), hInstance: hi, lpszClassName: tipc.as_ptr(), ..zeroed() });
         TIPWND.set(CreateWindowExW(popups::TIP_EX_STYLE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
@@ -229,6 +231,7 @@ pub(super) fn run(argv: &[String]) {
         thread::spawn(|| {
             windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 15);
             let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
+            panel_ime::keyboard_ready(!hook.is_null());
             SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
             while nativebar_common::msg::next(&mut m) {
@@ -240,15 +243,18 @@ pub(super) fn run(argv: &[String]) {
                                 UnhookWindowsHookEx(hook);
                             }
                             hook = new;
+                            panel_ime::keyboard_ready(true);
                         }
                     }
                 }
             }
+            panel_ime::keyboard_ready(false);
         });
         let mut m: MSG = zeroed();
         while nativebar_common::msg::next(&mut m) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
+            if m.message == WM_PAINT && m.hwnd == hwnd { paint::after_paint_dispatch(); }
         }
     }
 }

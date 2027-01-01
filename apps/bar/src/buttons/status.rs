@@ -13,11 +13,13 @@ unsafe fn hide_stub(w: HWND) {
     }
 }
 
+const LAST_STARTUP_ANNOUNCEMENT: u32 = 58;
+
 /// Whether this status tick should broadcast TaskbarCreated so apps re-register their tray icons. A tray that already
 /// has some icons is not complete: at logon the system's own icons arrive at once while the apps started before the bar
 /// kept theirs in Explorer's hidden tray, so the ask must not stop at the first icon (#552).
 pub(crate) fn announce_due(tick: u32, icons: usize) -> bool {
-    matches!(tick, 2 | 6 | 14 | 26 | 42 | 58) || (tick >= 60 && icons == 0 && tick % 60 == 2)
+    matches!(tick, 2 | 6 | 14 | 26 | 42 | LAST_STARTUP_ANNOUNCEMENT) || (tick >= 60 && icons == 0 && tick % 60 == 2)
 }
 
 pub(crate) fn refresh() {
@@ -153,6 +155,9 @@ pub(crate) fn refresh_status() {
         if TAPPS.with_borrow(|icons| ticks.clone().any(|t| announce_due(t, icons.len()))) {
             announce();
         }
+        // The early startup reclaim can precede the last three registration
+        // bursts. Coalesce their cleanup once, never on periodic empty-tray retries.
+        if ticks.contains(&LAST_STARTUP_ANNOUNCEMENT) { residency::after_burst(); }
         if ticks.clone().any(|t| should_poll_wifi(t, false, fly_open)) { read_wifi() } else { show_wifi() }
     }
     unsafe {

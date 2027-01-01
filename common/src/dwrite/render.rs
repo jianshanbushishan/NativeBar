@@ -207,8 +207,8 @@ pub unsafe fn measure_text(dc: HDC, text: &str, max_w: i32, flags: u32) -> (i32,
 
 /// Drop cached text targets after a long pause between frames. A pending
 /// text batch must keep its original formats and device until EndDraw.
-pub fn release_idle_resources() {
-    if LABELS.with(|labels| labels.try_borrow().is_ok_and(|batch| batch.is_none())) {
-        super::engine::release_idle();
-    }
+/// Returns true when an existing engine was released.
+pub fn release_idle_resources() -> bool {
+    LABELS.with(|labels| labels.try_borrow().is_ok_and(|batch| batch.is_none()))
+        && super::engine::release_idle()
 }

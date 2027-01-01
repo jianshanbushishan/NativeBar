@@ -16,7 +16,6 @@ pub(super) fn prefetch_missing(path: &[u16], px: i32) {
 pub(super) fn enqueue_missing_icons() {
     let pin_px = bento_pin_icon_px(crate::start_prefs::current().rows());
     let mini_px = bento_folder_mini_px(pin_px);
-    let group_px = start_icon_sizes().pin;
     let b = start_bento::bento_compute();
     let items: Vec<_> = {
         let pins = lock_pins();
@@ -40,20 +39,10 @@ pub(super) fn enqueue_missing_icons() {
             }
         }
     }
-    // Warm full-size icons for folder members with remaining budget so opening a folder is instant.
-    for item in &items {
-        if budget == 0 { break; }
-        if let crate::start_pins::StartItem::Group { apps, .. } = item {
-            for mpath in apps {
-                if budget == 0 { break; }
-                prefetch_missing(&wide(mpath), group_px);
-                budget -= 1;
-            }
-        }
-    }
+    // An opened folder requests full-size icons for its visible rows as it paints.
 }
 
-pub(super) fn close_start_icons() { icon_service::close_start(); }
+pub(super) fn close_start_icons() { icon_service::close_start(APPS_GEN.load(Acquire)); }
 
 pub(super) fn drain_ready_icons() -> bool { icon_service::drain_start(APPS_GEN.load(Acquire)) }
 

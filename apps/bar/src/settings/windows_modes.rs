@@ -7,6 +7,7 @@ use nativebar_common::{Lang, style::mix};
 use nativebar_ui::widgets::draw_named_button;
 
 const LITE: u32 = 5300;
+const LITE_UPDATE: u32 = 5301;
 const NATIVE_START: u32 = 5303;
 const NATIVE_EXPLORER: u32 = 5304;
 const RUNTIME: u32 = 5305;
@@ -24,8 +25,8 @@ impl Tip {
     pub(super) fn draw(&mut self, ctx: &mut UiCtx<'_>, viewport: RectI, lang: Lang) {
         let m = ctx.tok.metrics;
         let (message, tint) = match &self.outcome {
-            Ok(true) => (t!(@lang lang, "Enabled. Sign out and back in.", "已启用，注销并重新登录后生效。"), ctx.tok.good),
-            Ok(false) => (t!(@lang lang, "Restored. Sign out and back in.", "已还原，注销并重新登录后生效。"), ctx.tok.good),
+            Ok(true) => (t!(@lang lang, "Settings saved. Sign out and back in.", "设置已保存，请注销并重新登录。"), ctx.tok.good),
+            Ok(false) => (t!(@lang lang, "Settings restored. Sign out and back in.", "设置已还原，请注销并重新登录。"), ctx.tok.good),
             Err(msg) => (msg.as_str(), ctx.tok.bad),
         };
         let (pad, icon) = (m.px(12), m.px(24));
@@ -75,21 +76,34 @@ impl StudioState {
         remaining
     }
 
+    fn modes_ready(&self) -> bool {
+        !self.modes.busy() && self.pending_save.is_none() && self.view().live.remaining.is_none()
+    }
+
     fn mode_action(&self, mode: Mode) -> Option<bool> {
-        if self.modes.busy || self.pending_save.is_some() || self.view().live.remaining.is_some() { return None; }
+        if !self.modes_ready() { return None; }
         self.modes.action(mode).filter(|enable| !*enable || !self.locked)
     }
 
     pub(super) fn allows_mode(&self, id: u32, mode: Mode, enable: bool) -> bool {
+        if id == LITE_UPDATE {
+            return mode == Mode::Lite && enable && !self.locked && self.modes.lite == Status::Upgrade && self.modes_ready();
+        }
         id == button_id(mode) && self.mode_action(mode) == Some(enable)
     }
 }
 
-fn copy(mode: Mode, lang: Lang) -> (&'static str, &'static str) {
+fn copy(mode: Mode, status: Status, lang: Lang) -> (&'static str, &'static str) {
     match mode {
         Mode::Lite => (
             t!(@lang lang, "Lite mode", "精简模式"),
-            t!(@lang lang, "All users (UAC). Turns off the Search UI, Explorer preloading and Widgets at next sign-in.", "所有用户 · 需 UAC。下次登录关闭搜索界面、资源管理器预加载和小组件。"),
+            if status == Status::Upgrade {
+                t!(@lang lang, "All users (UAC). Update limits Start preloading and automatic crash restarts where supported. Search may also be affected. Restore undoes the original three settings.",
+                    "所有用户 · 需 UAC。补齐后尝试限制开始菜单预加载和崩溃后自动重启，也可能影响搜索。直接还原只撤销原有三项。")
+            } else {
+                t!(@lang lang, "All users (UAC). Disables Search UI, Explorer preloading and Widgets where supported. On Windows 11, limits Start preloading and automatic crash restarts where supported. Search may also be affected.",
+                    "所有用户 · 需 UAC。按系统版本关闭搜索界面、资源管理器预加载和小组件。Windows 11 上还会尝试限制开始菜单预加载和崩溃后自动重启，也可能影响搜索。")
+            },
         ),
         Mode::NativeStart => (
             t!(@lang lang, "Native Start menu", "原生开始菜单减负"),
@@ -109,12 +123,15 @@ fn copy(mode: Mode, lang: Lang) -> (&'static str, &'static str) {
 
 fn status_label(mode: Mode, status: Status, lite: Status, lang: Lang) -> &'static str {
     match status {
-        Status::Off if mode.requires_lite() && lite != Status::On =>
+        Status::Off if mode.requires_lite() && !matches!(lite, Status::On | Status::Upgrade) =>
             t!(@lang lang, "Requires Lite", "需精简模式"),
         Status::Off => t!(@lang lang, "Off", "未启用"),
+        Status::On if mode == Mode::Runtime => t!(@lang lang, "Configured", "已配置"),
         Status::On => t!(@lang lang, "On", "已启用"),
+        Status::Upgrade => t!(@lang lang, "3 of 5 applied", "已启用 3/5 项"),
         Status::Recovery => t!(@lang lang, "Restore needed", "需还原"),
         Status::Restricted => t!(@lang lang, "Read access restricted", "策略读取受限"),
+        Status::BackupError => t!(@lang lang, "Check backup", "备份异常"),
         Status::Unavailable => t!(@lang lang, "Unavailable", "不可用"),
     }
 }
@@ -144,7 +161,7 @@ impl Row {
         let (tag, _) = rest.split_left(self.tag_w, 0);
         let tint = match self.status {
             Status::On => ctx.tok.good,
-            Status::Recovery | Status::Restricted => ctx.tok.warn,
+            Status::Upgrade | Status::Recovery | Status::Restricted | Status::BackupError => ctx.tok.warn,
             _ => ctx.tok.ink_secondary,
         };
         let bg = mix(ctx.tok.bg_card, tint, if ctx.tok.is_light { 0.10 } else { 0.16 });
@@ -162,7 +179,10 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
     let trial = state.view().live.remaining.is_some();
     let enable = t!(@lang lang, "Enable", "启用");
     let restore = t!(@lang lang, "Restore", "还原");
-    let button_w = [enable, restore].into_iter()
+    let update = t!(@lang lang, "Update", "补齐");
+    let can_update = state.allows_mode(LITE_UPDATE, Mode::Lite, true);
+    if can_update { state.bind(LITE_UPDATE, StudioAction::SetWindowsMode(Mode::Lite, true)); }
+    let button_w = [enable, restore, update].into_iter()
         .map(|label| ctx.cv.measure(label, m.font_caption, 600, 0, false).0 + m.px(24))
         .fold(m.px(72), i32::max);
     let mut probe = *col;
@@ -173,7 +193,7 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
         let status = if trial { Status::Unavailable } else { state.modes.status(mode) };
         let action = state.mode_action(mode);
         if let Some(enable) = action { state.bind(button_id(mode), StudioAction::SetWindowsMode(mode, enable)); }
-        let (name, description) = copy(mode, lang);
+        let (name, description) = copy(mode, status, lang);
         let tag = status_label(mode, status, state.modes.lite, lang);
         let tag_w = ctx.cv.measure(tag, m.font_caption, 600, 0, false).0 + m.px(14);
         let indent = if mode.requires_lite() { m.px(18) } else { 0 };
@@ -182,12 +202,23 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
         let name_h = ctx.cv.measure(name, m.font_body, 600, body_w, true).1 + m.px(2);
         let tag_h = m.font_caption + m.px(8);
         let heading_h = if name_w + m.gap_row + tag_w <= body_w { name_h.max(tag_h) } else { name_h + tag_h };
-        heights.push(heading_h + m.px(2) + text_height(description, body_w));
+        let button_h = if status == Status::Upgrade { 2 * m.ctrl_h + m.gap_row } else { m.ctrl_h };
+        heights.push((heading_h + m.px(2) + text_height(description, body_w)).max(button_h));
         Row { mode, status, action, name, description, tag, tag_w, name_w, heading_h, indent }
     });
-    let note = t!(@lang lang, "Unavailable during a trial", "试用期间无法更改 Windows 模式");
-    if trial { heights.push(text_height(note, width)); }
-    let badge = state.modes.busy.then_some((t!(@lang lang, "Working…", "处理中…"), ctx.tok.accent));
+    let hosts = state.modes.hosts;
+    let note = if trial {
+        Some(t!(@lang lang, "Unavailable during a trial", "试用期间无法更改 Windows 模式"))
+    } else if (state.modes.lite == Status::On || state.modes.runtime == Status::On) && !state.modes.busy() {
+        match (hosts.start, hosts.search) {
+            (true, true) => Some(t!(@lang lang, "Last check found Windows Start and Search running in this session.", "上次检查时，此会话中的原生开始菜单和搜索进程仍在运行。")),
+            (true, false) => Some(t!(@lang lang, "Last check found Windows Start running in this session.", "上次检查时，此会话中的原生开始菜单进程仍在运行。")),
+            (false, true) => Some(t!(@lang lang, "Last check found Windows Search UI running in this session.", "上次检查时，此会话中的搜索界面进程仍在运行。")),
+            (false, false) => None,
+        }
+    } else { None };
+    if let Some(note) = note { heights.push(text_height(note, width)); }
+    let badge = state.modes.busy().then_some((t!(@lang lang, "Working…", "处理中…"), ctx.tok.accent));
     draw_card_block(ctx, col, false, ('\u{E770}', title(lang), badge), &heights, |ctx, inner| {
         for (i, row) in rows.into_iter().enumerate() {
             let area = inner.next(heights[i]);
@@ -200,18 +231,25 @@ pub(super) fn draw(state: &mut StudioState, ctx: &mut UiCtx<'_>, col: &mut FlexC
             }
             let (_, content) = area.split_left(row.indent, 0);
             let (body, button) = content.split_right(button_w, m.pad_card);
-            let button = RectI::from_xywh(button.left, button.top + (button.h() - m.ctrl_h) / 2, button.w(), m.ctrl_h);
+            let button = if row.status == Status::Upgrade {
+                let stack = button.inset(0, (button.h() - 2 * m.ctrl_h - m.gap_row) / 2);
+                let (top, bottom) = stack.split_top(m.ctrl_h, m.gap_row);
+                draw_named_button(ctx, LITE_UPDATE, top, update, format!("{} · {update}", row.name), ButtonKind::Primary, can_update);
+                bottom
+            } else {
+                RectI::from_xywh(button.left, button.top + (button.h() - m.ctrl_h) / 2, button.w(), m.ctrl_h)
+            };
             let (heading, desc) = body.split_top(row.heading_h, m.px(2));
             row.heading(ctx, heading);
             let (label, kind) = match (row.mode, row.status) {
-                (_, Status::On | Status::Recovery | Status::Restricted) => (restore, ButtonKind::Secondary),
+                (_, Status::On | Status::Upgrade | Status::Recovery | Status::Restricted) => (restore, ButtonKind::Secondary),
                 (Mode::Lite, _) => (enable, ButtonKind::Primary),
                 _ => (enable, ButtonKind::Secondary),
             };
             draw_named_button(ctx, button_id(row.mode), button, label, format!("{} · {label}", row.name), kind, row.action.is_some());
             ctx.cv.text(row.description, desc, m.font_caption, 500, ctx.tok.ink_secondary, TextAlign::Left, true);
         }
-        if trial {
+        if let Some(note) = note {
             ctx.cv.text(note, inner.next(heights[MODES.len()]), m.font_caption, 500, ctx.tok.ink_primary, TextAlign::Left, true);
         }
     });
@@ -303,6 +341,74 @@ mod tests {
     }
 
     #[test]
+    fn legacy_lite_offers_update_and_restore_with_independent_guards() {
+        for lang in [Lang::Zh, Lang::En] {
+            let mut state = scene(Status::Upgrade);
+            state.model.as_mut().unwrap().lang = lang;
+            let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 125);
+            let render = |s: &mut StudioState| {
+                let (frame, audit) = audit_scene(&tok, 664, 420, |ctx| render_studio(s, ctx));
+                assert!(audit.is_ok(), "{:?}", audit.violations);
+                frame.focus
+            };
+            let focus = render(&mut state);
+            let update = focus.nodes().iter().find(|n| n.id == LITE_UPDATE).unwrap();
+            let restore = focus.nodes().iter().find(|n| n.id == LITE).unwrap();
+            assert_eq!(update.label, t!(@lang lang, "Lite mode · Update", "精简模式 · 补齐"));
+            assert_eq!(restore.label, t!(@lang lang, "Lite mode · Restore", "精简模式 · 还原"));
+            assert!(update.enabled && restore.enabled && update.rect.bottom < restore.rect.top);
+            assert!(matches!(state.actions.get(&LITE_UPDATE), Some(StudioAction::SetWindowsMode(Mode::Lite, true))));
+            assert!(matches!(state.actions.get(&LITE), Some(StudioAction::SetWindowsMode(Mode::Lite, false))));
+            assert!(state.allows_mode(LITE_UPDATE, Mode::Lite, true));
+            assert!(!state.allows_mode(LITE_UPDATE, Mode::Lite, false));
+            assert!(!state.allows_mode(LITE_UPDATE, Mode::Runtime, true));
+            assert!(!state.allows_mode(LITE, Mode::Lite, true));
+            assert!(state.allows_mode(NATIVE_START, Mode::NativeStart, true));
+            assert!(state.allows_mode(NATIVE_EXPLORER, Mode::NativeExplorer, true));
+            state.locked = true;
+            render(&mut state);
+            assert!(!state.actions.contains_key(&LITE_UPDATE));
+            assert!(state.allows_mode(LITE, Mode::Lite, false));
+            state.locked = false;
+            let job = state.modes.simulate_job();
+            assert!(!state.allows_mode(LITE_UPDATE, Mode::Lite, true));
+            assert!(!state.allows_mode(LITE, Mode::Lite, false));
+            drop(job);
+            assert!(state.modes.poll());
+            state.model.as_mut().unwrap().live.remaining = Some(90);
+            assert!(!render(&mut state).nodes().iter().any(|n| n.id == LITE_UPDATE));
+            assert!(!state.allows_mode(LITE_UPDATE, Mode::Lite, true));
+            state.model.as_mut().unwrap().live.remaining = None;
+            state.modes.lite = Status::On;
+            assert!(!render(&mut state).nodes().iter().any(|n| n.id == LITE_UPDATE));
+            assert!(!state.allows_mode(LITE_UPDATE, Mode::Lite, true));
+        }
+    }
+
+    #[test]
+    fn either_machine_setting_can_show_running_hosts() {
+        let tok = Tokens::for_style(Style::Win11Light, false, 1.0, 100);
+        let height = |s: &mut StudioState| {
+            let mut h = 0;
+            let (_, audit) = audit_scene(&tok, 568, 840, |ctx| {
+                let mut col = FlexCol::new(ctx.cv.bounds().inset(12, 12), 0);
+                draw(s, ctx, &mut col);
+                h = col.total_height();
+            });
+            assert!(audit.is_ok(), "{:?}", audit.violations);
+            h
+        };
+        for (lite, runtime, show) in [(Status::On, Status::Off, true), (Status::Off, Status::On, true),
+            (Status::Upgrade, Status::Off, false), (Status::Off, Status::Off, false)] {
+            let mut state = scene(lite);
+            state.modes.runtime = runtime;
+            let before = height(&mut state);
+            state.modes.hosts.search = true;
+            assert_eq!(height(&mut state) > before, show);
+        }
+    }
+
+    #[test]
     fn native_options_require_lite_only_when_enabling_and_need_no_confirmation() {
         let mut state = scene(Status::On);
         assert!(state.allows_mode(NATIVE_START, Mode::NativeStart, true));
@@ -383,11 +489,14 @@ mod tests {
             assert!(state.allows_mode(LITE, Mode::Lite, true));
             assert!(state.allows_mode(RUNTIME, Mode::Runtime, true));
             assert!(!state.allows_mode(LITE, Mode::Runtime, true));
-            state.modes.busy = true;
+            let job = state.modes.simulate_job();
+            assert!(!state.bind_watchdog(33));
             state.modes.native_start = Status::On;
             assert!(!state.allows_mode(RUNTIME, Mode::Runtime, true));
             check(&mut state, [None; MODES.len()]);
-            state.modes.busy = false;
+            drop(job);
+            assert!(state.modes.poll());
+            assert!(state.can_start_watchdog());
             check(&mut state, [Some(true), Some(false), None, Some(true)]);
             state.modes.native_start = Status::Off;
             state.modes.native_explorer = Status::On;
@@ -397,6 +506,7 @@ mod tests {
             check(&mut state, [Some(false), Some(true), Some(true), Some(true)]);
             assert!(state.allows_mode(RUNTIME, Mode::Runtime, true));
             state.modes.runtime = Status::On;
+            state.modes.hosts.start = true;
             check(&mut state, [Some(false), Some(true), Some(true), Some(false)]);
             assert!(state.allows_mode(RUNTIME, Mode::Runtime, false));
             state.modes.lite = Status::Off;
@@ -412,6 +522,8 @@ mod tests {
             state.modes.native_explorer = Status::Recovery;
             state.modes.runtime = Status::Recovery;
             check(&mut state, [Some(false); MODES.len()]);
+            state.modes.lite = Status::BackupError;
+            check(&mut state, [None, Some(false), Some(false), Some(false)]);
             state.modes.lite = Status::Unavailable;
             state.modes.runtime = Status::Restricted;
             check(&mut state, [None, Some(false), Some(false), Some(false)]);

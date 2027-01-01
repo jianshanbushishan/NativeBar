@@ -185,34 +185,37 @@ pub fn elevated() -> bool {
     }
 }
 
-/// Current process working-set memory footprint in MiB (`0.0` when unavailable).
-pub fn current_working_set_mb() -> f32 {
-    #[repr(C)]
-    struct ProcessMemoryCounters {
-        cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
-        working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
+/// The working set includes shareable pages. Private commit can include
+/// nonresident pages, so it is not a fallback for private resident memory.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkingSet {
+    pub total_mib: f32,
+    pub private_mib: Option<f32>,
+}
+
+impl WorkingSet {
+    fn from_bytes(total: usize, private: usize) -> Self {
+        let mib = |bytes| bytes as f32 / 1_048_576.0;
+        Self { total_mib: mib(total), private_mib: (private > 0 && private <= total).then(|| mib(private)) }
     }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+}
+
+pub fn current_working_set() -> WorkingSet {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
+    let process = unsafe { GetCurrentProcess() };
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    counters.cb = size;
+    if unsafe { K32GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) } != 0 {
+        return WorkingSet::from_bytes(counters.WorkingSetSize, counters.PrivateWorkingSetSize);
     }
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut pmc: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
-    pmc.cb = size_of::<ProcessMemoryCounters>() as u32;
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
-    if ok != 0 {
-        pmc.working_set_size as f32 / (1024.0 * 1024.0)
-    } else {
-        0.0
+    // Windows versions without EX2 can still report the total working set.
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut basic = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+    if unsafe { K32GetProcessMemoryInfo(process, &raw mut basic, size) } != 0 {
+        return WorkingSet::from_bytes(basic.WorkingSetSize, 0);
     }
+    WorkingSet::default()
 }
 
 /// Starts Explorer as the shell with the user's normal token. From an elevated caller (the installer's uninstall, the bar)
@@ -242,6 +245,17 @@ mod tests {
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Users\a.txt"));
         assert!(!is_shell_cmdline(r#"C:\Windows\explorer.exe /select,"C:\Users\a b.txt""#));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
+    }
+
+    #[test]
+    fn private_resident_requires_a_valid_separate_counter() {
+        use super::WorkingSet;
+        let ws = WorkingSet::from_bytes(72 << 20, 25 << 19);
+        assert_eq!((ws.total_mib, ws.private_mib), (72.0, Some(12.5)));
+        for private in [0, 73 << 20] {
+            assert_eq!(WorkingSet::from_bytes(72 << 20, private).private_mib, None);
+        }
+        assert!(super::current_working_set().total_mib > 0.0);
     }
 
     #[test]

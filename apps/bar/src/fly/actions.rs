@@ -196,16 +196,16 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::Outputs => output_menu(true),
         Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {
+            let selected = MCLOSE.take();
             close();
-            MHEAD_ACT.take();
-            if let Some(shut) = MCLOSE.take() {
+            if let Some(shut) = selected {
                 shut(i as usize);
             }
         }
         Act::MenuHead => {
+            let selected = MHEAD_ACT.take();
             close_now(); // drop the menu at once so its fade does not sit over what the header opens (#713)
-            MCLOSE.take();
-            if let Some(act) = MHEAD_ACT.take() {
+            if let Some(act) = selected {
                 act();
             }
         }

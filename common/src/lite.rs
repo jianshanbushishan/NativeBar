@@ -17,9 +17,13 @@ pub enum State {
     #[default]
     Off,
     On,
+    /// A valid three-policy record on Windows 11. Restore or opt in to the extra two.
+    Upgrade,
     /// We have an original snapshot but another tool changed one or more values.
     /// Restore what we still own before starting a new snapshot.
     Recovery,
+    /// The backup is valid, but at least one live setting could not be read.
+    Unverified(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -30,15 +34,19 @@ struct Entry {
 
 // Fixed order in the existing NBL1 snapshot. The elevated helper always uses HKLM.
 const BACKUP: Entry = Entry { path: r"SOFTWARE\NativeBar\LiteMode", name: "Original" };
-const POLICIES: [Entry; 3] = [
+const LEGACY: usize = 3;
+const POLICIES: [Entry; 5] = [
     Entry { path: r"SOFTWARE\Policies\Microsoft\Windows\Windows Search", name: "DisableSearch" },
     Entry { path: r"SOFTWARE\Policies\Microsoft\Windows\Explorer", name: "DisableFileExplorerPrelaunch" },
     Entry { path: r"SOFTWARE\Policies\Microsoft\Dsh", name: "AllowNewsAndInterests" },
+    // NBL2 appends two Windows 11 shell preferences. Windows may ignore them.
+    Entry { path: r"SOFTWARE\Microsoft\Windows\CurrentVersion\ImmersiveShell\Launcher", name: "AllowAutoAppRestartOnCrash" },
+    Entry { path: r"SOFTWARE\Microsoft\Windows\CurrentVersion\StartMenu", name: "PrelaunchOverride" },
 ];
-const TARGET: [Value; 3] = [Value::Dword(1), Value::Dword(1), Value::Dword(0)];
+const TARGET: [Value; 5] = [Value::Dword(1), Value::Dword(1), Value::Dword(0), Value::Dword(0), Value::Dword(0)];
 
 // Undocumented, machine-wide and read by new ShellAppRuntime processes.
-// Keep it independent of the NBL1 policies and the per-user Start preferences.
+// Keep it independent of Lite mode and the per-user Start preferences.
 const RUNTIME_BACKUP: Entry = Entry { path: BACKUP.path, name: "RuntimeStart" };
 const RUNTIME: Entry = Entry {
     path: r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\ShellAppRuntime.exe",
@@ -82,11 +90,8 @@ const HIDDEN: Value = Value::Panes([2, 0, 0, 0, 2, 0, 0, 0]);
 enum Group { Machine, Runtime, NativeStart, NativeExplorer }
 
 impl Group {
-    fn root(self) -> HKEY {
-        match self {
-            Self::Machine | Self::Runtime => HKEY_LOCAL_MACHINE,
-            Self::NativeStart | Self::NativeExplorer => HKEY_CURRENT_USER,
-        }
+    fn machine(self) -> bool {
+        matches!(self, Self::Machine | Self::Runtime)
     }
     fn entries(self) -> &'static [Entry] {
         match self {
@@ -115,7 +120,7 @@ impl Group {
 
     fn target(self, original: &[Value]) -> Snapshot {
         match self {
-            Self::Machine => TARGET.to_vec(),
+            Self::Machine => TARGET[..original.len()].to_vec(),
             Self::Runtime => vec![Value::Dword(1)],
             Self::NativeStart => vec![Value::Dword(0); 3],
             Self::NativeExplorer => {
@@ -133,6 +138,7 @@ impl Group {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Missing,
+    MissingKey,
     Dword(u32),
     Panes([u8; 8]),
     Sizer([u8; 16]),
@@ -140,6 +146,14 @@ enum Value {
 }
 
 impl Entry {
+    fn tracks_key(self) -> bool {
+        matches!(self.name, "AllowAutoAppRestartOnCrash" | "PrelaunchOverride")
+    }
+
+    fn can_remove(self, children: u32, values: u32) -> bool {
+        self.tracks_key() && children == 0 && values == 0
+    }
+
     fn size(self) -> usize {
         match self.name { "DetailsContainer" => 8, "DetailsContainerSizer" => 16, _ => 4 }
     }
@@ -161,12 +175,19 @@ const MAX_SIZE: usize = 4 + 5 * 5 + 9 + 17 + 32;
 // Keep the original NBL1 / NBS1 layout exactly. Each field has a presence byte
 // and a fixed width, including when missing. Reject foreign types before writing.
 fn encode(group: Group, values: &[Value]) -> Result<Vec<u8>, u32> {
-    if values.len() != group.entries().len() { return Err(ERROR_INVALID_DATA); }
-    let mut bytes = group.magic().to_vec();
+    let legacy = group == Group::Machine && values.len() == LEGACY;
+    if !legacy && values.len() != group.entries().len() { return Err(ERROR_INVALID_DATA); }
+    let magic = if group == Group::Machine && !legacy { b"NBL2" } else { group.magic() };
+    let mut bytes = magic.to_vec();
     for (entry, value) in group.entries().iter().zip(values) {
-        bytes.push(u8::from(*value != Value::Missing));
+        bytes.push(match value {
+            Value::Missing => 0,
+            Value::MissingKey if entry.tracks_key() => 2,
+            Value::MissingKey => return Err(ERROR_INVALID_DATA),
+            _ => 1,
+        });
         match (value, entry.size()) {
-            (Value::Missing, n) => bytes.resize(bytes.len() + n, 0),
+            (Value::Missing | Value::MissingKey, n) => bytes.resize(bytes.len() + n, 0),
             (Value::Dword(n), 4) => bytes.extend(n.to_le_bytes()),
             (Value::Panes(b), 8) => bytes.extend(b),
             (Value::Sizer(b), 16) => bytes.extend(b),
@@ -178,17 +199,20 @@ fn encode(group: Group, values: &[Value]) -> Result<Vec<u8>, u32> {
 }
 
 fn decode(group: Group, bytes: &[u8]) -> Result<Snapshot, u32> {
-    let body = 4 + group.entries().iter().map(|e| 1 + e.size()).sum::<usize>();
-    if bytes.len() != body + 32 || &bytes[..4] != group.magic() || Sha256::digest(&bytes[..body])[..] != bytes[body..] {
+    let extended = group == Group::Machine && bytes.starts_with(b"NBL2");
+    let entries = if group == Group::Machine && !extended { &POLICIES[..LEGACY] } else { group.entries() };
+    let body = 4 + entries.iter().map(|e| 1 + e.size()).sum::<usize>();
+    if bytes.len() != body + 32 || (!extended && &bytes[..4] != group.magic()) || Sha256::digest(&bytes[..body])[..] != bytes[body..] {
         return Err(ERROR_INVALID_DATA);
     }
     let mut fields = &bytes[4..body];
-    let mut values = Vec::with_capacity(group.entries().len());
-    for entry in group.entries() {
+    let mut values = Vec::with_capacity(entries.len());
+    for entry in entries {
         let (field, rest) = fields.split_at(1 + entry.size());
         fields = rest;
         values.push(match field[0] {
             0 if field[1..].iter().all(|&b| b == 0) => Value::Missing,
+            2 if entry.tracks_key() && field[1..].iter().all(|&b| b == 0) => Value::MissingKey,
             1 => entry.parse(if entry.size() == 4 { REG_DWORD } else { REG_BINARY }, &field[1..]),
             _ => return Err(ERROR_INVALID_DATA),
         });
@@ -199,8 +223,12 @@ fn decode(group: Group, bytes: &[u8]) -> Result<Snapshot, u32> {
 trait Store {
     fn group(&self) -> Group;
     fn backup(&self) -> Result<Option<Snapshot>, u32>;
-    fn values(&self) -> Result<Snapshot, u32>;
-    fn save(&mut self, backup: Option<Snapshot>) -> Result<(), u32>;
+    fn value(&self, index: usize) -> Result<Value, u32>;
+    fn count(&self) -> usize;
+    fn values(&self, count: usize) -> Result<Snapshot, u32> {
+        (0..count).map(|i| self.value(i)).collect()
+    }
+    fn save(&mut self, expected: Option<&[Value]>, next: Option<&[Value]>) -> Result<(), u32>;
     fn replace(&mut self, index: usize, expected: Value, new: Value) -> Result<(), u32>;
 }
 
@@ -221,53 +249,65 @@ fn retain_dimensions(group: Group, original: &mut [Value], current: &[Value]) {
 
 fn status(store: &impl Store) -> Result<State, u32> {
     let Some(mut original) = store.backup()? else { return Ok(State::Off) };
-    let current = store.values()?;
+    let current = match store.values(original.len()) {
+        Ok(values) => values,
+        Err(rc) => return Ok(State::Unverified(rc)),
+    };
     retain_dimensions(store.group(), &mut original, &current);
-    Ok(if current == store.group().target(&original) { State::On } else { State::Recovery })
+    if current != store.group().target(&original) { return Ok(State::Recovery); }
+    Ok(if original.len() < store.count() { State::Upgrade } else { State::On })
 }
 
 fn stage(store: &mut impl Store, enabled: bool) -> Result<(), u32> {
-    let mut backup = store.backup()?;
-    if !enabled && backup.is_none() { return Ok(()); }
-    let current = store.values()?;
-    if let Some(original) = &mut backup { retain_dimensions(store.group(), original, &current); }
-    let target = store.group().target(backup.as_deref().unwrap_or(&current));
+    let group = store.group();
+    let backup = store.backup()?;
     if enabled {
+        // Extending NBL1 must preserve the first three originals verbatim.
+        // A downgrade must never shrink a snapshot or lose the restore path.
+        let mut original = backup.clone().unwrap_or_default();
+        let start = original.len();
+        let current = store.values(store.count().max(start))?;
         if backup.is_some() {
-            return if current == target { Ok(()) } else { Err(ERROR_RETRY) };
+            retain_dimensions(group, &mut original, &current);
+            if current[..start] != group.target(&original) { return Err(ERROR_RETRY); }
+            if start == current.len() { return Ok(()); }
         }
-        store.save(Some(current.clone()))?;
-        for i in 0..target.len() {
-            if current[i] != target[i] {
-                store.replace(i, current[i], target[i])?;
-            }
+        original.extend_from_slice(&current[start..]);
+        let target = group.target(&original);
+        store.save(backup.as_deref(), Some(&original))?;
+        for (i, &value) in current.iter().enumerate().skip(start) {
+            if value != target[i] { store.replace(i, value, target[i])?; }
         }
     } else if let Some(original) = backup {
-        for i in 0..target.len() {
-            // The two pane records form one preference. Never partially roll
-            // it back if Explorer or the user has since changed either record.
-            if store.group() == Group::NativeExplorer && i >= PANES && current[PANES..] != target[PANES..] {
-                continue;
-            }
-            // Also leave externally deleted or retyped values alone.
-            if current[i] == target[i] && original[i] != target[i] {
+        let target = group.target(&original);
+        let single = if group == Group::NativeExplorer { PANES } else { original.len() };
+        // Do not require read access to values we never changed.
+        for i in 0..single {
+            if original[i] != target[i] && store.value(i)? == target[i] {
                 store.replace(i, target[i], original[i])?;
             }
         }
-        store.save(None)?;
+        // Both pane records represent a single preference. Check both before
+        // restoring either, preserving dimensions and later user choices.
+        if original[single..] != target[single..] {
+            let mut current = target;
+            current[PANES] = store.value(PANES)?;
+            current[SIZER] = store.value(SIZER)?;
+            let mut prior = original.clone();
+            retain_dimensions(group, &mut prior, &current);
+            if current == group.target(&prior) {
+                for i in PANES..=SIZER {
+                    if prior[i] != current[i] { store.replace(i, current[i], prior[i])?; }
+                }
+            }
+        }
+        store.save(Some(&original), None)?;
     }
     Ok(())
 }
 
-/// Read-only for Studio and uninstall checks. Errors never masquerade as absence.
 pub fn state() -> Result<State, u32> {
-    status(&Registry(Group::Machine, None))
-}
-
-/// A readable, valid backup still permits Restore when the interactive user
-/// cannot query a protected policy. It does not prove the policies are active.
-pub fn has_machine_backup() -> bool {
-    matches!(Registry(Group::Machine, None).backup(), Ok(Some(_)))
+    status(&Registry::machine(Group::Machine, None))
 }
 
 /// Only gate enablement. A Windows update may remove the runtime while we
@@ -277,19 +317,28 @@ pub fn runtime_supported() -> bool {
 }
 
 pub fn runtime_state() -> Result<State, u32> {
-    status(&Registry(Group::Runtime, None))
+    status(&Registry::machine(Group::Runtime, None))
 }
 
-pub fn has_runtime_backup() -> bool {
-    matches!(Registry(Group::Runtime, None).backup(), Ok(Some(_)))
+// Predefined HKCU can be cached under the process identity. Resolve it once
+// inside the desktop user's context for both Studio probes and transactions.
+fn with_desktop_user<T>(f: impl FnOnce(HKEY) -> Result<T, u32>) -> Result<T, u32> {
+    if std::env::var_os(crate::reg::SID_ENV).is_some() { return Err(ERROR_ACCESS_DENIED); }
+    let run = || {
+        let mut root = null_mut();
+        let rc = unsafe { RegOpenCurrentUser(KEY_QUERY_VALUE | KEY_WOW64_64KEY, &mut root) };
+        if rc != 0 { return Err(rc); }
+        let key = Key(root);
+        f(key.0)
+    };
+    if crate::proc::elevated() { crate::launch::as_user(run).ok_or(ERROR_ACCESS_DENIED)? } else { run() }
 }
 
-pub fn native_start_state() -> Result<State, u32> {
-    status(&Registry(Group::NativeStart, None))
-}
-
-pub fn native_explorer_state() -> Result<State, u32> {
-    status(&Registry(Group::NativeExplorer, None))
+pub fn native_states() -> (Result<State, u32>, Result<State, u32>) {
+    with_desktop_user(|root| {
+        let read = |group| status(&Registry { group, root, tx: None });
+        Ok((read(Group::NativeStart), read(Group::NativeExplorer)))
+    }).unwrap_or_else(|rc| (Err(rc), Err(rc)))
 }
 
 pub fn change_native_start(enabled: bool) -> Result<(), u32> {
@@ -300,45 +349,61 @@ pub fn change_native_explorer(enabled: bool) -> Result<(), u32> {
     change_user(Group::NativeExplorer, enabled)
 }
 
-/// Only Studio invokes this path. Do not let elevation or a redirected installer
-/// session choose another user's preferences. Always allow a restore after Lite is off.
+/// Neither a trial nor a preview may change Windows settings.
+pub fn eligible() -> bool {
+    !crate::launch::args().skip(1).any(|a| matches!(a.as_str(), "--preview" | "--sandbox"))
+        && crate::ipc::sandbox_config_root().is_none()
+}
+
+/// Always allow a restore after Lite is off. Check the desktop account's
+/// policy using the same root as the preference writes, even under elevation.
 fn change_user(group: Group, enabled: bool) -> Result<(), u32> {
-    if crate::ipc::sandbox_config_root().is_some() || std::env::var_os(crate::reg::SID_ENV).is_some()
-        || crate::launch::args().any(|a| matches!(a.as_str(), "--preview" | "--sandbox")) {
-        return Err(ERROR_ACCESS_DENIED);
-    }
+    if !eligible() { return Err(ERROR_ACCESS_DENIED); }
     let _operation = Operation::acquire().map_err(|_| ERROR_BUSY)?;
-    if enabled && (!crate::win11() || crate::policy::read_shell_policy().no_set_taskbar || state()? != State::On) {
-        return Err(ERROR_ACCESS_DENIED);
-    }
-    let apply = || registry_transaction::run(|tx| stage(&mut Registry(group, Some(tx)), enabled));
-    if crate::proc::elevated() {
-        crate::launch::as_user(apply).ok_or(ERROR_ACCESS_DENIED)?
-    } else {
-        apply()
+    if enabled && crate::install::recovery_pending() { return Err(ERROR_BUSY); }
+    if enabled && (!crate::win11() || !matches!(state()?, State::On | State::Upgrade)) { return Err(ERROR_ACCESS_DENIED); }
+    with_desktop_user(|root| registry_transaction::run(|tx| {
+        let mut reg = Registry { group, root, tx: Some(tx) };
+        if enabled {
+            let (path, name) = crate::policy::TASKBAR_POLICY;
+            let policy = Entry { path: path.strip_prefix(r"HKCU\").ok_or(ERROR_INVALID_DATA)?, name };
+            if !matches!(reg.read(policy)?, Value::Missing | Value::Dword(0)) { return Err(ERROR_ACCESS_DENIED); }
+        }
+        stage(&mut reg, enabled)
+    }))
+}
+
+// Uninstall only needs to know if a backup exists, even if it is malformed.
+// The installer-aware reader resolves the desktop SID for cross-account UAC.
+fn check_backup(group: Group, exists: impl FnOnce(&str, &str) -> Result<bool, u32>) -> Result<(), String> {
+    let hive = if group.machine() { "HKLM" } else { "HKCU" };
+    let entry = group.backup();
+    match exists(&format!(r"{hive}\{}", entry.path), entry.name) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            let row = match group {
+                Group::Machine => crate::t!("Lite mode", "精简模式"),
+                Group::Runtime => crate::t!("Suppress Windows Start and Search", "抑制原生开始菜单和搜索"),
+                Group::NativeStart => crate::t!("Native Start menu", "原生开始菜单减负"),
+                Group::NativeExplorer => crate::t!("Native File Explorer", "原生资源管理器减负"),
+            };
+            Err(crate::tf!("Check “{}” in NativeBar Studio before uninstalling. Select Restore if available.",
+                "卸载前请在 NativeBar Studio 检查“{}”，如可还原请先还原。", row))
+        }
+        Err(rc) => Err(crate::tf!("Cannot check the {} backup ({}). Uninstall stopped.",
+            "无法检查 {} 备份（{}），卸载已停止。", entry.name, rc)),
     }
 }
 
-/// The machine installer may be running under a different UAC account. The
-/// installer-aware reader resolves the desktop SID. Only absence permits removal.
 pub fn native_removal_guard() -> Result<(), String> {
-    let path = format!(r"HKCU\{}", START_BACKUP.path);
-    if crate::reg::value_exists(&path, START_BACKUP.name).unwrap_or(true) {
-        return Err(crate::t!("Restore Windows Start preferences in Studio before uninstalling.", "请先在 Studio 还原原生开始菜单设置，再卸载。").into());
-    }
-    if crate::reg::value_exists(&path, EXPLORER_BACKUP.name).unwrap_or(true) {
-        return Err(crate::t!("Restore File Explorer preferences in Studio before uninstalling.", "请先在 Studio 还原原生资源管理器设置，再卸载。").into());
-    }
-    Ok(())
+    check_backup(Group::NativeStart, crate::reg::value_exists)?;
+    check_backup(Group::NativeExplorer, crate::reg::value_exists)
 }
 
 pub fn removal_guard() -> Result<(), String> {
     native_removal_guard()?;
-    if runtime_state() != Ok(State::Off) {
-        return Err(crate::t!("Restore the ShellAppRuntime setting in NativeBar Studio before uninstalling.", "请先在 NativeBar Studio 还原 ShellAppRuntime 设置，再卸载。").into());
-    }
-    if state() == Ok(State::Off) { return Ok(()); }
-    Err(crate::t!("Restore Lite mode in NativeBar Studio before uninstalling.", "请先在 NativeBar Studio 还原精简设置，再卸载。").into())
+    check_backup(Group::Runtime, crate::reg::value_exists)?;
+    check_backup(Group::Machine, crate::reg::value_exists)
 }
 
 /// Called by the elevated helper. The operation mutex also excludes installation,
@@ -352,19 +417,21 @@ pub fn change_runtime(enabled: bool) -> Result<(), u32> {
 }
 
 fn change_machine(group: Group, enabled: bool) -> Result<(), u32> {
-    if !crate::proc::elevated() { return Err(ERROR_ACCESS_DENIED); }
+    if !eligible() || !crate::proc::elevated() { return Err(ERROR_ACCESS_DENIED); }
     let _operation = Operation::acquire().map_err(|_| ERROR_BUSY)?;
     if enabled && group == Group::Runtime && !runtime_supported() { return Err(ERROR_NOT_SUPPORTED); }
-    registry_transaction::run(|tx| stage(&mut Registry(group, Some(tx)), enabled))
+    registry_transaction::run(|tx| stage(&mut Registry::machine(group, Some(tx)), enabled))
 }
 
-struct Registry(Group, Option<HANDLE>);
+struct Registry { group: Group, root: HKEY, tx: Option<HANDLE> }
 struct Key(HKEY);
 
 // Reserve application exit codes for access failures so the UAC caller can
 // identify the blocked value without passing arbitrary registry paths via IPC.
 const DENIED: u32 = 0x2000_0100;
-const MACHINE_ENTRIES: [Entry; 6] = [BACKUP, POLICIES[0], POLICIES[1], POLICIES[2], RUNTIME_BACKUP, RUNTIME];
+const MACHINE_ENTRIES: [Entry; 8] = [
+    BACKUP, POLICIES[0], POLICIES[1], POLICIES[2], RUNTIME_BACKUP, RUNTIME, POLICIES[3], POLICIES[4],
+];
 
 pub fn denied_value(code: u32) -> Option<&'static str> {
     MACHINE_ENTRIES.get(code.checked_sub(DENIED)? as usize).map(|e| e.name)
@@ -404,41 +471,76 @@ fn open_or_create<K>(
 }
 
 impl Registry {
-    fn open(&self, entry: Entry) -> Result<Option<Key>, u32> {
-        let path = wide(entry.path);
+    fn machine(group: Group, tx: Option<HANDLE>) -> Self {
+        debug_assert!(group.machine());
+        Self { group, root: HKEY_LOCAL_MACHINE, tx }
+    }
+
+    fn open_key(&self, path: &str, rights: u32) -> Result<Key, u32> {
+        let path = wide(path);
         let mut key = null_mut();
-        let access = KEY_WOW64_64KEY | KEY_QUERY_VALUE;
+        let access = KEY_WOW64_64KEY | rights;
         let rc = unsafe {
-            let root = self.0.root();
-            match self.1 {
-                None => RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key),
-                Some(tx) => RegOpenKeyTransactedW(root, path.as_ptr(), 0, access, &mut key, tx, null()),
+            match self.tx {
+                None => RegOpenKeyExW(self.root, path.as_ptr(), 0, access, &mut key),
+                Some(tx) => RegOpenKeyTransactedW(self.root, path.as_ptr(), 0, access, &mut key, tx, null()),
             }
         };
-        match rc {
-            0 => Ok(Some(Key(key))),
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
-            error if self.1.is_some() => Err(entry_error(entry, error)),
-            error => Err(error),
+        if rc == 0 { Ok(Key(key)) } else { Err(rc) }
+    }
+
+    fn open(&self, entry: Entry) -> Result<Option<Key>, u32> {
+        match self.open_key(entry.path, KEY_QUERY_VALUE) {
+            Ok(key) => Ok(Some(key)),
+            Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(None),
+            Err(rc) if self.tx.is_some() => Err(entry_error(entry, rc)),
+            Err(rc) => Err(rc),
         }
     }
 
-    fn writer(&self, entry: Entry) -> Result<Key, u32> {
-        let tx = self.1.ok_or(ERROR_ACCESS_DENIED)?;
-        let open = |path: &str, rights| {
-            let mut key = null_mut();
-            let rc = unsafe { RegOpenKeyTransactedW(self.0.root(), wide(path).as_ptr(), 0,
-                KEY_WOW64_64KEY | rights, &mut key, tx, null()) };
-            if rc == 0 { Ok(Key(key)) } else { Err(rc) }
-        };
+    fn read(&self, entry: Entry) -> Result<Value, u32> {
+        match self.open(entry)? {
+            Some(key) => key.value(entry),
+            None if entry.tracks_key() => Ok(Value::MissingKey),
+            None => Ok(Value::Missing),
+        }
+    }
+
+    fn writer(&self, entry: Entry, expected: Value) -> Result<Key, u32> {
+        let tx = self.tx.ok_or(ERROR_ACCESS_DENIED)?;
+        let open = |path: &str, rights| self.open_key(path, rights);
         let create = |parent: &Key, name: &str, rights| {
             let mut key = null_mut();
+            let mut disposition = 0;
             let rc = unsafe { RegCreateKeyTransactedW(parent.0, wide(name).as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE,
-                KEY_WOW64_64KEY | rights, null(), &mut key, null_mut(), tx, null()) };
-            if rc == 0 { Ok(Key(key)) } else { Err(rc) }
+                KEY_WOW64_64KEY | rights, null(), &mut key, &mut disposition, tx, null()) };
+            if rc != 0 { return Err(rc); }
+            let key = Key(key);
+            if expected == Value::MissingKey && disposition != REG_CREATED_NEW_KEY { return Err(ERROR_RETRY); }
+            Ok(key)
         };
-        open_or_create(entry.path, KEY_QUERY_VALUE | KEY_SET_VALUE, &open, &create)
-            .map_err(|rc| entry_error(entry, rc))
+        let rights = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        if !entry.tracks_key() {
+            open_or_create(entry.path, rights, &open, &create)
+        } else if expected == Value::MissingKey {
+            // We track only the leaf. Never create or take ownership of its ancestors.
+            let (parent, name) = entry.path.rsplit_once('\\').ok_or(ERROR_PATH_NOT_FOUND)?;
+            open(parent, KEY_CREATE_SUB_KEY).and_then(|parent| create(&parent, name, rights))
+        } else {
+            open(entry.path, rights)
+        }.map_err(|rc| entry_error(entry, rc))
+    }
+
+    fn remove_if_empty(&self, entry: Entry, key: Key) -> Result<(), u32> {
+        let tx = self.tx.ok_or(ERROR_ACCESS_DENIED)?;
+        let (mut children, mut values) = (0, 0);
+        let rc = unsafe { RegQueryInfoKeyW(key.0, null_mut(), null_mut(), null(), &mut children, null_mut(),
+            null_mut(), &mut values, null_mut(), null_mut(), null_mut(), null_mut()) };
+        if rc != 0 { return Err(rc); }
+        if !entry.can_remove(children, values) { return Ok(()); }
+        drop(key);
+        let rc = unsafe { RegDeleteKeyTransactedW(self.root, wide(entry.path).as_ptr(), KEY_WOW64_64KEY, 0, tx, null()) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
     }
 }
 
@@ -478,39 +580,44 @@ impl Key {
 }
 
 impl Store for Registry {
-    fn group(&self) -> Group { self.0 }
+    fn group(&self) -> Group { self.group }
+    fn count(&self) -> usize {
+        if self.group == Group::Machine && !crate::win11() { LEGACY } else { self.group.entries().len() }
+    }
 
     fn backup(&self) -> Result<Option<Snapshot>, u32> {
-        let backup = self.0.backup();
+        let backup = self.group.backup();
         let Some(key) = self.open(backup)? else { return Ok(None) };
         match key.read(backup.name)? {
             None => Ok(None),
-            Some((REG_BINARY, bytes)) => decode(self.0, &bytes).map(Some),
+            Some((REG_BINARY, bytes)) => decode(self.group, &bytes).map(Some),
             Some(_) => Err(ERROR_INVALID_DATA),
         }
     }
 
-    fn values(&self) -> Result<Snapshot, u32> {
-        let mut values = vec![Value::Missing; self.0.entries().len()];
-        for (&entry, value) in self.0.entries().iter().zip(&mut values) {
-            if let Some(key) = self.open(entry)? {
-                *value = key.value(entry)?;
-            }
-        }
-        Ok(values)
+    fn value(&self, index: usize) -> Result<Value, u32> {
+        self.read(self.group.entries()[index])
     }
 
-    fn save(&mut self, backup: Option<Snapshot>) -> Result<(), u32> {
-        let bytes = backup.as_ref().map(|v| encode(self.0, v)).transpose()?;
-        let entry = self.0.backup();
-        self.writer(entry)?.write(entry.name, REG_BINARY, bytes.as_deref()).map_err(|rc| entry_error(entry, rc))
+    fn save(&mut self, expected: Option<&[Value]>, next: Option<&[Value]>) -> Result<(), u32> {
+        let prior = expected.map(|v| encode(self.group, v)).transpose()?;
+        let bytes = next.map(|v| encode(self.group, v)).transpose()?;
+        let entry = self.group.backup();
+        let key = self.writer(entry, Value::Missing)?;
+        // Compare on the writable handle, just as we do for individual settings.
+        let expected = prior.as_deref().map(|b| (REG_BINARY, b));
+        let actual = key.read(entry.name)?;
+        if actual.as_ref().map(|(ty, b)| (*ty, b.as_slice())) != expected { return Err(ERROR_RETRY); }
+        key.write(entry.name, REG_BINARY, bytes.as_deref()).map_err(|rc| entry_error(entry, rc))
     }
 
     fn replace(&mut self, index: usize, expected: Value, new: Value) -> Result<(), u32> {
-        let entry = self.0.entries()[index];
-        let key = self.writer(entry)?;
+        let entry = self.group.entries()[index];
+        let key = self.writer(entry, expected)?;
+        let expected = if expected == Value::MissingKey { Value::Missing } else { expected };
         if key.value(entry)? != expected { return Err(ERROR_RETRY); }
         match new {
+            Value::MissingKey => key.write(entry.name, REG_DWORD, None).and_then(|_| self.remove_if_empty(entry, key)),
             Value::Missing => key.write(entry.name, REG_DWORD, None),
             Value::Dword(n) => key.write(entry.name, REG_DWORD, Some(&n.to_le_bytes())),
             Value::Panes(b) => key.write(entry.name, REG_BINARY, Some(&b)),
@@ -571,11 +678,12 @@ mod tests {
         original: Option<Snapshot>,
         live: Snapshot,
         remaining: usize,
+        denied: Option<usize>,
     }
 
     impl Sim {
         fn new(live: impl Into<Snapshot>) -> Self {
-            Self { group: Group::Machine, original: None, live: live.into(), remaining: usize::MAX }
+            Self { group: Group::Machine, original: None, live: live.into(), remaining: usize::MAX, denied: None }
         }
 
         fn tick(&mut self) -> Result<(), u32> {
@@ -594,11 +702,15 @@ mod tests {
 
     impl Store for Sim {
         fn group(&self) -> Group { self.group }
+        fn count(&self) -> usize { self.live.len() }
         fn backup(&self) -> Result<Option<Snapshot>, u32> { Ok(self.original.clone()) }
-        fn values(&self) -> Result<Snapshot, u32> { Ok(self.live.clone()) }
-        fn save(&mut self, backup: Option<Snapshot>) -> Result<(), u32> {
+        fn value(&self, index: usize) -> Result<Value, u32> {
+            if self.denied == Some(index) { Err(ERROR_ACCESS_DENIED) } else { Ok(self.live[index]) }
+        }
+        fn save(&mut self, expected: Option<&[Value]>, next: Option<&[Value]>) -> Result<(), u32> {
             self.tick()?;
-            self.original = backup.map(|values| decode(self.group, &encode(self.group, &values)?)).transpose()?;
+            assert_eq!(self.original.as_deref(), expected);
+            self.original = next.map(|v| decode(self.group, &encode(self.group, v)?)).transpose()?;
             Ok(())
         }
         fn replace(&mut self, index: usize, expected: Value, new: Value) -> Result<(), u32> {
@@ -607,6 +719,122 @@ mod tests {
             self.tick()?;
             self.live[index] = new;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn only_remove_an_owned_empty_shell_key() {
+        for entry in &POLICIES[LEGACY..] {
+            assert!(entry.can_remove(0, 0));
+            assert!(!entry.can_remove(0, 1));
+            assert!(!entry.can_remove(1, 0));
+        }
+        for entry in &POLICIES[..LEGACY] { assert!(!entry.can_remove(0, 0)); }
+        assert!(!RUNTIME.can_remove(0, 0));
+        assert!(!BACKUP.can_remove(0, 0));
+    }
+
+    #[test]
+    fn legacy_can_restore_without_reading_new_entries_or_extend_atomically() {
+        let mut s = Sim::new([Missing, Dword(7), Missing]);
+        s.transaction(true, 5).unwrap();
+        s.live.extend([Dword(8), MissingKey]);
+        assert_eq!(status(&s), Ok(State::Upgrade));
+        let mut old = s.clone();
+        old.denied = Some(3);
+        assert_eq!(old.transaction(true, 4), Err(ERROR_ACCESS_DENIED));
+        old.transaction(false, 5).unwrap();
+        assert_eq!(old.live, [Missing, Dword(7), Missing, Dword(8), MissingKey]);
+        let prior = s.clone();
+        for n in 0..4 {
+            assert_eq!(s.transaction(true, n), Err(ERROR_ACCESS_DENIED));
+            assert_eq!(s, prior);
+        }
+        s.transaction(true, 4).unwrap();
+        assert_eq!(s.live, TARGET);
+        assert_eq!(status(&s), Ok(State::On));
+        s.transaction(true, 1).unwrap();
+        s.transaction(false, 7).unwrap();
+        assert_eq!(s.live, old.live);
+        let mut changed = prior;
+        changed.live[0] = Dword(0);
+        assert_eq!(status(&changed), Ok(State::Recovery));
+        assert_eq!(changed.transaction(true, 7), Err(ERROR_RETRY));
+    }
+
+    #[test]
+    fn extended_snapshot_validates_presence_tags_and_recovers_at_every_write() {
+        let original = [Missing, Missing, Missing, MissingKey, Missing];
+        let bytes = encode(Group::Machine, &original).unwrap();
+        assert_eq!(&bytes[..4], b"NBL2");
+        assert_eq!(bytes.len(), 61);
+        assert_eq!(decode(Group::Machine, &bytes).unwrap(), original);
+        for i in 0..bytes.len() {
+            let mut bad = bytes.clone();
+            bad[i] ^= 1;
+            assert_eq!(decode(Group::Machine, &bad), Err(ERROR_INVALID_DATA));
+        }
+        for (index, tag) in [(4, 2), (19, 3), (20, 1)] {
+            let mut bad = bytes[..29].to_vec();
+            bad[index] = tag;
+            bad.extend(Sha256::digest(&bad));
+            assert_eq!(decode(Group::Machine, &bad), Err(ERROR_INVALID_DATA));
+        }
+        let mut s = Sim::new(original);
+        for enabled in [true, false] {
+            let prior = s.clone();
+            for n in 0..7 {
+                assert_eq!(s.transaction(enabled, n), Err(ERROR_ACCESS_DENIED));
+                assert_eq!(s, prior);
+            }
+            s.transaction(enabled, 7).unwrap();
+        }
+        assert_eq!(s, Sim::new(original));
+        s.live[4] = Other;
+        assert_eq!(s.transaction(true, 7), Err(ERROR_INVALID_DATA));
+        assert!(s.original.is_none());
+        s.live[4] = Dword(0);
+        s.transaction(true, 7).unwrap();
+        s.live[3] = Dword(1);
+        s.transaction(false, 7).unwrap();
+        assert_eq!(s.live, [Missing, Missing, Missing, Dword(1), Dword(0)]);
+    }
+
+    #[test]
+    fn restore_only_requires_access_to_owned_values_and_their_pane_partner() {
+        let mut s = Sim::new([Dword(1), Missing, Missing]);
+        s.transaction(true, 5).unwrap();
+        s.denied = Some(0);
+        assert_eq!(status(&s), Ok(State::Unverified(ERROR_ACCESS_DENIED)));
+        s.transaction(false, 5).unwrap();
+        assert_eq!(s.live, [Dword(1), Missing, Missing]);
+        assert_eq!(status(&s), Ok(State::Off));
+
+        let mut s = Sim { group: Group::NativeExplorer, ..Sim::new([Missing; 7]) };
+        s.transaction(true, 9).unwrap();
+        s.denied = Some(SIZER);
+        let prior = s.clone();
+        assert_eq!(s.transaction(false, 9), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(s, prior);
+        s.denied = None;
+        s.transaction(false, 9).unwrap();
+        assert_eq!(s.live, [Missing; 7]);
+    }
+
+    #[test]
+    fn removal_checks_only_the_correct_backup_and_fails_closed() {
+        for (group, hive, name) in [
+            (Group::Machine, "HKLM", "Original"), (Group::Runtime, "HKLM", "RuntimeStart"),
+            (Group::NativeStart, "HKCU", "NativeStart"), (Group::NativeExplorer, "HKCU", "NativeExplorer"),
+        ] {
+            let check = |result| check_backup(group, |path, value| {
+                assert_eq!(path, format!(r"{hive}\SOFTWARE\NativeBar\LiteMode"));
+                assert_eq!(value, name);
+                result
+            });
+            assert!(check(Ok(false)).is_ok());
+            assert!(check(Ok(true)).unwrap_err().contains("Restore"));
+            assert!(check(Err(ERROR_ACCESS_DENIED)).unwrap_err().contains(name));
         }
     }
 
@@ -628,7 +856,7 @@ mod tests {
     #[test]
     fn runtime_uses_one_independent_machine_value_and_recovers_after_each_failure() {
         let group = Group::Runtime;
-        assert_eq!(group.root(), HKEY_LOCAL_MACHINE);
+        assert!(group.machine());
         assert_eq!(group.backup().path, BACKUP.path);
         assert_eq!(group.backup().name, "RuntimeStart");
         let [entry] = group.entries() else { panic!("one fixed runtime setting") };
@@ -681,7 +909,7 @@ mod tests {
     #[test]
     fn explorer_has_its_own_record_and_rolls_back_every_interrupted_write() {
         let group = Group::NativeExplorer;
-        assert_eq!(group.root(), HKEY_CURRENT_USER);
+        assert!(!group.machine());
         assert_eq!(group.backup().name, "NativeExplorer");
         assert_eq!(EXPLORER_PREFS.map(|e| e.name), [
             "LaunchTo", "ShowRecent", "ShowFrequent", "ShowCloudFilesInQuickAccess",
@@ -770,8 +998,8 @@ mod tests {
 
     #[test]
     fn optional_start_uses_a_separate_user_record_and_preserves_existing_opt_outs() {
-        assert_eq!(Group::NativeStart.root(), HKEY_CURRENT_USER);
-        assert_eq!(Group::Machine.root(), HKEY_LOCAL_MACHINE);
+        assert!(!Group::NativeStart.machine());
+        assert!(Group::Machine.machine());
         assert_eq!(Group::Machine.magic(), b"NBL1");
         assert_eq!(START_PREFS.map(|e| e.name), ["ShowRecentSection", "ShowRecentList", "Start_IrisRecommendations"]);
         let original = [Missing, Missing, Dword(0)];
@@ -816,7 +1044,7 @@ mod tests {
 
     #[test]
     fn repeated_requests_preserve_the_first_snapshot() {
-        for values in [[Missing; 3], [Dword(1), Dword(0), Dword(u32::MAX)], TARGET] {
+        for values in [[Missing; 3], [Dword(1), Dword(0), Dword(u32::MAX)], [Dword(1), Dword(1), Dword(0)]] {
             let mut store = Sim::new(values);
             assert_eq!(status(&store), Ok(State::Off));
             store.transaction(false, 1).unwrap();

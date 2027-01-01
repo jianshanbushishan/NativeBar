@@ -129,6 +129,7 @@ pub(crate) unsafe fn hide_preview() {
     PV_AWAY.set(0);
     PV_HOLD.set(PreviewHold::Hover);
     if was_open {
+        crate::paint::panel_closed();
         if prev_bar.is_null() { crate::fullscreen::keep_bar_awake(); } else { crate::second::keep_bar_awake(prev_bar); }
     }
 }

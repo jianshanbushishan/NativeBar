@@ -45,19 +45,35 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
         Some(badge_col),
         None,
     );
-    let mem_mb = state.view().live.mem_mb;
-    let mem_suffix = if mem_mb > 0.1 { format!(" · {mem_mb:.1} MB") } else { String::new() };
-    let status = if state.failed_save() {
+    let live = &state.view().live;
+    let show_memory = !state.failed_save() && state.pending_save.is_none() && (alive || live.remaining.is_some());
+    let mut status = if state.failed_save() {
         t!("Unsaved changes", "修改尚未保存").to_string()
     } else if state.pending_save.is_some() {
         t!("Saving…", "正在保存…").to_string()
-    } else if let Some(rem) = state.view().live.remaining {
-        tf!("Sandbox trial: {:02}:{:02}{}", "沙盒试用剩余 {:02}:{:02}{}", rem / 60, rem % 60, mem_suffix)
+    } else if let Some(rem) = live.remaining {
+        tf!("Sandbox trial: {:02}:{:02}", "沙盒试用剩余 {:02}:{:02}", rem / 60, rem % 60)
     } else if alive {
-        format!("{}{mem_suffix}", t!("Auto-recovery active", "自动保护运行中"))
+        t!("Auto-recovery active", "自动保护运行中").to_string()
     } else {
         t!("Recovery paused", "保护已暂停").to_string()
     };
+    if show_memory {
+        let width = row.remaining().w();
+        let mut append = |label: String| {
+            let candidate = format!("{status} · {label}");
+            if ctx.cv.measure(&candidate, m.font_caption, 550, 0, false).0 <= width {
+                status = candidate;
+            }
+        };
+        if let Some(private) = live.memory.private_mib {
+            append(tf!("Private WS {private:.1} MiB", "私有驻留 {private:.1} MiB"));
+        }
+        let total = live.memory.total_mib;
+        if total > 0.0 {
+            append(tf!("Total WS {total:.1} MiB", "总工作集 {total:.1} MiB"));
+        }
+    }
     if !alive && state.view().live.remaining.is_none() {
         let rem_area = row.remaining();
         let en_lbl = t!("Enable", "开启保护");
@@ -66,8 +82,8 @@ pub(super) fn draw_safety_footer(state: &mut StudioState, ctx: &mut UiCtx<'_>, r
         let (tw, _) = ctx.cv.measure(&status, m.font_caption, 550, 0, false);
         let (txt_r, act_r) = rem_area.split_left((tw + m.px(8)).min((rem_area.w() - en_w - m.px(8)).max(0)), m.px(8));
         ctx.cv.text(&status, txt_r, m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Left, false);
-        state.bind(33, StudioAction::StartWatchdog);
-        draw_button(ctx, 33, act_r.split_left(en_w, 0).0, en_lbl, ButtonKind::Subtle, true);
+        let enabled = state.bind_watchdog(33);
+        draw_button(ctx, 33, act_r.split_left(en_w, 0).0, en_lbl, ButtonKind::Subtle, enabled);
     } else {
         ctx.cv.text(&status, row.remaining(), m.font_caption, 550, ctx.tok.ink_secondary, TextAlign::Left, false);
     }

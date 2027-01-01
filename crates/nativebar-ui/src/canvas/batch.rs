@@ -90,7 +90,13 @@ impl D2dCanvas {
     /// Release the surface and text layouts when the host window closes.
     pub fn release_cached_target() {
         // A host may itself be thread-local and outlive this thread's engine.
-        let _ = VEC_ENGINE.try_with(|kept| kept.borrow_mut().0 = None);
+        let _ = VEC_ENGINE.try_with(|kept| {
+            if let Ok(mut slot) = kept.try_borrow_mut() { slot.0 = None; }
+        });
+        // Measurements and immediate fallback labels use separate GDI fonts.
+        let _ = FONTS.try_with(|slot| {
+            if let Ok(mut fonts) = slot.try_borrow_mut() { *fonts = FontCache::new(); }
+        });
     }
 
     pub(super) fn batch_label(
@@ -144,7 +150,9 @@ mod tests {
             let expected = if (32..96).contains(&(i % 128)) { [17, 34, 51] } else { [0; 3] };
             assert_eq!(&p[..3], &expected);
         }
+        assert!(!FONTS.with_borrow_mut(|f| f.get("Segoe UI", 16, 400)).is_null());
         D2dCanvas::release_cached_target();
+        assert!(FONTS.with_borrow(|f| f.map.is_empty()));
         assert!(VEC_ENGINE.with_borrow(|slot| slot.0.is_none()));
     }
 }

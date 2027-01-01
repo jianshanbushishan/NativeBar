@@ -236,6 +236,7 @@ pub(super) unsafe fn hide_tip(bar: HWND) {
         set_tip_transparent(tw, false);
         if IsWindowVisible(tw) != 0 {
             ShowWindow(tw, SW_HIDE);
+            crate::paint::panel_closed();
         }
     }
 }

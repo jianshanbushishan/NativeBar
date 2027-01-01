@@ -21,10 +21,11 @@ impl FrameBuf {
     pub(crate) const EMPTY: Self = Self { dc: null_mut(), bmp: null_mut(), bits: null_mut(), w: 0, h: 0, dib: false };
 }
 
-/// Keep small surfaces hot. A 4K bar at 200% has a 1.4 MiB scratch DIB.
+/// Keep sub-256 KiB surfaces hot. A 1080p bar at 100% already uses
+/// 360 KiB per monitor, and a 4K bar at 200% uses 1.4 MiB.
 pub(super) fn release_large_dib(slot: &Cell<FrameBuf>) -> bool {
     let f = slot.get();
-    if !f.dib || f.w.saturating_mul(f.h) < 128 * 1024 { return false; }
+    if !f.dib || f.w.saturating_mul(f.h) < 64 * 1024 { return false; }
     unsafe { slot.replace(FrameBuf::EMPTY).release(); }
     true
 }

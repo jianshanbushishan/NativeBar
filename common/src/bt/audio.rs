@@ -90,10 +90,20 @@ fn connected_topo_ids(end: &IMMDevice) -> Vec<String> {
     ids
 }
 
+// Balance S_OK and S_FALSE after the last endpoint is dropped, including early returns.
+// RPC_E_CHANGED_MODE leaves an existing STA owned by the caller.
+struct Apartment(bool);
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 { unsafe { windows::Win32::System::Com::CoUninitialize() }; }
+    }
+}
+
 /// Returns active Bluetooth audio endpoints with friendly name, interface name, container ID, and topology device ID.
 pub fn active_audio_endpoints() -> Vec<AudioEndpoint> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _apartment = Apartment(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
         let Ok(all) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
             return Vec::new();
         };
@@ -142,7 +152,7 @@ fn try_ks_on_matches(all: &IMMDeviceEnumerator, mac: &str, name: &str, container
 ///    waits briefly for Windows to bind audio endpoints, and retries `KSPROPERTY_ONESHOT_RECONNECT`.
 pub fn toggle_audio_connection(mac: &str, name: &str, container_id: Option<u128>, connect: bool) -> ConnectOutcome {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _apartment = Apartment(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
     }
     let enumerator = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
     let (mut matched, mut accepted) = enumerator

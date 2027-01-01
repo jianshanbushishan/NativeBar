@@ -332,17 +332,17 @@ function Invoke-NativeBarDeployment($dir, $payload, $remove, $folder) {
     if ($remove) {
         $backups = Get-NativeBarLiteBackups CurrentUser
         if ($backups -contains 'NativeStart') {
-            throw 'Restore Windows Start preferences in NativeBar Studio before uninstalling.'
+            throw 'Check "Native Start menu" in NativeBar Studio before uninstalling. Select Restore if available.'
         }
         if ($backups -contains 'NativeExplorer') {
-            throw 'Restore File Explorer preferences in NativeBar Studio before uninstalling.'
+            throw 'Check "Native File Explorer" in NativeBar Studio before uninstalling. Select Restore if available.'
         }
         $machineBackups = Get-NativeBarLiteBackups LocalMachine
         if ($machineBackups -contains 'RuntimeStart') {
-            throw 'Restore ShellAppRuntime Start and Search settings in NativeBar Studio before uninstalling.'
+            throw 'Check "Suppress Windows Start and Search" in NativeBar Studio before uninstalling. Select Restore if available.'
         }
         if ($machineBackups -contains 'Original') {
-            throw 'Restore Lite mode in NativeBar Studio before uninstalling.'
+            throw 'Check "Lite mode" in NativeBar Studio before uninstalling. Select Restore if available.'
         }
     }
     Initialize-NativeBarWindows

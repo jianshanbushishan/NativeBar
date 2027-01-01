@@ -65,7 +65,7 @@ mod tests;
 pub(crate) use dialogs::ask_color;
 pub(crate) use save::{READY as SAVE_READY, TIMER as SAVE_TIMER, apply as apply_settings};
 pub(crate) use wnd::{
-    bar_settings, can_reclaim, defer_trial_stop, finish_save, has_window, hide_bar_pomo, invalidate, is_hwnd,
+    bar_settings, can_release_frames, defer_trial_stop, finish_save, has_window, hide_bar_pomo, invalidate, is_hwnd,
     is_open, open_studio_at, refresh_live, saving, tray_changed,
 };
 
@@ -262,6 +262,7 @@ pub(super) struct StudioState {
     pub(super) location_input: String,
     login_task: pillar_system::LoginTask,
     modes: crate::modes::Snapshot,
+    system_polling: bool,
     mode_tip: Option<windows_modes::Tip>,
     pending_save: Option<save::Pending>,
     model: Option<view::StudioViewModel>,
@@ -323,6 +324,7 @@ impl StudioState {
             location_input: String::new(),
             login_task: pillar_system::LoginTask::default(),
             modes: crate::modes::Snapshot::default(),
+            system_polling: false,
             mode_tip: None,
             pending_save: None,
             model: None,
@@ -353,6 +355,16 @@ impl StudioState {
             pending_scroll_anchor: None,
             anchor_tops: Vec::new(),
         }
+    }
+
+    fn can_start_watchdog(&self) -> bool {
+        !self.modes.busy() && self.view().live.remaining.is_none()
+    }
+
+    fn bind_watchdog(&mut self, id: u32) -> bool {
+        let enabled = self.can_start_watchdog();
+        if enabled { self.bind(id, StudioAction::StartWatchdog); }
+        enabled
     }
 
     pub(super) fn bind(&mut self, id: u32, act: StudioAction) {
@@ -526,8 +538,8 @@ fn draw_contents(state: &mut StudioState, ctx: &mut UiCtx<'_>) {
             ctx.cv.round_box(bot_r, m.radius_card, Some(ctx.tok.bg_card), Some((ctx.tok.warn, 1.2)));
             let mut bc = FlexCol::new(bot_r.inset(m.px(10), m.px(8)), m.px(6));
             ctx.cv.text(t!("Recovery paused", "保护已暂停"), bc.next(m.px(18)), m.font_caption, 650, ctx.tok.warn, TextAlign::Left, false);
-            state.bind(5, StudioAction::StartWatchdog);
-            draw_button(ctx, 5, bc.next(m.px(26)), t!("Enable", "开启保护"), ButtonKind::Primary, true);
+            let enabled = state.bind_watchdog(5);
+            draw_button(ctx, 5, bc.next(m.px(26)), t!("Enable", "开启保护"), ButtonKind::Primary, enabled);
         }
     }
 
@@ -751,7 +763,7 @@ pub(crate) fn render_studio_png(style: Style, scale: f32, pillar: usize, lang: i
         view.lang = lang;
         view.tokens = tok;
         view.live.alive = true;
-        view.live.mem_mb = 6.8;
+        view.live.memory = nativebar_common::proc::WorkingSet { total_mib: 57.8, private_mib: Some(6.8) };
         let frame = nativebar_ui::render_offscreen(&tok, w, h, None, None, |ctx| {
             render_studio(&mut state, ctx);
         });

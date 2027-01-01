@@ -26,14 +26,20 @@ thread_local! {
 fn detach_active() -> HWND {
     unsafe { unfocused_unwatch() };
     let h = FH.replace(null_mut());
+    crate::panel_ime::forget(h);
     reset_start_wheel();
     unsafe { close_pin_group(h, true); cancel_pin_drag(true); }
     draw::release_canvas();
+    if !h.is_null() { crate::login_trace::event("panel-close"); crate::paint::panel_closed(); }
     START_HW.store(0, Release);
     match FLY.replace(None) {
         Some(Kind::Start) => start_closed(),
-        Some(Kind::Notes) if !h.is_null() => unsafe { KillTimer(h, notes_panel::UNDO_TIMER); },
-        Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
+        Some(Kind::Notes) => {
+            if !h.is_null() { unsafe { KillTimer(h, notes_panel::UNDO_TIMER); } }
+            // FH has already been detached. WM_NCDESTROY only handles external closes.
+            notes_panel::on_close();
+        }
+        Some(Kind::Menu) => menus::release_menu(),
         _ => {}
     }
     FLY_HW.store(0, Release);
@@ -118,7 +124,10 @@ pub(super) unsafe fn kill_ghost() {
 
 pub(super) fn forget_ghost() {
     GHOST.set((null_mut(), 0, (0, 0)));
-    CAL_FADE.take();
+    // The calendar left CANVAS before detach_active could schedule cleanup.
+    if CAL_FADE.take().is_some_and(|canvas| !canvas.dc.is_null()) {
+        crate::residency::after_burst();
+    }
 }
 
 const OPEN_MS: u64 = 150;
@@ -289,6 +298,7 @@ pub fn toggle_click(k: Kind) {
 
 pub(super) fn start_closed() {
     app_search::close_search();
+    start_bento::invalidate_cache();
     close_start_icons();
     crate::residency::after_burst();
     start_changed();

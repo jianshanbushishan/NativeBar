@@ -10,7 +10,7 @@
 
 ## What's included
 
-This repository builds a focused, ultra-lightweight taskbar suite consisting of 5 Rust crates (~7 MB native Win32 — zero Electron, zero .NET, zero WebView2):
+NativeBar uses five Rust crates and native Win32, with no Electron, .NET or WebView2 dependency. In an [earlier idle benchmark](docs/design/winrust-idle-results.zh.md), the main process averaged 6.90 MiB of private resident memory. Usage varies with display settings, loaded components and open panels.
 
 - **`NativeBar`** (`apps/bar`): native Win32 taskbar replacement.
   - **Flexible placement**: bottom, top, left, or right screen edge; full-width bar or floating dock; smart auto-hide (hide only when overlapped by a window); per-monitor taskbars.
@@ -107,6 +107,9 @@ If Setup reports an interruption, sign in as the same desktop user and choose re
 
 ## Studio settings and trials
 
+- The footer shows NativeBar’s private working set first and, when space permits, the total working set including shared pages. Both figures are in MiB and include the open Studio window. They exclude the watchdog. If private memory is unavailable, only the total appears.
+- Start loads visible pin icons on its home page. Search, All apps and app context menus request the full catalog in the background. Menu commands can be unavailable while checks run. Panels attach the input method for text entry. Its components may remain loaded after editing.
+- For a one-time local diagnostic, create an empty `%LOCALAPPDATA%\NativeBar\trace-next-login.flag` file. The next standard-user NativeBar launch consumes it and writes `login-*.csv` in the same directory for five minutes. It records the Start suppression setting status, process names from a fixed shell list, IDs, parent IDs, creation times, working sets, thread counts, panel events and heap reclamation. No titles, typed text or note contents are logged. Zero denotes an unavailable counter. A parent PID alone cannot identify the requester of a brokered activation.
 - During a Studio session, `Ctrl+Z` restores up to 12 successful configuration edits.
 - The clock follows Windows by default. Toggling seconds changes only NativeBar.
 - Trial settings, tasks and focus counts use a separate profile. Windows taskbar pins are read-only during trials. Pins with no shortcut file may be absent. After sleep, overdue tasks keep their original reminder time and the focus timer accounts for elapsed time.
@@ -117,9 +120,15 @@ Open **NativeBar Studio → System → Windows modes**. Lite mode is off by defa
 
 **Lite mode** requires administrator approval and affects all users. For a per-user installation, approve UAC with the installing account. It disables the [Windows Search interface](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#disablesearch), [File Explorer window preloading](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-fileexplorer#disablefileexplorerprelaunch) and [Widgets](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests). Policy support varies by build. Search requires Windows 11 22H2 or later and preloading requires 24H2 build 26100.8099 or later. NativeBar leaves WebView2 and input services installed and does not force system processes to exit. Some processes may still run.
 
-Both Enable and Restore request elevation. Windows decides whether to show a UAC prompt. If Windows blocks elevation (5), ask your administrator to check the elevation policy. **Read access restricted** means your account can read the backup but cannot verify all policies. **Restore** remains available.
+On Windows 11, Lite mode also writes two DWORD values under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` for all users. `StartMenu\PrelaunchOverride=0` aims to limit Start preloading. `ImmersiveShell\Launcher\AllowAutoAppRestartOnCrash=0` aims to limit automatic restarts after a crash and may also affect Windows Search. Results vary by build. Windows 10 keeps the original three policies only.
 
-The first change commits all three policies together with their previous values in `HKLM\SOFTWARE\NativeBar\LiteMode`. **Restore** on the Lite mode row reinstates those values, including absence, while preserving subsequent external changes. Restore before uninstalling.
+If Studio shows **3 of 5 applied** after an upgrade, select **Update** to back up and apply the two new settings. You can also keep the original three or select **Restore** to undo just those three.
+
+Enable, Update and Restore request elevation. Windows decides whether to show a UAC prompt. If Windows blocks elevation (5), ask your administrator to check the elevation policy. **Read access restricted** means your account can read the backup but cannot verify all settings. **Restore** remains available.
+
+**Check backup** means Studio could not read or validate the original settings. NativeBar keeps the backup and blocks changes to that row and uninstallation. Check access to the original account and its backup before retrying. Do not delete the record to clear the warning.
+
+Lite mode saves the original values in `HKLM\SOFTWARE\NativeBar\LiteMode` in the same transaction as the changes. **Restore** on the Lite mode row restores all backed-up settings together, including previously absent values, and preserves subsequent external changes. For the two new settings, NativeBar removes a key it created only if the key is still empty after restoring its value. Restore before uninstalling.
 
 **Native Start menu** is an optional Windows 11 setting, off by default. With Lite mode on, select **Enable** on that row without an additional UAC prompt. It hides the [Recommended or Recent section](https://www.elevenforum.com/t/add-or-remove-recommended-section-on-start-menu-in-windows-11.21508/), [recently added apps](https://www.elevenforum.com/t/add-or-remove-recently-added-apps-on-start-menu-in-windows-11.1157/) and [personalized tips](https://winhancesoftware.org/docs/features/customizations/start-menu/) for your account where supported by the Windows build and Start layout. NativeBar Start and recent file preferences for File Explorer and Jump Lists stay unchanged. This does not prevent `StartMenuExperienceHost.exe` from preloading or guarantee memory savings.
 
@@ -129,7 +138,9 @@ Both options apply only to your account. Their separate backups are `NativeStart
 
 **Suppress Windows Start and Search** appears below the two Lite mode preferences. It defaults to off, requires administrator approval and affects all users. Enabling or restoring Lite mode leaves this switch unchanged. Select **Restore** on this row before uninstalling.
 
-This experiment is available on Windows 11 systems with `ShellAppRuntime.exe`. It uses the undocumented `SuppressStartMenu` setting to discourage the runtime from launching Windows Start and Search the next time it starts. Results vary by Windows build. Explorer can still launch both processes, and NativeBar does not terminate them.
+This experiment is available on Windows 11 systems with `ShellAppRuntime.exe`. It uses the undocumented `SuppressStartMenu` setting to discourage the runtime from launching Windows Start and Search the next time it starts. Results vary by Windows build. Explorer can still launch both processes, and NativeBar does not terminate them. **Configured** confirms the setting.
+
+**Check after signing back in.** Reopen Studio. With Lite mode fully enabled or **Suppress Windows Start and Search** configured, Studio checks for Windows Start and Search UI processes in this session when it opens or a mode changes. It lists any it finds at the bottom of Windows modes. An absent notice does not prove that Windows blocked a launch.
 
 ## NativeBar permissions
 

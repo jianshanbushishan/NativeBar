@@ -9,10 +9,20 @@ use windows::{
     core::{BSTR, HSTRING},
 };
 
-/// Connects to a namespace (`root\WMI`, `root\cimv2`). The calling thread gets COM (MTA) if it has none yet.
+// Keep COM alive until the query and all returned interfaces have been dropped.
+struct Apartment(bool);
+
+impl Apartment {
+    fn enter() -> Self { Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok()) }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 { unsafe { windows::Win32::System::Com::CoUninitialize() }; }
+    }
+}
 fn connect(ns: &str) -> Option<IWbemServices> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // already initialised (any model) is fine
         let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
         let svc = loc.ConnectServer(&BSTR::from(ns), &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None).ok()?;
         CoSetProxyBlanket(&svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, None, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).ok()?;
@@ -37,6 +47,7 @@ fn get(o: &IWbemClassObject, prop: &str) -> Option<VARIANT> {
 
 /// One integer property of the first object the query returns.
 pub fn int(ns: &str, wql: &str, prop: &str) -> Option<i32> {
+    let _apartment = Apartment::enter();
     let value = get(&first(&connect(ns)?, wql)?, prop)?;
     variant_i32(&value)
 }
@@ -67,6 +78,7 @@ fn variant_string(value: &VARIANT) -> Option<String> {
 
 /// One string property of the first object the query returns (None when it is NULL, e.g. no access).
 pub fn string(ns: &str, wql: &str, prop: &str) -> Option<String> {
+    let _apartment = Apartment::enter();
     let value = get(&first(&connect(ns)?, wql)?, prop)?;
     variant_string(&value)
 }
@@ -84,6 +96,7 @@ fn put(o: &IWbemClassObject, name: &str, vt: VARENUM, val: i32) -> Option<()> {
 /// WmiMonitorBrightnessMethods.WmiSetBrightness on the first panel. false = no such panel.
 pub fn set_brightness(level: u8) -> bool {
     (|| unsafe {
+        let _apartment = Apartment::enter();
         let svc = connect(r"root\WMI")?;
         let inst = first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods")?;
         let path = variant_string(&get(&inst, "__PATH")?)?;

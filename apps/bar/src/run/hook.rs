@@ -16,6 +16,9 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
+        if down0 && !matches!(k.vkCode as u16, VK_ESCAPE | VK_LWIN | VK_RWIN | 0xE8) {
+            crate::panel_ime::before_key();
+        }
         if k.flags & LLKHF_INJECTED == 0 {
             if down0 {
                 crate::lang::wake_on_input();

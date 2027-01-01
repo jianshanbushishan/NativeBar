@@ -119,6 +119,30 @@ pub fn mark_menu(on: usize) {
     unsafe { invalidate() };
 }
 
+/// A dismissed menu may retain shell actions, device lists or jump-list icons.
+/// Action dispatch moves out the selected callback before closing.
+pub(super) fn release_menu() {
+    MPICK.take();
+    MCLOSE.take();
+    MHEAD_ACT.take();
+    MITEMS.take();
+    MHEAD.take();
+    MKEYS.take();
+    desktop::LOOK.set(None);
+}
+
+#[test]
+fn dismissed_menu_drops_rows_and_callback_captures_without_running_them() {
+    let sentinel = std::rc::Rc::new(());
+    let held = sentinel.clone();
+    menu_closer(move |_| { drop(held); panic!("unexpected action"); });
+    menu_header(|| panic!("unexpected header"));
+    MITEMS.set(vec![MItem::new("row")]);
+    release_menu();
+    assert_eq!(std::rc::Rc::strong_count(&sentinel), 1);
+    assert!(MHEAD_ACT.take().is_none() && MITEMS.take().is_empty());
+}
+
 pub(super) fn pick_menu(i: usize) {
     let pick = MPICK.take();
     close();
@@ -292,7 +316,7 @@ pub(crate) fn admin_label() -> &'static str {
 
 
 mod actions;
-pub(in crate::fly) use actions::{app_menu_path, open_mixer, output_title};
+pub(in crate::fly) use actions::{app_menu_path, open_mixer, output_title, refresh_app_menu};
 pub(crate) use actions::{output_menu, speaker_menu};
 #[cfg(test)]
 pub(in crate::fly) use actions::{output_items};

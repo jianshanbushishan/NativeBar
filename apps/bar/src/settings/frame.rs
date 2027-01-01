@@ -101,12 +101,22 @@ impl Drop for WindowFrame {
 }
 
 impl StudioState {
+    /// The window model survives minimization. Drop both the full-size DIB
+    /// and its software Direct2D target until a visible paint needs them.
+    pub(super) fn set_minimized(&mut self, minimized: bool) -> bool {
+        if self.was_iconic == minimized { return false; }
+        self.was_iconic = minimized;
+        if minimized { self.frame = None; }
+        true
+    }
+
     pub fn mark_dirty(&mut self) {
         if let Some(frame) = self.frame.as_mut() { frame.dirty = true; }
     }
 
     /// Redraw only for a scene change. Exposing the window needs just a blit.
     pub unsafe fn present(&mut self, display: HDC, bounds: RectI) {
+        if self.was_iconic { return; }
         if self.frame.as_ref().is_some_and(|f| f.bounds != bounds || f.dpi != self.dpi_scale) {
             self.frame = None;
         }
@@ -115,6 +125,7 @@ impl StudioState {
         }
         let Some(frame) = &self.frame else {
             self.draw_to(display, bounds);
+            D2dCanvas::release_cached_target();
             return;
         };
         let dc = frame.dc;
@@ -125,6 +136,7 @@ impl StudioState {
         if BitBlt(display, 0, 0, bounds.w(), bounds.h(), dc, 0, 0, SRCCOPY) == 0 {
             self.frame = None;
             self.draw_to(display, bounds);
+            D2dCanvas::release_cached_target();
         }
     }
 
@@ -184,6 +196,29 @@ mod tests {
         s.mark_dirty();
         assert!(changed == pixels(&mut s, 780, 520));
         drop(s);
+    }
+
+    #[test]
+    fn minimized_studio_releases_both_surfaces_and_restores_the_view() {
+        let mut s = StudioState { active_pillar: 5, dpi_scale: 2.0, ..StudioState::default() };
+        s.model.as_mut().unwrap().tokens = Tokens::for_style(Style::Win11Dark, false, 2.0, 100);
+        s.modes.runtime = crate::modes::Status::On;
+        s.modes.hosts.start = true;
+        let original = pixels(&mut s, 1560, 1040);
+        let nodes = s.focus.nodes().to_vec();
+        assert!(s.frame.is_some());
+        let before = nativebar_common::proc::current_working_set();
+        assert!(s.set_minimized(true));
+        assert!(!s.set_minimized(true));
+        assert!(s.frame.is_none());
+        let after = nativebar_common::proc::current_working_set();
+        eprintln!("Studio 200%: {before:?} minimized: {after:?}");
+        // A queued paint while hidden must not rebuild the large back buffer.
+        pixels(&mut s, 1560, 1040);
+        assert!(s.frame.is_none());
+        assert!(s.set_minimized(false));
+        assert!(pixels(&mut s, 1560, 1040) == original);
+        assert_eq!(s.focus.nodes(), nodes);
     }
 
     #[test]

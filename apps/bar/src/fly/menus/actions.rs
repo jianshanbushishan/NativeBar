@@ -10,14 +10,26 @@ fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
     None
 }
 
+/// A cold menu can appear before the catalog or the removable-package list.
+/// Only refresh the live watched menu. Never keep its handle in a worker.
+pub(in crate::fly) unsafe fn refresh_app_menu(menu: HMENU, path: &str, verb: bool, probe: impl FnOnce()) {
+    if GetMenuState(menu, 2, MF_BYCOMMAND) & MF_GRAYED != 0 && safe_admin_target(path).is_some() {
+        if path.starts_with("shell:") && !verb { probe(); }
+        else { EnableMenuItem(menu, 2, MF_BYCOMMAND | MF_ENABLED); }
+    }
+    if uninstall::removable(path) && GetMenuState(menu, 5, MF_BYCOMMAND) == u32::MAX {
+        AppendMenuW(menu, MF_STRING, 5, wide(uninstall::label()).as_ptr());
+    }
+}
+
 /// Right-click menu for any Start app path (Pinned Start Apps or Pinned Group members).
 pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
     let m = CreatePopupMenu();
     if m.is_null() {
         return;
     }
+    request_catalog();
     let file = !path.starts_with("shell:");
-    let admin = safe_admin_target(path).and_then(|(w, s)| admin::Launcher::for_app(w, &s));
     let check = PinMenu::new(path);
     let menu = [
         (1, t!("Open", "打开")),
@@ -29,7 +41,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
     let removable = uninstall::removable(path);
     for (id, label) in menu {
         if (file || id != 3) && (removable || id != 5) {
-            let flags = if (id == 2 && admin.is_none()) || (id == 4 && check.pending()) { MF_GRAYED } else { MF_STRING };
+            let flags = if id == 2 || (id == 4 && check.pending()) { MF_GRAYED } else { MF_STRING };
             AppendMenuW(m, flags, id, wide(label).as_ptr());
         }
     }
@@ -37,6 +49,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
     ClientToScreen(hw, &mut pt);
     i18n::style::menus();
     check.watch_popup(m);
+    catalog_ready(hw, None);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
     check.stop();
     DestroyMenu(m);
@@ -46,7 +59,13 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
             return;
         }
         2 => {
-            if let Some(admin) = admin { admin.launch(); }
+            // The catalog can change in the modal loop. Revalidate against
+            // the published entries, including a command enabled while open.
+            if let Some((w, s)) = safe_admin_target(path)
+                && let Some(launcher) = admin::Launcher::for_app(w, &s)
+            {
+                launcher.launch();
+            }
             return;
         }
         3 => {
@@ -60,7 +79,7 @@ pub(in crate::fly) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32)
             check.pick();
             return; // stay open, the list just changed
         }
-        5 => {
+        5 if uninstall::removable(path) => {
             close();
             uninstall::ask(path);
             return;

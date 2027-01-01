@@ -15,7 +15,6 @@ const ANIM_TIMER: usize = 1;
 const LIVE_TIMER: usize = 2;
 const SYSTEM_TIMER: usize = 3;
 const TRAY_TIMER: usize = 4;
-const WATCHDOG_TIMER: usize = 5;
 const GEOCODE_TIMER: usize = 6;
 const MODE_TIP_TIMER: usize = 7;
 
@@ -69,10 +68,10 @@ pub(crate) fn has_window() -> bool {
     STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| !s.hwnd.is_null()))
 }
 
-/// A minimized window still owns its frame. A nested bar tick during an edit
-/// must also defer reclamation until the window has finished tearing down.
-pub(crate) fn can_reclaim() -> bool {
-    STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| s.hwnd.is_null()))
+/// A minimized Studio has discarded its drawing surface. Never release
+/// graphics during a nested paint or while its window is being mutated.
+pub(crate) fn can_release_frames() -> bool {
+    STUDIO.with(|cell| cell.try_borrow().is_ok_and(|s| s.hwnd.is_null() || (s.was_iconic && s.frame.is_none())))
 }
 
 pub(crate) unsafe fn invalidate() {
@@ -106,12 +105,10 @@ pub(crate) unsafe fn bar_settings() {
 }
 
 pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
-    crate::modes::refresh();
-    let modes = crate::modes::snapshot();
     let existing = STUDIO.with_borrow(|s| s.hwnd);
     if !existing.is_null() && IsWindow(existing) != 0 {
         STUDIO.with_borrow_mut(|s| {
-            s.modes = modes;
+            s.modes.refresh();
             s.active_pillar = anchor.pillar_index().min(TAB_COUNT - 1);
             s.show_modified_only = false;
             s.anchor_highlight = (anchor != StudioAnchor::Overview).then_some(anchor);
@@ -182,7 +179,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
         *s = StudioState {
             hwnd: h,
             login_task,
-            modes,
+            modes: std::mem::take(&mut s.modes),
             pending_save: s.pending_save.take(),
             status_msg: s.status_msg.take(),
             dpi_scale,
@@ -193,6 +190,7 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
             model: Some(model),
             ..StudioState::closed()
         };
+        s.modes.refresh();
         s.project_draft();
     });
 
@@ -200,13 +198,15 @@ pub(crate) unsafe fn open_studio_at(anchor: StudioAnchor) {
     nativebar_common::icons::apply(h, ICON_RES);
     sync_live_timer(h);
     repaint(h);
+    crate::login_trace::event("studio-open");
+    crate::panel_ime::defer(h, false);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
     events::sync_own_window(None);
 }
 
 unsafe fn sync_live_timer(h: HWND) {
-    if STUDIO.with_borrow(|s| s.model.as_ref().is_some_and(view::StudioViewModel::needs_timer)) {
+    if STUDIO.with_borrow(|s| !s.was_iconic && s.model.as_ref().is_some_and(view::StudioViewModel::needs_timer)) {
         SetTimer(h, LIVE_TIMER, 1000, None);
     } else {
         KillTimer(h, LIVE_TIMER);
@@ -216,8 +216,8 @@ unsafe fn sync_live_timer(h: HWND) {
 /// The message that changes the view invalidates its retained frame. System
 /// exposure damage goes straight to WM_PAINT and can reuse it.
 unsafe fn repaint(h: HWND) {
-    let poll = STUDIO.with_borrow_mut(|s| {
-        if s.hwnd != h { return false; }
+    STUDIO.with_borrow_mut(|s| {
+        if s.hwnd != h { return; }
         crate::run::set_recorder(if s.recording_action.is_some() { h } else { null_mut() });
         s.mark_dirty();
         if let Some(result) = s.modes.feedback.take() && !s.failed_save() {
@@ -226,7 +226,7 @@ unsafe fn repaint(h: HWND) {
                 Err(text) => s.set_status(text, false),
             }
         }
-        if s.modes.busy && s.mode_tip.take().is_some() {
+        if s.modes.busy() && s.mode_tip.take().is_some() {
             KillTimer(h, MODE_TIP_TIMER);
         }
         if s.modes.outcome.is_some() && s.take_mode_result(crate::now_ms()) {
@@ -235,9 +235,11 @@ unsafe fn repaint(h: HWND) {
         let show_admin = s.active_pillar == 5 && s.expand_system
             && !s.show_modified_only && s.search_query.trim().is_empty();
         if show_admin && !s.login_task.busy() { s.login_task.update(true); }
-        s.login_task.busy() || s.modes.busy
+        // Resetting a running timer on every mouse move can starve completion.
+        if !s.system_polling && (s.login_task.busy() || s.modes.busy()) {
+            s.system_polling = SetTimer(h, SYSTEM_TIMER, 100, None) != 0;
+        }
     });
-    if poll { SetTimer(h, SYSTEM_TIMER, 100, None); }
     InvalidateRect(h, null(), 0);
 }
 
@@ -310,9 +312,9 @@ impl StudioState {
 }
 
 unsafe fn dispatch(h: HWND, id: u32, action: StudioAction) {
-    let watchdog = matches!(action, StudioAction::StartWatchdog);
+    let editing = matches!(action, StudioAction::FocusSearch | StudioAction::FocusTraySearch | StudioAction::FocusLocationInput);
     STUDIO.with(|studio| actions::dispatch_action(studio, h, id, action));
-    if watchdog { SetTimer(h, WATCHDOG_TIMER, 1000, None); }
+    if editing { crate::panel_ime::editing(h); }
 }
 
 fn slider_pct(id: u32, x: i32, track: RectI) -> u8 {
@@ -390,9 +392,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let now_iconic = wp == SIZE_MINIMIZED as usize;
             let iconic_changed = STUDIO.with_borrow_mut(|s| {
                 if s.hwnd != h { return false; }
-                std::mem::replace(&mut s.was_iconic, now_iconic) != now_iconic
+                s.set_minimized(now_iconic)
             });
-            if !now_iconic {
+            if iconic_changed && now_iconic {
+                crate::paint::panel_closed();
+                KillTimer(h, LIVE_TIMER);
+            } else if iconic_changed {
+                // Restore the clock, protection state and live timer even when
+                // focus arrives before the first replacement frame exists.
+                invalidate();
+            } else if !now_iconic {
                 repaint(h);
             }
             if iconic_changed {
@@ -432,8 +441,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     KillTimer(h, ANIM_TIMER);
                 }
                 repaint(h);
-            } else if wp == LIVE_TIMER || wp == WATCHDOG_TIMER {
-                if wp == WATCHDOG_TIMER { KillTimer(h, wp); }
+            } else if wp == LIVE_TIMER {
                 update_live(h);
                 repaint(h);
             } else if wp == TRAY_TIMER {
@@ -446,15 +454,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 });
                 repaint(h);
             } else if wp == SYSTEM_TIMER {
-                let (busy, changed) = STUDIO.with_borrow_mut(|s| {
+                let changed = STUDIO.with_borrow_mut(|s| {
                     let login_pending = s.login_task.busy();
                     s.login_task.update(false);
-                    let mode_pending = s.modes.busy;
-                    if mode_pending && let Some(result) = crate::modes::completed() { s.modes = result; }
-                    let finished = (login_pending && !s.login_task.busy()) || (mode_pending && !s.modes.busy);
-                    (s.login_task.busy() || s.modes.busy, finished)
+                    let finished = s.modes.poll();
+                    if !s.login_task.busy() && !s.modes.busy() {
+                        KillTimer(h, SYSTEM_TIMER);
+                        s.system_polling = false;
+                    }
+                    finished || (login_pending && !s.login_task.busy())
                 });
-                if !busy { KillTimer(h, SYSTEM_TIMER); }
                 if changed { update_live(h); repaint(h); }
             } else if wp == MODE_TIP_TIMER {
                 KillTimer(h, wp);
@@ -617,6 +626,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     s.active_input = ActiveInput::GlobalSearch;
                     s.focus.set_focus(Some(1), true);
                 });
+                crate::panel_ime::editing(h);
                 repaint(h);
                 return 0;
             }
@@ -729,8 +739,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
         }
         WM_DESTROY => {
+            crate::login_trace::event("studio-close");
             crate::run::set_recorder(null_mut());
-            KillTimer(h, WATCHDOG_TIMER);
             KillTimer(h, TRAY_TIMER);
             KillTimer(h, ANIM_TIMER);
             KillTimer(h, LIVE_TIMER);
@@ -740,23 +750,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             STUDIO.with_borrow_mut(|s| {
                 *s = StudioState {
                     login_task: std::mem::take(&mut s.login_task),
+                    modes: std::mem::take(&mut s.modes),
                     pending_save: s.pending_save.take(),
                     ..StudioState::closed()
                 };
             });
             events::sync_own_window(Some(h));
+            crate::paint::panel_closed();
             crate::residency::after_burst();
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
     0
-}
-
-#[test]
-fn reclamation_defers_during_studio_mutation() {
-    assert!(can_reclaim());
-    STUDIO.with_borrow_mut(|_| assert!(!can_reclaim()));
-    assert!(can_reclaim());
 }
 
 unsafe fn step_and_reveal(forward: bool) {
@@ -791,6 +796,22 @@ unsafe fn handle_shortcut_key(h: HWND, act: shortcuts::Action, key: Shortcut) {
 #[cfg(test)]
 mod input_tests {
     use super::*;
+
+    #[test]
+    fn minimized_studio_allows_graphics_cleanup_but_keeps_heap_work_deferred() {
+        assert!(can_release_frames());
+        STUDIO.with_borrow_mut(|s| {
+            assert!(!can_release_frames());
+            s.hwnd = std::ptr::dangling_mut();
+        });
+        assert!(!can_release_frames());
+        STUDIO.with_borrow_mut(|s| assert!(s.set_minimized(true)));
+        assert!(can_release_frames() && has_window());
+        STUDIO.with_borrow_mut(|s| assert!(s.set_minimized(false)));
+        assert!(!can_release_frames());
+        STUDIO.with_borrow_mut(|s| s.hwnd = null_mut());
+        assert!(can_release_frames() && !has_window());
+    }
 
     fn draw(s: &mut StudioState, keys: &[&str]) {
         s.model.as_mut().unwrap().tray.rows = keys.iter().map(|&key| crate::tray::TrayEntry {

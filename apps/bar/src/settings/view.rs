@@ -17,7 +17,7 @@ impl TraySnapshot {
 pub(super) struct LiveStatus {
     pub remaining: Option<u64>,
     pub alive: bool,
-    pub mem_mb: f32,
+    pub memory: nativebar_common::proc::WorkingSet,
     pub preview: String,
     pub day: u16,
 }
@@ -34,7 +34,7 @@ impl LiveStatus {
         Self {
             remaining: ipc::sandbox_remaining_secs(),
             alive: ipc::host_is_alive(),
-            mem_mb: nativebar_common::proc::current_working_set_mb(),
+            memory: nativebar_common::proc::current_working_set(),
             preview,
             day: autodark::local_clock_now().1,
         }

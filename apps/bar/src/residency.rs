@@ -8,7 +8,9 @@ use windows_sys::Win32::System::{
 };
 
 const QUIET_MS: u64 = 20_000;
-const COOLDOWN_MS: u64 = 90_000;
+// A second burst shortly after sign-in used to wait up to 90 s after
+// the first sweep, even after the editor and all flyouts had closed.
+const COOLDOWN_MS: u64 = 30_000;
 static DUE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn after_burst() {
@@ -33,15 +35,20 @@ fn queue_if_due(due: &AtomicU64, now: u64, last: u64, submit: impl FnOnce() -> b
 /// locks, so never do it in the window procedure or while a panel is open.
 pub(crate) fn on_tick() {
     thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-    if crate::fly::any_open() || !crate::settings::can_reclaim() { return; }
+    if crate::fly::any_open() || !crate::settings::can_release_frames() { return; }
     let now = unsafe { crate::now_ms() };
     crate::paint::release_idle_frames(now);
-    if DUE.load(Relaxed) == 0 { return; }
+    // A minimized Studio can give up graphics, but its edit session is
+    // still live. Leave the heap request pending until the window closes.
+    if DUE.load(Relaxed) == 0 || crate::settings::has_window() { return; }
     unsafe extern "system" fn run(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
-        reclaim();
+        let success = reclaim();
+        crate::login_trace::event(if success { "heap-reclaimed" } else { "heap-failed" });
     }
-    if queue_if_due(&DUE, now, LAST.get(), || unsafe {
-        TrySubmitThreadpoolCallback(Some(run), std::ptr::null_mut(), std::ptr::null()) != 0
+    if queue_if_due(&DUE, now, LAST.get(), || {
+        if !crate::paint::before_heap_sweep(now) { return false; }
+        crate::icon_service::release_idle_start();
+        unsafe { TrySubmitThreadpoolCallback(Some(run), std::ptr::null_mut(), std::ptr::null()) != 0 }
     }) {
         LAST.set(now);
     }

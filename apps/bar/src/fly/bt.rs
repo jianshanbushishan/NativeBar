@@ -74,9 +74,6 @@ unsafe fn win32_bt_radio_on() -> bool {
 /// Always called on a worker thread.
 pub(super) fn read_bt() -> BtSnapshot {
     use windows_sys::Win32::Devices::Bluetooth::*;
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-    }
     if !bt_api_available() {
         return BtSnapshot { on: crate::quick::bluetooth(), devs: Vec::new() };
     }

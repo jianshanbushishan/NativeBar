@@ -10,7 +10,7 @@
 
 ## 包含内容
 
-本仓库由 5 个 Rust crate 组成（~7 MB 原生 Win32，零 Electron、零 .NET、零 WebView2）：
+NativeBar 由 5 个 Rust crate 组成，使用原生 Win32，不依赖 Electron、.NET 或 WebView2。[早期空闲测试](docs/design/winrust-idle-results.zh.md)中，主进程的私有驻留内存平均为 6.90 MiB。实际占用随显示设置、加载的组件和打开的面板而变化。
 
 - **`NativeBar`**（`apps/bar`）：纯原生 Win32 任务栏。
   - **自由布局**：支持底/顶/左/右四边停靠、悬浮 Dock 模式、智能自动隐藏（仅窗口遮挡时隐藏）以及多显示器独立任务栏。
@@ -107,6 +107,9 @@ NativeBar-Admin recover
 
 ## Studio 设置与试用
 
+- 底栏优先显示 NativeBar 主进程的私有驻留内存，空间足够时也显示包含共享页的总工作集，单位为 MiB。两者都包含已打开的设置窗口，不含守护进程。系统无法提供私有驻留数据时只显示总工作集。
+- 浏览开始菜单首页时只加载可见的固定图标。首次搜索、查看全部应用或打开应用右键菜单时才在后台扫描应用目录。正在检查的菜单项会暂时不可用。弹窗在需要输入文字时关联输入法，使用过的输入法组件可能在关闭后继续驻留。
+- 如需一次性本地诊断，可创建空文件 `%LOCALAPPDATA%\NativeBar\trace-next-login.flag`。下次以普通用户启动 NativeBar 时会消耗标记，并在同目录写入 5 分钟的 `login-*.csv`。仅记录原生开始菜单抑制设置的核验结果、指定的外壳进程名称、进程和父进程 ID、创建时间、工作集、线程数、面板开关和堆回收事件。不会记录窗口标题、输入文字或便笺内容。不可用的计数器记为零。仅凭父进程 ID 无法确定通过系统代理请求激活的应用。
 - 在同一次 Studio 会话中，按 `Ctrl+Z` 可逐次撤销最近 12 次已保存的配置更改。
 - 时钟默认跟随 Windows；切换显示秒数只影响 NativeBar。
 - 试用中的设置、待办和专注次数保存在独立目录。Windows 任务栏固定项在试用期间只读，缺少快捷方式文件的项目可能不会显示。休眠唤醒后，过期提醒会显示原定时间，番茄钟会计入已过去的时间。
@@ -117,9 +120,15 @@ NativeBar-Admin recover
 
 **精简模式**需要管理员批准，影响本机所有用户。用户版需使用安装账户确认 UAC。它禁用 [Windows 搜索界面](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-search#disablesearch)、[文件资源管理器窗口预加载](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-fileexplorer#disablefileexplorerprelaunch)和[小组件](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests)。各项支持情况取决于系统版本，搜索策略需要 Windows 11 22H2 或更高版本，窗口预加载策略需要 24H2 26100.8099 或更高版本。不会卸载 WebView2、停用输入法或强制结束系统进程，也不保证相关进程消失。
 
-启用和还原都会向 Windows 请求管理员权限，是否显示 UAC 弹窗由系统决定。如果提示“Windows 拒绝启动提权程序（5）”，请联系管理员检查提权策略。如果显示“策略读取受限”，说明当前账户能读取原值备份，但无法核验全部策略，仍可点击**还原**。
+在 Windows 11 上，精简模式还会在 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` 下写入两个影响所有用户的 DWORD 值。`StartMenu\PrelaunchOverride=0` 尝试限制开始菜单预加载。`ImmersiveShell\Launcher\AllowAutoAppRestartOnCrash=0` 尝试限制崩溃后自动重启，也可能影响 Windows 搜索。实际效果取决于系统版本。Windows 10 仍只应用原有三项策略。
 
-首次启用时，三项策略和原值备份（`HKLM\SOFTWARE\NativeBar\LiteMode`）一起提交。点击精简模式右侧的**还原**可恢复原值，包括原先未设置的情况。若其他工具改过其中某项，保留该项当前值。卸载前请先还原。
+升级后若显示**已启用 3/5 项**，可点**补齐**，备份并应用新增两项。也可保留原有三项，或直接点**还原**只撤销这三项。
+
+启用、补齐和还原都会向 Windows 请求管理员权限，是否显示 UAC 弹窗由系统决定。如果提示“Windows 拒绝启动提权程序（5）”，请联系管理员检查提权策略。如果显示“策略读取受限”，说明当前账户能读取原值备份，但无法核验全部设置，仍可点击**还原**。
+
+如果显示**备份异常**，说明 Studio 无法读取或校验原值备份。NativeBar 会保留备份，暂停该项操作并阻止卸载。请确认使用的是原账户并检查备份访问权限后再试，切勿删除备份来消除提示。
+
+精简模式将设置更改和原值备份（`HKLM\SOFTWARE\NativeBar\LiteMode`）一起提交。点击精简模式右侧的**还原**可一次恢复所有已备份的设置，包括原先未设置的情况。若其他工具改过其中某项，保留该项当前值。还原新增两项时，只有由精简模式新建且已清空的注册表键才会被删除。卸载前请先还原。
 
 **原生开始菜单减负**是精简模式下的 Windows 11 可选项，默认关闭。启用精简模式后，点击该行的**启用**，无需再次授权 UAC。它只为当前用户隐藏 Windows 开始菜单中的[推荐或最近区域](https://www.elevenforum.com/t/add-or-remove-recommended-section-on-start-menu-in-windows-11.21508/)、[最近添加的应用](https://www.elevenforum.com/t/add-or-remove-recently-added-apps-on-start-menu-in-windows-11.1157/)和[个性化提示](https://winhancesoftware.org/docs/features/customizations/start-menu/)。可隐藏的内容取决于 Windows 版本和开始菜单布局。它保留 NativeBar 开始菜单、文件资源管理器和跳转列表的最近文件设置，不阻止 `StartMenuExperienceHost.exe` 预加载，也不保证降低内存占用。
 
@@ -129,7 +138,9 @@ NativeBar-Admin recover
 
 **抑制原生开始菜单和搜索**位于精简模式的两个减负项下方。该选项默认关闭，需要管理员授权，影响所有用户。启用或还原精简模式不会自动改变此项。卸载前请在这一行单独点**还原**。
 
-这项实验功能适用于提供 `ShellAppRuntime.exe` 的 Windows 11，使用未公开的 `SuppressStartMenu` 设置，尝试阻止该运行时在下次启动时唤起原生开始菜单和搜索。效果取决于系统版本。Explorer 仍可能自行启动这两个进程，NativeBar 不会强制结束它们。
+这项实验功能适用于提供 `ShellAppRuntime.exe` 的 Windows 11，使用未公开的 `SuppressStartMenu` 设置，尝试阻止该运行时在下次启动时唤起原生开始菜单和搜索。效果取决于系统版本。Explorer 仍可能自行启动这两个进程，NativeBar 不会强制结束它们。“已配置”表示已核对设置值。
+
+**重新登录后请打开 Studio 验证。** 如果精简模式已完整启用，或已配置**抑制原生开始菜单和搜索**，Studio 会在打开时或更改模式后检查当前会话。若检测到原生开始菜单或搜索界面进程，Windows 模式区域底部会显示提示。未显示提示也不能证明系统阻止了启动。
 
 ## NativeBar 运行权限
 

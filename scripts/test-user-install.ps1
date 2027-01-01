@@ -160,14 +160,14 @@ try {
     }
     [IO.File]::Delete("$dest\.pending.json")
     $state.backups.CurrentUser = 'NativeStart','NativeExplorer'
-    Test-NativeBarFailure 'Restore Windows Start' $mock $true
+    Test-NativeBarFailure 'Check "Native Start menu"' $mock $true
     $state.backups.CurrentUser = 'NativeExplorer'
-    Test-NativeBarFailure 'Restore File Explorer' $mock $true
+    Test-NativeBarFailure 'Check "Native File Explorer"' $mock $true
     $state.backups.Clear()
     $state.backups.LocalMachine = 'Original'
-    Test-NativeBarFailure 'Restore Lite mode' $mock $true
+    Test-NativeBarFailure 'Check "Lite mode"' $mock $true
     $state.backups.LocalMachine = 'RuntimeStart'
-    Test-NativeBarFailure 'Restore ShellAppRuntime' $mock $true
+    Test-NativeBarFailure 'Check "Suppress Windows Start and Search"' $mock $true
     $state.backups.Clear()
     $state.fault = 'registry'
     Test-NativeBarFailure 'Cannot read Lite backups' $mock $true

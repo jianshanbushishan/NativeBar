@@ -21,7 +21,7 @@ thread_local! {
     // the running-app mark's own colour per app, by exe path (lower case): "path\tRRGGBB" lines
     pub(super) static MARK_COLORS: RefCell<Option<HashMap<String, u32>>> = const { RefCell::new(None) };
     pub(super) static BG: Cell<(HDC, HBITMAP, u64)> = const { Cell::new((null_mut(), null_mut(), 0)) }; // cached background layer and its key
-    // None after release, zero inside any primary or secondary paint, otherwise the release deadline.
+    // None after release, zero while painting, otherwise the earliest release time.
     static FRAME_DUE: Cell<Option<u64>> = const { Cell::new(None) };
     static FRAME: Cell<surface::FrameBuf> = const { Cell::new(surface::FrameBuf::EMPTY) }; // reusable offscreen back buffer
 }
@@ -68,27 +68,61 @@ impl PaintGuard {
 impl Drop for PaintGuard {
     fn drop(&mut self) {
         if self.outer {
-            let now = unsafe { now_ms() };
-            FRAME_DUE.set(Some(if self.minute_only { now } else { now + FRAME_QUIET_MS }));
+            FRAME_DUE.set(Some(if self.minute_only { CLOCK_READY } else { unsafe { now_ms() + FRAME_QUIET_MS } }));
         }
     }
 }
 
 const FRAME_QUIET_MS: u64 = 12_000;
+const CLOCK_READY: u64 = 1; // already due, distinct from an active paint
+
+/// A dormant bar rebuilds its entire translucent bitmap to change the minute.
+/// Once DispatchMessage returns the desktop owns the pixels. Avoid holding that
+/// one-off frame until the next status sweep. Multiple bars share text resources
+/// and may still be painting the same minute, so leave them on the normal path.
+pub(crate) fn after_paint_dispatch() {
+    if FRAME_DUE.get() == Some(CLOCK_READY) && !second::any_bar()
+        && !fly::any_open() && settings::can_release_frames()
+    {
+        release_through(CLOCK_READY);
+    }
+}
+
+/// A panel can recreate the thread's text engine while all bars are dormant.
+/// Never overwrite the sentinel of an active paint or delay a pending release.
+pub(crate) fn panel_closed() {
+    if FRAME_DUE.get().is_none() {
+        FRAME_DUE.set(Some(unsafe { now_ms() } + FRAME_QUIET_MS));
+    }
+}
+
+/// A heap sweep is already rate limited. Give it any idle graphics allocations
+/// first, even when the last tray registration delayed the ordinary deadline.
+/// Leave four quiet seconds for follow-up paints and keep the live-paint guard.
+pub(crate) fn before_heap_sweep(now: u64) -> bool {
+    const MIN_QUIET_MS: u64 = 4_000;
+    if FRAME_DUE.get() == Some(0) { return false; }
+    release_through(now.saturating_add(FRAME_QUIET_MS - MIN_QUIET_MS));
+    true
+}
 
 /// Layered windows keep their presented pixels. Release the scratch DIB after
 /// a quiet spell, without invalidating anything. The next paint sees an empty
 /// slot and must rebuild the full frame before it may resume cell updates.
 pub(crate) fn release_idle_frames(now: u64) {
+    release_through(now);
+}
+
+fn release_through(deadline: u64) {
     let Some(due) = FRAME_DUE.get() else { return };
-    if due == 0 || now < due { return; }
+    if due == 0 || deadline < due { return; }
     FRAME_DUE.set(None);
     let mut released = FRAME.with(surface::release_large_dib);
     second::FRAMES.with_borrow(|bars| {
         for slot in bars.values() { released |= surface::release_large_dib(slot); }
     });
-    if released {
-        drop(BG_SNAP.take());
-        nativebar_common::dwrite::release_idle_resources();
-    }
+    if released { drop(BG_SNAP.take()); }
+    // Opaque bars and small DIBs keep their back buffer, but share the same
+    // text targets as large translucent bars and the last open flyout.
+    nativebar_common::dwrite::release_idle_resources();
 }

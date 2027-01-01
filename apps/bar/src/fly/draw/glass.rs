@@ -705,7 +705,7 @@ mod tests {
 
         SCALE.set(prev_scale);
         BAR_ROOM.set(prev_room);
-        crate::icon_service::close_start();
+        crate::icon_service::close_start(APPS_GEN.load(Acquire));
         if com_init {
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
@@ -893,7 +893,7 @@ mod tests {
 
         SCALE.set(prev_scale);
         BAR_ROOM.set(prev_room);
-        crate::icon_service::close_start();
+        crate::icon_service::close_start(APPS_GEN.load(Acquire));
         if com_init {
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }

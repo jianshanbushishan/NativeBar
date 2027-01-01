@@ -103,17 +103,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 }
                 close_pin_group(null_mut(), false);
                 cancel_pin_drag(false);
-                let empty = lock_apps().is_empty();
-                let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
-                if catalog.is_none() && (empty || stale) {
-                    // refresh at most once a minute, never blocking Start open and not while it slides in
-                    crate::shared::spawn(move || {
-                        if !empty {
-                            std::thread::sleep(std::time::Duration::from_millis(400));
-                        }
-                        load_apps();
-                    });
-                }
+                // Home paints pins from the pin index. Only search and app actions
+                // need to enumerate every shortcut and packaged application.
             }
             _ => {}
         }
@@ -196,6 +187,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             apply_flyout_corners(hw, k, w, h, 1);
             FH.set(hw);
             FLY.set(Some(k));
+            crate::login_trace::event(match k {
+                Kind::Quick => "quick-open", Kind::Wifi => "wifi-open", Kind::Bt => "bt-open",
+                Kind::Start => "start-open", Kind::Cal => "calendar-open", Kind::Notes => "notes-open", Kind::Menu => "menu-open",
+            });
             FLY_HW.store(hw as isize, Release);
             if k == Kind::Cal { begin_calendar(hw); }
             if k == Kind::Start {
@@ -205,6 +200,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             hw
         });
         if hw.is_null() { return; }
+        if !has_text_input() { crate::panel_ime::defer(hw, k == Kind::Start); }
         ShowWindow(hw, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if FH.get() != hw || IsWindow(hw) == 0 { return; }
         if k == Kind::Cal { hover_calendar(hw); }

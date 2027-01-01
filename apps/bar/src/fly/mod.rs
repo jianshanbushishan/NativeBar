@@ -243,6 +243,7 @@ static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 const ICON_TIMER: usize = 7; // icons that finished loading are shown together, not with a repaint each
 const RECLAIM_TIMER: usize = 8; // reclaims focus from stock Start when it briefly steals activation
 const WM_APP_APPS: u32 = WM_APP + 21;
+const CATALOG_READY: usize = 2;
 const GRID_H: i32 = 82;
 
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------

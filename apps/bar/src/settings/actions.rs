@@ -337,16 +337,12 @@ pub(super) unsafe fn dispatch_action(studio: &std::cell::RefCell<StudioState>, h
         StudioAction::ToggleRunAsAdmin => studio.borrow_mut().login_task.toggle(),
         StudioAction::SetWindowsMode(mode, enable) => {
             if studio.borrow().allows_mode(id, mode, enable) {
-                crate::modes::request(mode, enable, h as usize);
-                studio.borrow_mut().modes = crate::modes::snapshot();
+                studio.borrow_mut().modes.request(mode, enable, h as usize);
             }
         }
         StudioAction::StartWatchdog => {
             let mut s = studio.borrow_mut();
-            if !s.modes.busy && s.view().live.remaining.is_none() {
-                crate::modes::start_watchdog();
-                s.modes = crate::modes::snapshot();
-            }
+            if s.can_start_watchdog() { s.modes.start_watchdog(); }
         }
         StudioAction::LaunchInstaller => {
             let candidate = nativebar_common::install::self_exe();

@@ -67,6 +67,11 @@ pub(super) fn start_keys_available() -> bool {
         && GROUP_RENAME.with_borrow(Option::is_none) && CTX.with_borrow(Option::is_none)
 }
 pub(super) fn open_search() {
+    let hw = start_hwnd();
+    if !hw.is_null() {
+        request_catalog();
+        unsafe { crate::panel_ime::editing(hw); }
+    }
     panel_keys::clear();
     OVER.set(None);
     let mut search = Search::default();

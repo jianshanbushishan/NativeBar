@@ -28,11 +28,38 @@ fn read_links(entries: &[AppEntry], next: &std::sync::atomic::AtomicUsize) -> Ve
     links
 }
 
-/// Background: collects the Start menu shortcuts and precomputes search keys.
-pub fn load_apps() {
-    if APPS_LOADING.swap(true, Acquire) {
-        return;
+const REFRESH_MS: u64 = 60_000;
+
+fn needs_scan(last: u64, now: u64) -> bool {
+    last == 0 || now.saturating_sub(last) >= REFRESH_MS
+}
+
+/// Claim the scan before starting the worker. The first search frame can now
+/// show Loading, and repeated key, IME and context-menu requests share a scan.
+pub(in crate::fly) fn request_catalog() {
+    if APPS_LOADING.swap(true, Acquire) { return; }
+    if !needs_scan(LAST_APPS_LOAD.load(Relaxed), unsafe { now_ms() })
+        || !crate::shared::spawn(scan_apps)
+    {
+        APPS_LOADING.store(false, Release);
     }
+}
+
+/// The standalone preview and a completed uninstall explicitly refresh even
+/// if the previous snapshot is young.
+pub fn load_apps() {
+    if !APPS_LOADING.swap(true, Acquire) { scan_apps(); }
+}
+
+#[test]
+fn catalog_refresh_is_on_demand_and_throttled_even_for_an_empty_result() {
+    assert!(needs_scan(0, 10));
+    assert!(!needs_scan(500, 500 + REFRESH_MS - 1));
+    assert!(needs_scan(500, 500 + REFRESH_MS));
+    assert!(!needs_scan(500, 400));
+}
+
+fn scan_apps() {
     fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<AppEntry>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -170,6 +197,6 @@ pub fn load_apps() {
     // A completed scan also ends the loading state for an unchanged (even empty) catalog.
     let hw = START_HW.load(Relaxed);
     if hw != 0 {
-        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, CATALOG_READY, 0) };
     }
 }

@@ -6,12 +6,14 @@ use std::sync::atomic::AtomicUsize;
 use windows_sys::Win32::UI::WindowsAndMessaging::{HMENU, ModifyMenuW, MF_BYCOMMAND};
 
 pub(in crate::fly) const PIN_READY: u32 = WM_APP + 23;
+pub(in crate::fly) const VERB_READY: u32 = WM_APP + 25;
 static SESSION: AtomicUsize = AtomicUsize::new(1);
 
 pub(crate) struct PinMenu {
     token: usize,
     path: String,
     pinned: Cell<Option<bool>>,
+    checking_verb: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +44,7 @@ impl PinMenu {
             token: SESSION.fetch_add(1, Relaxed),
             path: path.to_string(),
             pinned: Cell::new(start_pinned(path)),
+            checking_verb: Cell::new(false),
         })
     }
 
@@ -85,6 +88,32 @@ impl PinMenu {
         if let Some(expected) = self.pinned.get() {
             pin_index::toggle(self.path.clone(), expected);
         }
+    }
+}
+
+pub(in crate::fly) unsafe fn catalog_ready(hw: HWND, verb_token: Option<usize>) {
+    let live = WATCH.with_borrow(|slot| {
+        let watch = slot.as_ref()?;
+        let Target::Popup(menu) = watch.target else { return None };
+        if watch.owner != hw { return None; }
+        let check = watch.menu.upgrade()?;
+        if verb_token.is_some_and(|token| token != check.token) { return None; }
+        Some((check, menu))
+    });
+    if let Some((check, menu)) = live && is_open(Kind::Start) && IsMenu(menu) != 0 {
+        refresh_app_menu(menu, &check.path, verb_token.is_some(), || {
+            // Probe the Shell verb on its own STA. Only the matching, still
+            // open popup may pick up the result, never a reused menu handle.
+            static PROBE: crate::shared::StaWorker<(isize, usize, String), ()> = crate::shared::StaWorker::new(
+                std::time::Duration::from_secs(2), || (), |_, (owner, token, path), _| {
+                    if admin::Launcher::for_app(wide(&path), &path).is_some() {
+                        unsafe { PostMessageW(owner as HWND, VERB_READY, token, 0); }
+                    }
+                });
+            if !check.checking_verb.replace(true) {
+                PROBE.submit((hw as isize, check.token, check.path.clone()));
+            }
+        });
     }
 }
 

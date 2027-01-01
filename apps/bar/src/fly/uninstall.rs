@@ -63,7 +63,11 @@ pub(super) fn refresh(apps: &[AppEntry]) {
     crate::shared::spawn(|| {
         let _turn = TURN.lock().unwrap();
         match powershell(r#"Get-AppxPackage | ForEach-Object { "$($_.PackageFamilyName)|$($_.IsFramework)|$($_.NonRemovable)|$($_.SignatureKind)" }"#) {
-            Ok(out) => *REMOVABLE.lock().unwrap() = parse(&out),
+            Ok(out) => {
+                *REMOVABLE.lock().unwrap() = parse(&out);
+                let hw = start_hwnd();
+                if !hw.is_null() { unsafe { PostMessageW(hw, WM_APP_APPS, CATALOG_READY, 0); } }
+            }
             Err(_) => LISTED.lock().unwrap().clear(), // asked again with the next list
         }
     });

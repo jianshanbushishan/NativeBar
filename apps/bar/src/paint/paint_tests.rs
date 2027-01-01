@@ -230,12 +230,89 @@ fn only_idle_large_dibs_are_released_and_recreated_after_nested_paints() {
         let (dc, bits) = FRAME.with(|s| frame_buffer(s, scr, 3840, 96, true));
         assert!(!dc.is_null() && !bits.is_null());
         FRAME.replace(FrameBuf::EMPTY).release();
-        for (w, h, dib) in [(128, 32, true), (3840, 96, false)] {
+        for (w, h) in [(1920, 48), (48, 1920), (2048, 32)] {
+            let slot = Cell::new(FrameBuf::EMPTY);
+            frame_buffer(&slot, scr, w, h, true);
+            assert!(super::surface::release_large_dib(&slot));
+            assert!(slot.get().bmp.is_null());
+            assert!(!super::surface::release_large_dib(&slot));
+        }
+        for (w, h, dib) in [(2047, 32, true), (3840, 96, false)] {
             let slot = Cell::new(FrameBuf::EMPTY);
             frame_buffer(&slot, scr, w, h, dib);
             assert!(!super::surface::release_large_dib(&slot));
             slot.get().release();
         }
         ReleaseDC(null_mut(), scr);
+    }
+}
+
+#[test]
+fn quiet_panels_and_retained_buffers_release_text_without_another_paint() {
+    use super::{FRAME, FRAME_DUE, PaintGuard, panel_closed, release_idle_frames};
+    use nativebar_common::dwrite::{canvas_layout, release_idle_resources};
+    let layout = || canvas_layout("12:00", "Segoe UI", 16, 400, 0, 100, 32).is_some();
+    assert!(layout() && release_idle_resources());
+    unsafe {
+        let scr = GetDC(null_mut());
+        for (w, h, dib) in [(1280, 48, true), (3840, 96, false)] {
+            let guard = PaintGuard::enter(null_mut());
+            FRAME.with(|s| frame_buffer(s, scr, w, h, dib));
+            let bitmap = FRAME.get().bmp;
+            assert!(!bitmap.is_null() && layout());
+            panel_closed();
+            assert_eq!(FRAME_DUE.get(), Some(0));
+            drop(guard);
+            let due = FRAME_DUE.get().unwrap();
+            release_idle_frames(due - 1);
+            assert!(release_idle_resources());
+            assert!(layout());
+            release_idle_frames(due);
+            assert!(!release_idle_resources());
+            assert_eq!(FRAME.get().bmp, bitmap);
+            FRAME.replace(FrameBuf::EMPTY).release();
+        }
+        ReleaseDC(null_mut(), scr);
+    }
+    assert!(layout());
+    panel_closed();
+    release_idle_frames(u64::MAX);
+    assert!(!release_idle_resources());
+    assert_eq!(FRAME_DUE.get(), None);
+}
+
+#[test]
+fn scheduled_heap_sweep_collects_only_quiet_frames_and_defers_nested_paint() {
+    use super::{FRAME_DUE, FRAME_QUIET_MS, PaintGuard, before_heap_sweep};
+    let guard = PaintGuard::enter(null_mut());
+    assert!(!before_heap_sweep(u64::MAX));
+    assert_eq!(FRAME_DUE.get(), Some(0));
+    drop(guard);
+    let deadline = 10_000 + FRAME_QUIET_MS;
+    FRAME_DUE.set(Some(deadline));
+    assert!(before_heap_sweep(13_999));
+    assert_eq!(FRAME_DUE.get(), Some(deadline));
+    assert!(before_heap_sweep(14_000));
+    assert_eq!(FRAME_DUE.get(), None);
+}
+
+#[test]
+fn dispatch_releases_an_isolated_minute_but_keeps_active_frames() {
+    use super::{FRAME, FRAME_DUE, PaintGuard, after_paint_dispatch};
+    let guard = PaintGuard { outer: true, minute_only: true };
+    FRAME_DUE.set(Some(0));
+    unsafe {
+        let (_, bits) = FRAME.with(|s| frame_buffer(s, null_mut(), 3840, 96, true));
+        assert!(!bits.is_null());
+        after_paint_dispatch();
+        assert!(!FRAME.get().bmp.is_null());
+        drop(guard);
+        after_paint_dispatch();
+        assert!(FRAME.get().bmp.is_null() && FRAME_DUE.get().is_none());
+        drop(PaintGuard { outer: true, minute_only: false });
+        let due = FRAME_DUE.get();
+        after_paint_dispatch();
+        assert!(due.is_some() && FRAME_DUE.get() == due);
+        FRAME_DUE.set(None);
     }
 }

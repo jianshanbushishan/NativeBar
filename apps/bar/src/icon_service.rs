@@ -465,13 +465,20 @@ pub(crate) unsafe fn preload_pin_icon_sync(revision: u64, target: &str, px: i32)
     ok
 }
 
-pub(crate) fn close_start() {
+pub(crate) fn close_start(generation: u64) {
     SERVICE.with_borrow_mut(|s| {
         s.work.lock().unwrap().cancel(Key::start);
-        s.start.entries.retain(|_, entry| entry.failures == 0);
+        s.start.entries.retain(|key, entry| entry.failures == 0
+            && matches!(key, Key::Image(Source::Start(_, v), _) if *v == generation));
         s.start.trim();
         s.retry_blocked();
     });
+}
+
+/// Keep icons for rapid reopens, then drop the Start-only HICONs. A pin
+/// may have been replaced even when nobody has requested a catalog scan.
+pub(crate) fn release_idle_start() {
+    SERVICE.with_borrow_mut(|s| s.start = Cache::default());
 }
 
 pub(crate) fn drain_start(generation: u64) -> bool {
